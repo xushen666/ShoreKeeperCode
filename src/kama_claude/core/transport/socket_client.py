@@ -47,7 +47,7 @@ class SocketClient:
     def on_event(self, handler: EventHandler) -> None:
         self._event_handlers.append(handler)
 
-    # 发送 JSON-RPC 命令并等待响应，成功返回 result dict，失败抛出 IpcError
+    # 发送 JSON-RPC 命令并等待响应，报告协议错误和连接中断
     async def send_command(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if self._writer is None:
             raise RuntimeError("not connected — call connect() first")
@@ -55,9 +55,15 @@ class SocketClient:
         request = JsonRpcRequest(id=req_id, method=method, params=params)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[req_id] = fut
-        self._writer.write(request.model_dump_json().encode() + b"\n")
-        await self._writer.drain()
-        return await fut
+        try:
+            self._writer.write(request.model_dump_json().encode() + b"\n")
+            await self._writer.drain()
+            return await fut
+        finally:
+            self._pending.pop(req_id, None)
+            # 写入失败时取出读循环已记录的错误
+            if fut.done() and not fut.cancelled():
+                fut.exception()
 
     # 持续读取服务器消息，分发 RPC 响应到 pending future 或事件到 event handler
     async def run_event_loop(self) -> None:
@@ -78,7 +84,7 @@ class SocketClient:
         finally:
             for fut in self._pending.values():
                 if not fut.done():
-                    fut.cancel()
+                    fut.set_exception(ConnectionError("IPC 连接已断开，无法接收响应"))
             self._pending.clear()
 
     # 解析单行消息并路由到 pending future（RPC 响应）或 event handler（服务器推送）

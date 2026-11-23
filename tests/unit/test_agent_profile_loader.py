@@ -15,7 +15,8 @@ def test_builtin_planner_found() -> None:
     assert profile is not None
     assert profile.name == "planner"
     assert profile.system_prompt != ""
-    assert "read_file" in profile.allowed_tools or len(profile.allowed_tools) > 0
+    assert profile.allowed_tools is not None
+    assert "read_file" in profile.allowed_tools
 
 
 # 功能：内建三种角色均可加载
@@ -53,8 +54,7 @@ model = "claude-sonnet-4-6"
     assert profile.name == "tester"
     assert profile.description == "测试角色"
     assert profile.system_prompt == "你是测试助手。"
-    assert "read_file" in profile.allowed_tools
-    assert "bash" in profile.allowed_tools
+    assert profile.allowed_tools == ["read_file", "bash"]
     assert profile.model == "claude-sonnet-4-6"
 
 
@@ -73,4 +73,37 @@ def test_project_overrides_builtin(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     profile = loader.load("planner")
     assert profile is not None
     assert profile.description == "local planner"
-    assert "list_dir" in profile.allowed_tools
+    assert profile.allowed_tools == ["list_dir"]
+
+
+# 功能：Agent Profile 保留省略名单和显式空名单两种配置
+# 设计：从真实的项目 TOML 加载两种配置，直接核对 allowed_tools
+@pytest.mark.parametrize(("entry", "expected"), [("", None), ("allowed_tools = []\n", [])])
+def test_profile_preserves_optional_allowed_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, expected: list[str] | None,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    profile_dir = tmp_path / ".kama" / "agents"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "local.toml").write_text(f"[agent]\n{entry}", encoding="utf-8")
+
+    profile = AgentProfileLoader().load("local")
+    assert profile is not None
+    assert profile.allowed_tools == expected
+
+
+# 功能：Agent Profile 拒绝类型无效的名单并报告配置位置
+# 设计：覆盖 TOML 标量、映射、非字符串元素和空名称，使用同名内建角色验证本地错误可见
+@pytest.mark.parametrize("value", ['"write_file"', "{}", '["read_file", false]', '[""]'])
+def test_profile_rejects_invalid_allowed_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    profile_dir = tmp_path / ".kama" / "agents"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "planner.toml").write_text(
+        f"[agent]\nallowed_tools = {value}\n", encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"planner\.toml.*allowed_tools"):
+        AgentProfileLoader().load("planner")

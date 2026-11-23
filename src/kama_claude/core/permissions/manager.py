@@ -10,6 +10,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any
 
+from kama_claude.core.bus.events import PermissionRequestedEvent
 from kama_claude.core.permissions.policy import (
     DEFAULT_POLICIES,
     PermissionDecision,
@@ -29,8 +30,7 @@ def _now() -> str:
 @dataclass
 class _PendingRequest:
     future: asyncio.Future[str]
-    session_id: str
-    tool_name: str
+    event: PermissionRequestedEvent
 
 
 # 管理工具调用权限：策略评估、用户审批挂起、session 级和持久化 always 缓存、超时
@@ -69,6 +69,8 @@ class PermissionManager:
         params: dict[str, Any],
         session_id: str,
         event_emitter: Callable[[dict[str, Any]], Awaitable[None]],
+        *,
+        run_id: str = "",
     ) -> tuple[bool, str]:
         command = str(params.get("command", "")) if tool_name == "bash" else ""
         policy = self._policies.get(tool_name)
@@ -112,38 +114,42 @@ class PermissionManager:
             # default == ASK（bash、unknown tool）→ fall through to Future
 
         # ASK 路径（来自 OUTSIDE_CWD 强制 ASK，或 default=ASK）
-        loop = asyncio.get_event_loop()
-        future: asyncio.Future[str] = loop.create_future()
-        self._pending[tool_use_id] = _PendingRequest(
-            future=future,
-            session_id=session_id,
+        if tool_use_id in self._pending:
+            raise ValueError(f"工具调用 {tool_use_id} 已有待审批请求")
+        event = PermissionRequestedEvent(
+            run_id=run_id,
+            tool_use_id=tool_use_id,
             tool_name=tool_name,
+            params=params,
+            param_preview=param_preview(tool_name, params),
+            session_id=session_id,
+            ts=_now(),
         )
-
-        await event_emitter(
-            {
-                "type": "permission.requested",
-                "tool_use_id": tool_use_id,
-                "tool_name": tool_name,
-                "params": params,
-                "param_preview": param_preview(tool_name, params),
-                "session_id": session_id,
-                "ts": _now(),
-            }
-        )
-
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        pending = _PendingRequest(future=future, event=event)
+        self._pending[tool_use_id] = pending
         try:
-            if self._timeout_s > 0:
-                raw = await asyncio.wait_for(future, timeout=self._timeout_s)
-            else:
-                raw = await future
-        except asyncio.TimeoutError:
-            self._pending.pop(tool_use_id, None)
-            logger.info("permission: timeout tool_use_id=%s tool=%s", tool_use_id, tool_name)
-            return False, "timeout"
+            await event_emitter(event.model_dump())
+            try:
+                async with asyncio.timeout(self._timeout_s if self._timeout_s > 0 else None):
+                    raw = await future
+            except TimeoutError:
+                logger.info("permission: timeout tool_use_id=%s tool=%s", tool_use_id, tool_name)
+                return False, "timeout"
+        finally:
+            if self._pending.get(tool_use_id) is pending:
+                self._pending.pop(tool_use_id)
+            future.cancel()
 
         allowed = self._apply_response(raw, session_id, tool_name)
         return allowed, raw
+
+    # 返回指定会话仍在等待响应的审批事件
+    def pending_permissions(self, session_id: str) -> list[PermissionRequestedEvent]:
+        return [
+            request.event for request in self._pending.values()
+            if request.event.session_id == session_id and not request.future.done()
+        ]
 
     # 处理客户端返回的审批决策，resolve 对应 Future
     def respond(self, tool_use_id: str, decision: str) -> None:
@@ -193,7 +199,7 @@ class PermissionManager:
     def cancel_session(self, session_id: str, reason: str = "client_disconnected") -> None:
         to_cancel = [
             uid for uid, req in self._pending.items()
-            if req.session_id == session_id
+            if req.event.session_id == session_id
         ]
         for uid in to_cancel:
             req = self._pending.pop(uid)

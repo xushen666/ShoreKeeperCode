@@ -1,65 +1,62 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+
+import yaml
+
+from kama_claude.core.tool_config import ToolConfigError, read_allowed_tools
 
 
 @dataclass
-class Skill:
+class SkillSummary:
     name: str
     description: str
+
+
+@dataclass
+class Skill(SkillSummary):
     system_prompt_template: str
-    allowed_tools: list[str] = field(default_factory=list)
+    allowed_tools: list[str] | None = None
 
 
-_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+_FRONTMATTER_START = re.compile(r"\A---[ \t]*(?:\n|\Z)")
+_FRONTMATTER_END = re.compile(r"^---[ \t]*(?:\n|\Z)", re.MULTILINE)
 
 
-# 解析 Markdown skill 文件，提取 frontmatter 和正文 system prompt
+# 从 Skill Markdown 读取 YAML 配置、名称、描述和正文
+def _read_skill_file(path: Path) -> tuple[SkillSummary, dict[str, object], str]:
+    text = path.read_text(encoding="utf-8-sig")
+    start = _FRONTMATTER_START.match(text)
+    if start is None:
+        return SkillSummary(path.stem, ""), {}, text.strip()
+    end = _FRONTMATTER_END.search(text, start.end())
+    if end is None:
+        raise ToolConfigError(f"{path}: unterminated Skill frontmatter")
+    try:
+        data = yaml.safe_load(text[start.end():end.start()])
+    except yaml.YAMLError as exc:
+        raise ToolConfigError(f"{path}: invalid Skill YAML: {exc}") from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ToolConfigError(f"{path}: Skill frontmatter must be a mapping")
+    name = data.get("name", path.stem)
+    description = data.get("description", "")
+    if not isinstance(name, str) or not isinstance(description, str):
+        raise ToolConfigError(f"{path}: Skill name and description must be strings")
+    return SkillSummary(name, description.rstrip("\n")), data, text[end.end():].strip()
+
+
+# 校验工具名单并构建可执行的 Skill
 def _parse_skill_file(path: Path) -> Skill:
-    text = path.read_text(encoding="utf-8")
-    name = path.stem
-    description = ""
-    allowed_tools: list[str] = []
-    body = text
-
-    m = _FRONTMATTER_RE.match(text)
-    if m:
-        front = m.group(1)
-        body = text[m.end():]
-        lines = front.splitlines()
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            stripped = line.strip()
-            if stripped.startswith("name:"):
-                name = stripped[len("name:"):].strip().strip('"').strip("'")
-            elif stripped.startswith("description:"):
-                val = stripped[len("description:"):].strip().strip('"').strip("'")
-                # YAML 块标量：> (折叠) 或 | (保留换行)，后续缩进行是内容
-                if val in (">", "|"):
-                    fold = val == ">"
-                    parts: list[str] = []
-                    i += 1
-                    while i < len(lines) and (lines[i].startswith(" ") or lines[i].startswith("\t")):
-                        parts.append(lines[i].strip())
-                        i += 1
-                    description = (" ".join(parts) if fold else "\n".join(parts)).strip()
-                    continue
-                else:
-                    description = val
-            elif stripped.startswith("allowed_tools:"):
-                pass
-            elif stripped.startswith("- "):
-                allowed_tools.append(stripped[2:].strip())
-            i += 1
-
+    summary, data, body = _read_skill_file(path)
     return Skill(
-        name=name,
-        description=description,
-        system_prompt_template=body.strip(),
-        allowed_tools=allowed_tools,
+        name=summary.name,
+        description=summary.description,
+        system_prompt_template=body,
+        allowed_tools=read_allowed_tools(data, path),
     )
 
 
@@ -69,12 +66,14 @@ class SkillLoader:
 
     # 按优先级查找 skill 文件；未找到返回 None
     def resolve(self, name: str) -> Skill | None:
+        path = self._find_path(name)
+        return _parse_skill_file(path) if path is not None else None
+
+    # 返回优先级最高的 Skill 文件位置
+    def _find_path(self, name: str) -> Path | None:
         for path in self._search_paths(name):
             if path.exists():
-                try:
-                    return _parse_skill_file(path)
-                except Exception:
-                    return None
+                return path
         return None
 
     # 返回候选路径列表，同时支持扁平文件（name.md）和目录式（name/SKILL.md）两种格式
@@ -105,27 +104,14 @@ class SkillLoader:
                     seen[f.parent.name] = None
         return list(seen)
 
-    # 列出所有可用 Skill 对象（含描述），项目本地覆盖同名内建
-    def list_all_skills(self) -> list[Skill]:
-        seen: dict[str, Skill] = {}
-        for d in [
-            self._BUILTIN_DIR,
-            Path("~/.kama/skills").expanduser(),
-            Path(".kama/skills"),
-        ]:
-            if d.exists():
-                for f in sorted(d.glob("*.md")):
-                    try:
-                        skill = _parse_skill_file(f)
-                        seen[skill.name] = skill
-                    except Exception:
-                        pass
-                for f in sorted(d.glob("*/SKILL.md")):
-                    try:
-                        skill = _parse_skill_file(f)
-                        seen[skill.name] = skill
-                    except Exception:
-                        pass
+    # 列出补全候选的名称和描述，沿用执行时的查找顺序
+    def list_all_skills(self) -> list[SkillSummary]:
+        seen: dict[str, SkillSummary] = {}
+        for name in self.list_all():
+            path = self._find_path(name)
+            if path is not None:
+                summary, _, _ = _read_skill_file(path)
+                seen[summary.name] = summary
         return list(seen.values())
 
     # 将 $ARGUMENTS 替换为用户传入的参数字符串

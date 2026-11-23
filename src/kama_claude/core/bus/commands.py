@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Discriminator
+from pydantic import BaseModel, Discriminator, Field
 
+from kama_claude.core.bus.events import PermissionRequestedEvent
 from kama_claude.core.session.model import SessionMode, SessionStatus
 
 
@@ -50,6 +51,24 @@ class SessionCreateResult(BaseModel):
     status: SessionStatus
 
 
+class SessionListCommand(BaseModel):
+    type: Literal["session.list"] = "session.list"
+
+
+class SessionListItem(BaseModel):
+    session_id: str
+    mode: SessionMode
+    status: SessionStatus
+    title: str
+    updated_at: str
+    run_ids: list[str]
+    busy: bool
+
+
+class SessionListResult(BaseModel):
+    sessions: list[SessionListItem]
+
+
 class SessionSendMessageCommand(BaseModel):
     type: Literal["session.send_message"] = "session.send_message"
     session_id: str
@@ -67,6 +86,8 @@ class SessionGetHistoryCommand(BaseModel):
 
 class SessionGetHistoryResult(BaseModel):
     messages: list[dict[str, Any]]
+    session: SessionListItem | None = None
+    pending_permissions: list[PermissionRequestedEvent] = Field(default_factory=list)
 
 
 class SessionCloseCommand(BaseModel):
@@ -75,6 +96,16 @@ class SessionCloseCommand(BaseModel):
 
 
 class SessionCloseResult(BaseModel):
+    status: SessionStatus
+
+
+class SessionReopenCommand(BaseModel):
+    type: Literal["session.reopen"] = "session.reopen"
+    session_id: str
+
+
+class SessionReopenResult(BaseModel):
+    session_id: str
     status: SessionStatus
 
 
@@ -106,9 +137,11 @@ Command = Annotated[
     | AgentRunCommand
     | EventSubscribeCommand
     | SessionCreateCommand
+    | SessionListCommand
     | SessionSendMessageCommand
     | SessionGetHistoryCommand
     | SessionCloseCommand
+    | SessionReopenCommand
     | PermissionRespondCommand
     | SessionCompactCommand,
     Discriminator("type"),

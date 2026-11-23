@@ -12,6 +12,7 @@ version = "0.0.1"
 requires-python = ">=3.12,<3.13" # 仅支持 3.12 小版本范围，与 CI/类型检查一致
 dependencies = [
     "pydantic>=2.0",       # 数据校验与序列化（含 JSON 模型等）
+    "PyYAML>=6.0.2",       # Skill 的 YAML 配置解析
     "python-dotenv>=1.0",  # .env 文件解析
     "anthropic>=0.25",     # Anthropic LLM SDK（流式 + prompt caching）
     "textual>=0.75",       # 终端 UI 框架（kama-tui）
@@ -35,6 +36,7 @@ dev = [
     "mypy>=1.10",           # 静态类型检查
     "pytest>=8.0",          # 单元测试
     "pytest-asyncio>=0.23", # 异步测试支持
+    "types-PyYAML",         # PyYAML 的类型声明
 ]
 
 # ---- Ruff：统一代码风格 ----

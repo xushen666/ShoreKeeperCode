@@ -5,10 +5,12 @@ import datetime
 import fnmatch
 import json
 import logging
+import os
 import signal
 import time
 from datetime import UTC
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 from pydantic import BaseModel
@@ -30,6 +32,10 @@ from kama_claude.core.bus.commands import (
     SessionCreateResult,
     SessionGetHistoryCommand,
     SessionGetHistoryResult,
+    SessionListCommand,
+    SessionListResult,
+    SessionReopenCommand,
+    SessionReopenResult,
     SessionSendMessageCommand,
     SessionSendMessageResult,
 )
@@ -97,10 +103,11 @@ class CoreApp:
     async def _agent_run_handler(self, params: dict[str, Any]) -> AgentRunResult:
         assert self._sessions is not None
         cmd = AgentRunCommand.model_validate(params)
+        prepared = self._sessions.prepare_message(cmd.goal)
         session = await self._sessions.create(mode="one_shot", title=cmd.goal[:40])
         run_id = new_run_id()
         run_task = asyncio.create_task(
-            self._sessions.send_message(session.id, cmd.goal, run_id=run_id)
+            self._sessions.send_message(session.id, cmd.goal, run_id=run_id, prepared=prepared)
         )
         self._running_runs.add(run_task)
         run_task.add_done_callback(self._running_runs.discard)
@@ -113,6 +120,12 @@ class CoreApp:
         session = await self._sessions.create(mode=cmd.mode, title=cmd.title)
         return SessionCreateResult(session_id=session.id, status=session.status)
 
+    # 返回持久化会话列表和当前运行状态
+    async def _session_list_handler(self, params: dict[str, Any]) -> SessionListResult:
+        assert self._sessions is not None
+        SessionListCommand.model_validate(params)
+        return SessionListResult(sessions=self._sessions.list_sessions())
+
     # 向 session 发送一条用户消息并同步等待对应 run 完成
     async def _session_send_handler(self, params: dict[str, Any]) -> SessionSendMessageResult:
         assert self._sessions is not None
@@ -120,12 +133,19 @@ class CoreApp:
         run_id = await self._sessions.send_message(cmd.session_id, cmd.content)
         return SessionSendMessageResult(run_id=run_id)
 
-    # 返回 session 的完整 Anthropic messages 历史
+    # 返回保存的消息和会话状态快照
     async def _session_history_handler(self, params: dict[str, Any]) -> SessionGetHistoryResult:
         assert self._sessions is not None
         cmd = SessionGetHistoryCommand.model_validate(params)
         messages = await self._sessions.get_history(cmd.session_id)
-        return SessionGetHistoryResult(messages=messages)
+        pending_permissions = (
+            self._permission_manager.pending_permissions(cmd.session_id)
+            if self._permission_manager is not None else []
+        )
+        return SessionGetHistoryResult(
+            messages=messages, session=self._sessions.describe(cmd.session_id),
+            pending_permissions=pending_permissions,
+        )
 
     # 接收客户端权限审批响应，resolve 对应挂起的 Future
     async def _permission_respond_handler(self, params: dict[str, Any]) -> PermissionRespondResult:
@@ -153,6 +173,13 @@ class CoreApp:
         cmd = SessionCloseCommand.model_validate(params)
         await self._sessions.close(cmd.session_id)
         return SessionCloseResult(status="closed")
+
+    # 打开已关闭的聊天并返回更新后的状态
+    async def _session_reopen_handler(self, params: dict[str, Any]) -> SessionReopenResult:
+        assert self._sessions is not None
+        cmd = SessionReopenCommand.model_validate(params)
+        status = await self._sessions.reopen(cmd.session_id)
+        return SessionReopenResult(session_id=cmd.session_id, status=status)
 
     # 注册客户端事件订阅，可选先回放 events.jsonl 历史再接收实时流
     async def _subscribe_handler(self, params: dict[str, Any]) -> EventSubscribeResult:
@@ -187,7 +214,7 @@ class CoreApp:
             return 0
 
         count = 0
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             if not line:
                 continue
             try:
@@ -232,8 +259,10 @@ class CoreApp:
         self._bus.subscribe(self._broadcaster.handle)
         sessions_root = Path("~/.kama/sessions").expanduser()
         store = SessionStore(sessions_root)
-        assert self._config is not None
-        compact_provider = AnthropicProvider(self._config.llm.default_model)
+        compact_provider = (
+            AnthropicProvider(self._config.llm.default_model)
+            if os.environ.get("ANTHROPIC_API_KEY") else None
+        )
 
         self._mcp_manager = McpServerManager()
         if self._config.mcp.servers:
@@ -263,9 +292,11 @@ class CoreApp:
         server.register("agent.run", self._agent_run_handler)
         server.register("event.subscribe", self._subscribe_handler)
         server.register("session.create", self._session_create_handler)
+        server.register("session.list", self._session_list_handler)
         server.register("session.send_message", self._session_send_handler)
         server.register("session.get_history", self._session_history_handler)
         server.register("session.close", self._session_close_handler)
+        server.register("session.reopen", self._session_reopen_handler)
         server.register("permission.respond", self._permission_respond_handler)
         server.register("session.compact", self._session_compact_handler)
 
@@ -275,10 +306,19 @@ class CoreApp:
 
         loop = asyncio.get_running_loop()
         shutdown = asyncio.Event()
-        loop.add_signal_handler(signal.SIGINT, shutdown.set)
-        loop.add_signal_handler(signal.SIGTERM, shutdown.set)
 
-        await shutdown.wait()
+        # 接收系统退出信号并唤醒事件循环
+        def request_shutdown(_signum: int, _frame: FrameType | None) -> None:
+            loop.call_soon_threadsafe(shutdown.set)
+
+        previous_handlers = {
+            sig: signal.signal(sig, request_shutdown) for sig in (signal.SIGINT, signal.SIGTERM)
+        }
+        try:
+            await shutdown.wait()
+        finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
 
         logger.info("shutting down")
         for run_task in list(self._running_runs):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from rich.markdown import Markdown
 from textual.widget import Widget
+from textual.widgets import OptionList
 
 from kama_claude.tui.app import (
     KamaTuiApp,
@@ -10,6 +11,15 @@ from kama_claude.tui.app import (
     _param_summary,
     _preview,
 )
+
+
+# 功能：验证终端启动后显示会话列表和禁用输入框。
+# 设计：用 Textual 实际挂载界面，检查尚未连上后台时的用户入口。
+async def test_tui_starts_with_session_picker(free_port: int) -> None:
+    app = KamaTuiApp("127.0.0.1", free_port)
+    async with app.run_test():
+        assert app.query(OptionList).first(OptionList).display
+        assert app.query_one("#prompt").disabled
 
 
 # 功能：验证 _preview 超出长度时截断并追加省略号
@@ -155,43 +165,6 @@ def test_note_save_tool_block_shows_remembered() -> None:
     block = ToolCallBlock("note_save", {"content": "Python 3.12"})
     block.set_result("saved", 3)
     assert "remembered" in block._summary()  # type: ignore[attr-defined]
-
-
-# 功能：验证提交用户输入时会追加 user turn，并进入 busy 状态
-# 设计：用 fake client 替代 SocketClient，直接调用 on_chat_text_area_submitted，
-#       覆盖 TextArea 清空内容 + 设置 busy 占位符的核心状态迁移
-async def test_input_submit_appends_user_turn_and_disables_prompt() -> None:
-    class _FakeArea:
-        def __init__(self) -> None:
-            self.disabled = False
-            self.border_title = ""
-            self.text = "hello"
-
-    class _FakeEvent:
-        def __init__(self, area: _FakeArea) -> None:
-            self.value = area.text
-            self.text_area = area
-
-    class _FakeClient:
-        async def send_command(self, method: str, params: dict) -> dict:
-            return {"run_id": "run-1"}
-
-    app = KamaTuiApp("127.0.0.1", 9999)
-    appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
-    app._update_header = lambda state: None  # type: ignore[method-assign]
-    app._client = _FakeClient()  # type: ignore[assignment]
-    app._session_id = "sess-1"
-
-    area = _FakeArea()
-    event = _FakeEvent(area)
-    await app.on_chat_text_area_submitted(event)  # type: ignore[arg-type]
-
-    assert app._busy  # type: ignore[attr-defined]
-    assert area.disabled
-    assert area.text == ""
-    assert "agent is working" in area.border_title.lower()
-    assert appended[0].content == "[bold]>[/bold] hello"
 
 
 # 功能：验证未知事件类型不抛异常也不追加任何 widget

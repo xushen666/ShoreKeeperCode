@@ -4,12 +4,15 @@ from kama_claude.core.tools.base import BaseTool
 
 
 class ToolRegistry:
-    def __init__(self) -> None:
+    # 创建注册表并保存本轮允许注册的工具名称
+    def __init__(self, allowed_tools: list[str] | None = None) -> None:
+        self._allowed_tools = frozenset(allowed_tools) if allowed_tools is not None else None
         self._tools: dict[str, BaseTool] = {}
 
-    # 注册工具；同名覆盖
+    # 注册名单允许的工具，同名工具覆盖已有定义
     def register(self, tool: BaseTool) -> None:
-        self._tools[tool.name] = tool
+        if self._allowed_tools is None or tool.name in self._allowed_tools:
+            self._tools[tool.name] = tool
 
     # 按名称查找工具，不存在返回 None
     def get(self, name: str) -> BaseTool | None:

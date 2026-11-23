@@ -76,7 +76,7 @@ class AgentRunner:
         # 跨 run 共享的后台 subagent 任务注册表
         self._task_registry = BackgroundTaskRegistry()
 
-    # 构建工具注册表，注入 TaskManager（任务工具共享同一实例）；可选注入 SpawnAgentTool
+    # 构建本轮工具注册表，注册任务工具与当前环境提供的其他工具
     def _build_registry(
         self,
         task_manager: TaskManager,
@@ -90,49 +90,39 @@ class AgentRunner:
         session_id: str = "",
         tool_whitelist: list[str] | None = None,
     ) -> ToolRegistry:
-        allowed: set[str] | None = set(tool_whitelist) if tool_whitelist else None
-
-        def _ok(name: str) -> bool:
-            return allowed is None or name in allowed
-
-        registry = ToolRegistry()
-        for t in [ReadFileTool(), BashTool(), WriteFileTool(), ListDirTool()]:
-            if _ok(t.name):
-                registry.register(t)
-        for t in [
+        registry = ToolRegistry(tool_whitelist)
+        for tool in [
+            ReadFileTool(),
+            BashTool(),
+            WriteFileTool(),
+            ListDirTool(),
             TaskCreateTool(task_manager),
             TaskUpdateTool(task_manager),
             TaskListTool(task_manager),
             TaskGetTool(task_manager),
         ]:
-            if _ok(t.name):
-                registry.register(t)
+            registry.register(tool)
         if session is not None and store is not None and run_id is not None:
-            note_tool = NoteSaveTool(store, session.id, run_id)
-            if _ok(note_tool.name):
-                registry.register(note_tool)
+            registry.register(NoteSaveTool(store, session.id, run_id))
         if provider is not None and bus is not None and run_id is not None:
             runs_dir = child_runs_dir or self._runs_dir
-            if _ok("spawn_agent"):
-                registry.register(
-                    SpawnAgentTool(
-                        provider=provider,
-                        parent_bus=bus,
-                        parent_run_id=run_id,
-                        permission_manager=self._permission_manager,
-                        max_steps=self._config.agent.max_steps,
-                        task_registry=self._task_registry,
-                        runs_dir=runs_dir,
-                        session_id=session_id,
-                        depth=0,
-                    )
+            registry.register(
+                SpawnAgentTool(
+                    provider=provider,
+                    parent_bus=bus,
+                    parent_run_id=run_id,
+                    permission_manager=self._permission_manager,
+                    max_steps=self._config.agent.max_steps,
+                    task_registry=self._task_registry,
+                    runs_dir=runs_dir,
+                    session_id=session_id,
+                    depth=0,
                 )
-            if _ok("agent_result"):
-                registry.register(AgentResultTool(self._task_registry))
+            )
+            registry.register(AgentResultTool(self._task_registry))
         if self._mcp_manager is not None:
             for mcp_tool in self._mcp_manager.get_tools():
-                if _ok(mcp_tool.name):
-                    registry.register(mcp_tool)
+                registry.register(mcp_tool)
         return registry
 
     # 执行一次完整的 agent run（委托给 run_and_capture，忽略返回值）
@@ -188,9 +178,12 @@ class AgentRunner:
 
             cancelled = False
             try:
-                provider: LLMProvider = self._provider or AnthropicProvider(
-                    self._config.llm.default_model
-                )
+                try:
+                    provider: LLMProvider = self._provider or AnthropicProvider(
+                        self._config.llm.default_model
+                    )
+                except SystemExit as exc:
+                    raise RuntimeError(str(exc)) from exc
                 if self._trace is not None:
                     provider = TracingProvider(
                         provider,

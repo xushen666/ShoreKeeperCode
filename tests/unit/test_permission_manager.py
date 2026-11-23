@@ -403,3 +403,45 @@ async def test_permission_timeout_cleans_up_pending() -> None:
     # 超时后迟到的 respond 不应 crash
     mgr.respond("t_late", "allow_once")  # should be noop
     assert "t_late" not in mgr._pending
+    assert mgr.pending_permissions("s1") == []
+
+
+# 功能：验证无超时的待审批请求按会话查询，响应或取消后立即从快照消失
+# 设计：并发发出两个真实请求，核对快照等于首发事件，再分别通过 respond 和 Task.cancel 清理
+async def test_pending_permissions_follow_request_lifecycle() -> None:
+    mgr = PermissionManager(timeout_s=0)
+    emitted: dict[str, dict[str, Any]] = {}
+    requests_ready = asyncio.Event()
+
+    # 记录首发事件并在两个请求均进入审批状态时唤醒验证
+    async def capture(event: dict[str, Any]) -> None:
+        emitted[event["session_id"]] = event
+        if len(emitted) == 2:
+            requests_ready.set()
+
+    first = asyncio.create_task(mgr.check_and_wait(
+        "t1", "write_file", {"path": "first.txt", "content": "一"}, "s1", capture, run_id="r1",
+    ))
+    second = asyncio.create_task(mgr.check_and_wait(
+        "t2", "write_file", {"path": "second.txt", "content": "二"}, "s2", capture, run_id="r2",
+    ))
+    try:
+        await asyncio.wait_for(requests_ready.wait(), timeout=2)
+        assert [event.model_dump() for event in mgr.pending_permissions("s1")] == [emitted["s1"]]
+        assert [event.model_dump() for event in mgr.pending_permissions("s2")] == [emitted["s2"]]
+        assert emitted["s1"]["run_id"] == "r1"
+        assert emitted["s2"]["run_id"] == "r2"
+
+        mgr.respond("t1", "deny_once")
+        assert mgr.pending_permissions("s1") == []
+        assert await first == (False, "deny_once")
+        assert len(mgr.pending_permissions("s2")) == 1
+
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        assert mgr.pending_permissions("s2") == []
+    finally:
+        first.cancel()
+        second.cancel()
+        await asyncio.gather(first, second, return_exceptions=True)

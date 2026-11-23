@@ -20,6 +20,10 @@ from kama_claude.core.bus.commands import (
     SessionCreateResult,
     SessionGetHistoryCommand,
     SessionGetHistoryResult,
+    SessionListCommand,
+    SessionListResult,
+    SessionReopenCommand,
+    SessionReopenResult,
     SessionSendMessageCommand,
     SessionSendMessageResult,
 )
@@ -159,7 +163,7 @@ def generate() -> str:
         "- Each message is one `\\n`-terminated JSON line (NDJSON)\n",
         "- Commands use JSON-RPC 2.0 (client → server); Events use `kind=event` envelope (server → client)\n\n",
         "## Commands\n\n",
-        "All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params` is used for routing.\n\n",
+        "JSON-RPC 2.0 requests select the command with `method`. Its command model validates `params`.\n\n",
         _model_section("PingCommand", PingCommand, ping_req_example),
         "\n",
         _model_section("PongResult", PongResult, pong_resp_example),
@@ -176,6 +180,10 @@ def generate() -> str:
         "\n",
         _model_section("SessionCreateResult", SessionCreateResult, session_create_resp_example),
         "\n",
+        _model_section("SessionListCommand", SessionListCommand),
+        "\n",
+        _model_section("SessionListResult", SessionListResult),
+        "\nLists saved sessions by descending update time. `busy` reports a live message run.\n\n",
         _model_section("SessionSendMessageCommand", SessionSendMessageCommand, session_send_req_example),
         "\n",
         _model_section("SessionSendMessageResult", SessionSendMessageResult, session_send_resp_example),
@@ -183,10 +191,16 @@ def generate() -> str:
         _model_section("SessionGetHistoryCommand", SessionGetHistoryCommand),
         "\n",
         _model_section("SessionGetHistoryResult", SessionGetHistoryResult),
+        "\nReturns stored messages in order and a snapshot of the session's current state.\n",
         "\n",
         _model_section("SessionCloseCommand", SessionCloseCommand),
         "\n",
         _model_section("SessionCloseResult", SessionCloseResult),
+        "\n",
+        _model_section("SessionReopenCommand", SessionReopenCommand),
+        "\n",
+        _model_section("SessionReopenResult", SessionReopenResult),
+        "\nReopens a closed chat with its original ID. One-shot history is read-only.\n",
         "\n## Server Push\n\n",
         "Events pushed from daemon to subscribed clients over the same TCP connection.\n\n",
         _model_section("EventPushEnvelope", EventPushEnvelope, event_push_example),
@@ -241,7 +255,7 @@ def generate() -> str:
         "\n",
         _model_section("SessionMessageReceivedEvent", SessionMessageReceivedEvent,
             {"type": "session.message_received", "session_id": session_id,
-             "content": "总结 README.md", "ts": ts}),
+             "content": "总结 README.md", "run_id": run_id, "ts": ts}),
         "\n",
         _model_section("SessionWaitingForInputEvent", SessionWaitingForInputEvent,
             {"type": "session.waiting_for_input", "session_id": session_id,
@@ -261,6 +275,11 @@ def generate() -> str:
         "| -32602 | Invalid Params | Parameter validation failed |\n",
         "| -32603 | Internal Error | Handler raised an unhandled exception |\n",
         "| -32000 | Application Error | e.g. another run already in progress |\n",
+        "| -32010 | Session Not Found | No saved session has the requested ID |\n",
+        "| -32011 | Session Closed | Reopen the chat before sending a message |\n",
+        "| -32012 | Session Busy | A session operation is already in progress |\n",
+        "| -32013 | Session Read Failed | The daemon could not read saved session data |\n",
+        "| -32014 | Session Read Only | One-shot history cannot be reopened or changed |\n",
     ]
     return "".join(sections)
 
@@ -279,13 +298,13 @@ def main() -> None:
         if not output_path.exists():
             print(f"ERROR: {output_path} not found — run: make docs", file=sys.stderr)
             sys.exit(1)
-        if output_path.read_text() != content:
+        if output_path.read_text(encoding="utf-8") != content:
             print(f"ERROR: {output_path} out of sync with code — run: make docs", file=sys.stderr)
             sys.exit(1)
         print(f"OK: {output_path} is up to date.")
     else:
         output_path = Path(args.output)
-        output_path.write_text(content)
+        output_path.write_text(content, encoding="utf-8", newline="\n")
         print(f"Generated {output_path}")
 
 

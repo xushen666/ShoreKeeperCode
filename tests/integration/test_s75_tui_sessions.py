@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from textual.pilot import Pilot
+from textual.widgets import OptionList, Static
+
+from kama_claude.core.app import CoreApp
+from kama_claude.core.bus.events import LlmTokenEvent, RunStartedEvent, SessionMessageReceivedEvent
+from kama_claude.core.config import KamaConfig
+from kama_claude.core.llm.types import ToolCallBlock
+from kama_claude.core.permissions.manager import PermissionManager
+from kama_claude.core.runner import AgentRunner
+from kama_claude.core.session.manager import SessionManager
+from kama_claude.core.session.model import Session
+from kama_claude.core.session.store import SessionStore
+from kama_claude.core.tools.builtin.write_file import WriteFileTool
+from kama_claude.core.tools.invocation import invoke_tool
+from kama_claude.core.tools.registry import ToolRegistry
+from kama_claude.core.transport.ipc_broadcaster import IpcEventBroadcaster
+from kama_claude.core.transport.socket_server import SocketServer
+from kama_claude.tui.app import ChatTextArea, KamaTuiApp, LLMStreamBlock, PermissionSelect
+from tests.conftest import daemon_process
+
+_NOW = "2026-11-23T08:00:00+00:00"
+
+
+# 等待真实 IPC 返回并在 Textual 列表中选中指定会话
+async def _select(pilot: Pilot[None], app: KamaTuiApp, session_id: str) -> None:
+    picker = app.query_one("#session-list", OptionList)
+    async with asyncio.timeout(5):
+        while picker.disabled:
+            await pilot.pause(0.02)
+    picker.highlighted = picker.get_option_index(session_id)
+    await pilot.press("enter")
+    await pilot.pause()
+
+
+# 功能：验证结束与退出的状态差异，以及旧聊天和一次性运行的历史可读性。
+# 设计：在实际存储中准备历史，启动真实 daemon，通过 Textual 按键操作并核对持久化状态。
+async def test_tui_open_close_reopen_and_disconnect(tmp_path: Path, free_port: int) -> None:
+    store = SessionStore(tmp_path / ".kama" / "sessions")
+    chat = Session("sess-old-chat", "chat", "closed", "旧消息", _NOW, _NOW)
+    once = Session("sess-old-run", "one_shot", "closed", "一次性任务", _NOW, _NOW)
+    store.write_meta(chat)
+    store.write_meta(once)
+    store.append_message(chat.id, "user", "[red]历史问题[/red]")
+    store.append_message(chat.id, "assistant", [{"type": "text", "text": "[/标签] 历史回答"}])
+    store.append_message(once.id, "user", "一次性任务的消息")
+
+    async with daemon_process(tmp_path, free_port):
+        app = KamaTuiApp("127.0.0.1", free_port)
+        async with app.run_test() as pilot:
+            await _select(pilot, app, chat.id)
+            prompt = app.query_one(ChatTextArea)
+            assert prompt.disabled
+            assert "继续此会话" in str(prompt.border_title)
+            assert "历史问题" in str(app.query_one(".user-turn", Static).content)
+            assert app.query_one(LLMStreamBlock)._text == "[/标签] 历史回答"
+            await pilot.press("x", "enter")
+            assert prompt.text == ""
+            await pilot.press("ctrl+r")
+            assert not prompt.disabled
+            await pilot.press("ctrl+e")
+            assert prompt.disabled
+            assert store.read_meta(chat.id).status == "closed"
+
+            await pilot.press("ctrl+o")
+            await _select(pilot, app, once.id)
+            assert prompt.disabled
+            assert "只读历史" in str(prompt.border_title)
+            await pilot.press("ctrl+r")
+            assert prompt.disabled
+            assert "一次性任务的消息" in str(app.query_one(".user-turn", Static).content)
+
+            await pilot.press("ctrl+o")
+            await _select(pilot, app, chat.id)
+            await pilot.press("ctrl+r", "ctrl+q")
+
+        assert store.read_meta(chat.id).status == "waiting_for_input"
+        assert len(store.read_messages(chat.id)) == 2
+
+
+# 功能：验证终端报告历史读取失败并允许选择其他会话。
+# 设计：令真实存储含损坏记录，再检查终端错误、另一会话的历史和原始文件。
+async def test_tui_reports_invalid_history(tmp_path: Path, free_port: int) -> None:
+    store = SessionStore(tmp_path / ".kama" / "sessions")
+    broken = Session("sess-broken", "chat", "active", "损坏的记录", _NOW, _NOW)
+    good = Session("sess-good", "chat", "active", "正常的记录", _NOW, _NOW)
+    store.write_meta(broken)
+    store.write_meta(good)
+    thread = store.session_dir(broken.id) / "thread.jsonl"
+    thread.write_text("{\n", encoding="utf-8")
+    store.append_message(good.id, "user", "仍可打开此历史")
+
+    async with daemon_process(tmp_path, free_port):
+        app = KamaTuiApp("127.0.0.1", free_port)
+        async with app.run_test() as pilot:
+            await _select(pilot, app, broken.id)
+            assert "打开会话失败" in str(app.query_one("#session-status", Static).content)
+            assert thread.read_text(encoding="utf-8") == "{\n"
+            await _select(pilot, app, good.id)
+            assert "仍可打开此历史" in str(app.query_one(".user-turn", Static).content)
+
+
+# 功能：验证会话索引无法读取时仍允许用户主动新建会话。
+# 设计：保存损坏的会话元数据，检查列表错误和新会话成功建立后的磁盘状态。
+async def test_tui_allows_new_session_when_list_fails(tmp_path: Path, free_port: int) -> None:
+    store = SessionStore(tmp_path / ".kama" / "sessions")
+    broken = Session("sess-broken", "chat", "active", "损坏的记录", _NOW, _NOW)
+    store.write_meta(broken)
+    meta = store.session_dir(broken.id) / "meta.json"
+    meta.write_text("{\n", encoding="utf-8")
+
+    async with daemon_process(tmp_path, free_port):
+        app = KamaTuiApp("127.0.0.1", free_port)
+        async with app.run_test() as pilot:
+            picker = app.query_one(OptionList)
+            async with asyncio.timeout(5):
+                while picker.disabled:
+                    await pilot.pause(0.02)
+            assert picker.option_count == 1
+            assert "读取会话列表失败" in str(app.query_one("#session-status", Static).content)
+            await _select(pilot, app, "new")
+            assert not app.query_one(ChatTextArea).disabled
+            assert app._session_id is not None and store.read_meta(app._session_id).mode == "chat"
+            assert meta.read_text(encoding="utf-8") == "{\n"
+
+
+# 使用真实 CoreApp 处理函数与事件总线构建 TCP 服务，便于触发工具审批
+@asynccontextmanager
+async def _core_with_event_bus(home: Path, port: int) -> AsyncIterator[CoreApp]:
+    core = CoreApp()
+    bus = core._bus
+    config = KamaConfig(port=port)
+    permissions = PermissionManager(timeout_s=60)
+    core._permission_manager = permissions
+    broadcaster = IpcEventBroadcaster()
+    core._broadcaster = broadcaster
+    bus.subscribe(broadcaster.handle)
+    core._sessions = SessionManager(
+        SessionStore(home / "sessions"),
+        lambda: AgentRunner(config, bus=bus, permission_manager=permissions),
+        bus,
+    )
+    server = SocketServer(config.host, port, broadcaster)
+    server.register("event.subscribe", core._subscribe_handler)
+    server.register("session.create", core._session_create_handler)
+    server.register("session.list", core._session_list_handler)
+    server.register("session.get_history", core._session_history_handler)
+    server.register("permission.respond", core._permission_respond_handler)
+    await server.start()
+    try:
+        yield core
+    finally:
+        await server.stop()
+
+
+# 功能：验证切换后只显示当前会话的消息、运行事件和审批。
+# 设计：经实际事件总线和 TCP 推送并发事件，用真实 write_file 审批确认拒绝后没有文件写入。
+async def test_tui_isolates_events_and_pending_approvals(tmp_path: Path, free_port: int) -> None:
+    async with _core_with_event_bus(tmp_path, free_port) as core:
+        assert core._sessions is not None
+        first = await core._sessions.create("chat", "甲会话")
+        second = await core._sessions.create("chat", "乙会话")
+        app = KamaTuiApp("127.0.0.1", free_port)
+        async with app.run_test() as pilot:
+            await _select(pilot, app, second.id)
+            await core._bus.publish(SessionMessageReceivedEvent(
+                session_id=second.id, content="乙消息", run_id="run-second", ts=_NOW,
+            ))
+            await core._bus.publish(RunStartedEvent(run_id="run-second", goal="乙运行", ts=_NOW))
+            await core._bus.publish(LlmTokenEvent(run_id="run-second", token="乙回复", ts=_NOW))
+            registry = ToolRegistry()
+            registry.register(WriteFileTool())
+            target = tmp_path / "protected.txt"
+            approval = asyncio.create_task(invoke_tool(
+                registry,
+                ToolCallBlock("toolu_second", "write_file", {"path": str(target), "content": "写入"}),
+                core._bus,
+                "run-second",
+                permission_manager=core._permission_manager,
+                session_id=second.id,
+            ))
+            try:
+                async with asyncio.timeout(5):
+                    while not app.query(PermissionSelect):
+                        await pilot.pause(0.02)
+                assert "乙消息" in str(app.query_one(".user-turn", Static).content)
+                assert "乙运行" in str(app.query_one(".run-header", Static).content)
+                assert app.query_one(LLMStreamBlock)._text == "乙回复"
+                assert app.query_one(ChatTextArea).disabled
+
+                await pilot.press("ctrl+o")
+                await _select(pilot, app, first.id)
+                await core._bus.publish(LlmTokenEvent(
+                    run_id="run-second", token="又一条乙回复", ts=_NOW,
+                ))
+                await pilot.pause()
+                assert not app.query(PermissionSelect)
+                assert not app.query(".user-turn")
+                assert not app.query(".run-header")
+                assert not app.query(LLMStreamBlock)
+                assert not app.query_one(ChatTextArea).disabled
+                assert not target.exists()
+
+                await pilot.press("ctrl+o")
+                await _select(pilot, app, second.id)
+                assert len(app.query(PermissionSelect)) == 1
+                await pilot.press("ctrl+q")
+
+                reconnected = KamaTuiApp("127.0.0.1", free_port)
+                async with reconnected.run_test() as new_pilot:
+                    await _select(new_pilot, reconnected, first.id)
+                    assert not reconnected.query(PermissionSelect)
+                    await new_pilot.press("ctrl+o")
+                    await _select(new_pilot, reconnected, second.id)
+                    assert len(reconnected.query(PermissionSelect)) == 1
+                    await new_pilot.press("n")
+                    result = await asyncio.wait_for(approval, timeout=2)
+                    assert result.error_type == "permission_denied"
+                    assert not target.exists()
+            finally:
+                if not approval.done():
+                    approval.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await approval

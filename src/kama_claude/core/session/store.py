@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from kama_claude.core.session.model import Session
@@ -32,18 +33,36 @@ class SessionStore:
     def runs_dir(self, sid: str) -> Path:
         return self.session_dir(sid) / "runs"
 
-    # 将 session meta 写入 meta.json
+    # 枚举带有会话元数据的目录
+    def session_ids(self) -> list[str]:
+        return [
+            path.name for path in self._root.iterdir()
+            if path.is_dir() and not path.is_symlink() and (path / "meta.json").is_file()
+        ]
+
+    # 原子替换 meta.json，保留写入中断前的版本
     def write_meta(self, session: Session) -> None:
         path = self.session_dir(session.id)
         path.mkdir(parents=True, exist_ok=True)
-        (path / "meta.json").write_text(
-            json.dumps(session.to_dict(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        with TemporaryDirectory(dir=path) as pending:
+            staged = Path(pending) / "meta.json"
+            staged.write_text(
+                json.dumps(session.to_dict(), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            staged.replace(path / "meta.json")
 
     # 从 meta.json 读取 session meta
     def read_meta(self, sid: str) -> Session:
         data = json.loads((self.session_dir(sid) / "meta.json").read_text(encoding="utf-8"))
+        if (
+            not isinstance(data, dict)
+            or data.get("id") != sid
+            or data.get("mode") not in ("chat", "one_shot")
+            or data.get("status") not in ("active", "waiting_for_input", "closed")
+            or not isinstance(data.get("run_ids", []), list)
+        ):
+            raise ValueError(f"会话 {sid} 的元数据格式无效")
         return Session.from_dict(data)
 
     # 追加一条 Anthropic API 消息到 thread.jsonl
@@ -77,41 +96,50 @@ class SessionStore:
                 run_id=run_id,
             )
 
-    # 读取完整 thread 并返回可直接传给 Anthropic 的 messages
-    def read_messages(self, sid: str) -> list[dict[str, Any]]:
+    # 按保存顺序读取全部消息，并报告无法读取的记录
+    def read_history(self, sid: str, *, require_file: bool = False) -> list[dict[str, Any]]:
         path = self.session_dir(sid) / "thread.jsonl"
-        if not path.exists():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if require_file:
+                raise
             return []
 
         messages: list[dict[str, Any]] = []
-        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        for line_no, line in enumerate(text.split("\n"), start=1):
             if not line:
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
-                logger.warning("skip broken thread row sid=%s line=%s", sid, line_no)
-                continue
-            role = row.get("role")
-            if role not in ("user", "assistant"):
-                logger.warning(
-                    "skip unknown thread role sid=%s line=%s role=%s",
-                    sid,
-                    line_no,
-                    role,
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"会话 {sid} 的 thread.jsonl 第 {line_no} 行格式无效") from exc
+            if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
+                raise ValueError(f"会话 {sid} 的 thread.jsonl 第 {line_no} 行角色无效")
+            content = row.get("content")
+            if not isinstance(content, str) and (
+                not isinstance(content, list)
+                or any(
+                    not isinstance(block, dict)
+                    or not isinstance(block.get("type"), str)
+                    or (block["type"] == "text" and not isinstance(block.get("text"), str))
+                    for block in content
                 )
-                continue
-            messages.append({"role": role, "content": row.get("content", "")})
+            ):
+                raise ValueError(f"会话 {sid} 的 thread.jsonl 第 {line_no} 行消息内容无效")
+            messages.append({"role": row["role"], "content": content})
+        return messages
 
-        messages = self._trim_orphan_tool_use(messages)
+    # 读取 thread 并清理模型无法接受的工具记录
+    def read_messages(self, sid: str) -> list[dict[str, Any]]:
         from kama_claude.core.compact.budget import truncate_tool_results
+        messages = self._trim_orphan_tool_use(self.read_history(sid))
         return truncate_tool_results(messages)
 
-    # 裁掉尾部未配对 tool_use 以及其后的消息，避免 Anthropic messages.invalid
+    # 移除未配对的工具调用，保留同一消息中的文本和之后的消息
     def _trim_orphan_tool_use(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         pending: set[str] = set()
-        last_balanced = 0
-        for idx, msg in enumerate(messages, start=1):
+        for msg in messages:
             content = msg.get("content")
             if isinstance(content, list):
                 if msg.get("role") == "assistant":
@@ -122,12 +150,22 @@ class SessionStore:
                     for block in content:
                         if block.get("type") == "tool_result":
                             pending.discard(str(block.get("tool_use_id", "")))
-            if not pending:
-                last_balanced = idx
-        if pending:
-            logger.warning("trim orphan tool_use blocks from thread")
-            return messages[:last_balanced]
-        return messages
+        if not pending:
+            return messages
+
+        logger.warning("trim orphan tool_use blocks from thread")
+        cleaned: list[dict[str, Any]] = []
+        for msg in messages:
+            content = msg["content"]
+            if msg["role"] == "assistant" and isinstance(content, list):
+                content = [
+                    block for block in content
+                    if block.get("type") != "tool_use" or str(block.get("id", "")) not in pending
+                ]
+                if not content:
+                    continue
+            cleaned.append({"role": msg["role"], "content": content})
+        return cleaned
 
     # 将压缩后的消息对覆盖写入 thread.jsonl，原文件备份为 thread_<ts>.jsonl.bak
     def write_compacted(self, sid: str, messages: list[dict[str, Any]]) -> None:

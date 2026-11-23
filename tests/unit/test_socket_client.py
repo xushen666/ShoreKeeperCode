@@ -136,3 +136,55 @@ async def test_run_event_loop_exits_on_server_close() -> None:
         await client.connect()
         await asyncio.wait_for(client.run_event_loop(), timeout=2.0)
         await client.close()
+
+
+# 功能：TCP 连接断开时，等待中的 RPC 收到连接错误
+# 设计：真实 TCP 服务端收到请求后直接关闭连接，验证调用方可以处理连接错误
+async def test_pending_command_raises_connection_error_on_peer_close() -> None:
+    # 接收一条请求后关闭 TCP 连接
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    async with server, asyncio.timeout(2):
+        client = SocketClient("127.0.0.1", server.sockets[0].getsockname()[1])
+        await client.connect()
+        loop_task = asyncio.create_task(client.run_event_loop())
+        try:
+            with pytest.raises(ConnectionError):
+                await client.send_command("session.get_history", {"session_id": "sess-test"})
+        finally:
+            await client.close()
+            await loop_task
+
+
+# 功能：调用方可以独立取消等待中的 RPC
+# 设计：服务端确认收到请求并保持 TCP 连接，验证主动取消仍抛出 CancelledError
+async def test_pending_command_preserves_caller_cancellation() -> None:
+    received = asyncio.Event()
+
+    # 确认收到请求并保持连接直至客户端关闭
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        received.set()
+        await reader.read()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    async with server, asyncio.timeout(2):
+        client = SocketClient("127.0.0.1", server.sockets[0].getsockname()[1])
+        await client.connect()
+        loop_task = asyncio.create_task(client.run_event_loop())
+        try:
+            command = asyncio.create_task(client.send_command("session.list", {}))
+            await received.wait()
+            command.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await command
+            assert not loop_task.done()
+        finally:
+            await client.close()
+            await loop_task

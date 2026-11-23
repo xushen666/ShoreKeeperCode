@@ -10,7 +10,7 @@
 
 ## Commands
 
-All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params` is used for routing.
+JSON-RPC 2.0 requests select the command with `method`. Its command model validates `params`.
 
 ### PingCommand
 
@@ -387,6 +387,111 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 }
 ```
 
+### SessionListCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.list",
+      "default": "session.list",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "SessionListCommand",
+  "type": "object"
+}
+```
+
+### SessionListResult
+
+| Field | Type | Required |
+|---|---|---|
+| `sessions` | `array` | yes |
+
+```json
+{
+  "$defs": {
+    "SessionListItem": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "one_shot",
+            "chat"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "waiting_for_input",
+            "closed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        },
+        "busy": {
+          "title": "Busy",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "mode",
+        "status",
+        "title",
+        "updated_at",
+        "run_ids",
+        "busy"
+      ],
+      "title": "SessionListItem",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "sessions": {
+      "items": {
+        "$ref": "#/$defs/SessionListItem"
+      },
+      "title": "Sessions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sessions"
+  ],
+  "title": "SessionListResult",
+  "type": "object"
+}
+```
+
+Lists saved sessions by descending update time. `busy` reports a live message run.
+
 ### SessionSendMessageCommand
 
 | Field | Type | Required |
@@ -504,9 +609,118 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 | Field | Type | Required |
 |---|---|---|
 | `messages` | `array` | yes |
+| `session` | `? | null` | no |
+| `pending_permissions` | `array` | no |
 
 ```json
 {
+  "$defs": {
+    "PermissionRequestedEvent": {
+      "properties": {
+        "type": {
+          "const": "permission.requested",
+          "default": "permission.requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "tool_use_id": {
+          "title": "Tool Use Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "param_preview": {
+          "title": "Param Preview",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "ts": {
+          "title": "Ts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "tool_use_id",
+        "tool_name",
+        "params",
+        "param_preview",
+        "session_id",
+        "ts"
+      ],
+      "title": "PermissionRequestedEvent",
+      "type": "object"
+    },
+    "SessionListItem": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "one_shot",
+            "chat"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "waiting_for_input",
+            "closed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        },
+        "busy": {
+          "title": "Busy",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "mode",
+        "status",
+        "title",
+        "updated_at",
+        "run_ids",
+        "busy"
+      ],
+      "title": "SessionListItem",
+      "type": "object"
+    }
+  },
   "properties": {
     "messages": {
       "items": {
@@ -514,6 +728,24 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
         "type": "object"
       },
       "title": "Messages",
+      "type": "array"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionListItem"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pending_permissions": {
+      "items": {
+        "$ref": "#/$defs/PermissionRequestedEvent"
+      },
+      "title": "Pending Permissions",
       "type": "array"
     }
   },
@@ -524,6 +756,8 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
   "type": "object"
 }
 ```
+
+Returns stored messages in order and a snapshot of the session's current state.
 
 ### SessionCloseCommand
 
@@ -580,6 +814,70 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
   "type": "object"
 }
 ```
+
+### SessionReopenCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `session_id` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.reopen",
+      "default": "session.reopen",
+      "title": "Type",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "title": "SessionReopenCommand",
+  "type": "object"
+}
+```
+
+### SessionReopenResult
+
+| Field | Type | Required |
+|---|---|---|
+| `session_id` | `string` | yes |
+| `status` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "waiting_for_input",
+        "closed"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "status"
+  ],
+  "title": "SessionReopenResult",
+  "type": "object"
+}
+```
+
+Reopens a closed chat with its original ID. One-shot history is read-only.
 
 ## Server Push
 
@@ -1447,6 +1745,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `session_id` | `string` | yes |
 | `content` | `string` | yes |
 | `ts` | `string` | yes |
+| `run_id` | `string | null` | no |
 
 ```json
 {
@@ -1468,6 +1767,18 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
     }
   },
   "required": [
@@ -1487,6 +1798,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
   "type": "session.message_received",
   "session_id": "sess-abc123def456",
   "content": "\u603b\u7ed3 README.md",
+  "run_id": "20260516-100000-abc123",
   "ts": "2026-05-16T10:00:00.001Z"
 }
 ```
@@ -1643,3 +1955,8 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | -32602 | Invalid Params | Parameter validation failed |
 | -32603 | Internal Error | Handler raised an unhandled exception |
 | -32000 | Application Error | e.g. another run already in progress |
+| -32010 | Session Not Found | No saved session has the requested ID |
+| -32011 | Session Closed | Reopen the chat before sending a message |
+| -32012 | Session Busy | A session operation is already in progress |
+| -32013 | Session Read Failed | The daemon could not read saved session data |
+| -32014 | Session Read Only | One-shot history cannot be reopened or changed |

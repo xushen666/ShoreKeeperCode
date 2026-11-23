@@ -120,6 +120,7 @@ class SessionMessageReceivedEvent(BaseModel):
     session_id: str
     content: str
     ts: str
+    run_id: str | None = None
 
 
 class SessionWaitingForInputEvent(BaseModel):

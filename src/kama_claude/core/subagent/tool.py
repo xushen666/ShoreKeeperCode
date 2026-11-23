@@ -15,6 +15,7 @@ from kama_claude.core.events.writer import EventWriter
 from kama_claude.core.loop import AgentLoop
 from kama_claude.core.runs import new_run_id
 from kama_claude.core.subagent.registry import BackgroundTaskRegistry
+from kama_claude.core.tool_config import ToolConfigError
 from kama_claude.core.tools.base import BaseTool, ToolResult
 from kama_claude.core.tools.builtin.bash import BashTool
 from kama_claude.core.tools.builtin.list_dir import ListDirTool
@@ -117,7 +118,10 @@ class SpawnAgentTool(BaseTool):
 
         profile: AgentProfile | None = None
         if p.subagent_type:
-            profile = _profile_loader.load(p.subagent_type)
+            try:
+                profile = _profile_loader.load(p.subagent_type)
+            except ToolConfigError as exc:
+                return ToolResult(content=str(exc), is_error=True, error_type="schema_error")
 
         child_run_id = new_run_id()
         child_context = ExecutionContext(
@@ -217,7 +221,7 @@ class SpawnAgentTool(BaseTool):
             )
         )
 
-    # 构造子 registry；基于角色配置过滤工具，深度允许时注册嵌套 SpawnAgentTool
+    # 按角色权限构建子运行的工具注册表，深度允许时注册子 Agent 工具
     def _build_child_registry(
         self,
         child_bus: EventBus,
@@ -226,50 +230,35 @@ class SpawnAgentTool(BaseTool):
     ) -> ToolRegistry:
         from kama_claude.core.task.manager import TaskManager
 
-        allowed: set[str] | None = (
-            set(profile.allowed_tools) if profile and profile.allowed_tools else None
-        )
-
-        def _allowed(name: str) -> bool:
-            return allowed is None or name in allowed
-
-        registry = ToolRegistry()
-        _all_tools = [
+        registry = ToolRegistry(profile.allowed_tools if profile is not None else None)
+        child_task_manager = TaskManager(self._runs_dir / child_run_id / ".tasks")
+        for tool in [
             ReadFileTool(),
             BashTool(),
             WriteFileTool(),
             ListDirTool(),
-        ]
-        for t in _all_tools:
-            if _allowed(t.name):
-                registry.register(t)
-
-        child_task_manager = TaskManager(self._runs_dir / child_run_id / ".tasks")
-        for t in [
             TaskCreateTool(child_task_manager),
             TaskUpdateTool(child_task_manager),
             TaskListTool(child_task_manager),
             TaskGetTool(child_task_manager),
         ]:
-            if _allowed(t.name):
-                registry.register(t)
+            registry.register(tool)
 
         if self._depth < 1:
-            nested = SpawnAgentTool(
-                provider=self._provider,
-                parent_bus=child_bus,
-                parent_run_id=child_run_id,
-                permission_manager=self._permission_manager,
-                max_steps=self._max_steps,
-                task_registry=self._task_registry,
-                runs_dir=self._runs_dir,
-                session_id=self._session_id,
-                depth=self._depth + 1,
+            registry.register(
+                SpawnAgentTool(
+                    provider=self._provider,
+                    parent_bus=child_bus,
+                    parent_run_id=child_run_id,
+                    permission_manager=self._permission_manager,
+                    max_steps=self._max_steps,
+                    task_registry=self._task_registry,
+                    runs_dir=self._runs_dir,
+                    session_id=self._session_id,
+                    depth=self._depth + 1,
+                )
             )
-            if _allowed("spawn_agent"):
-                registry.register(nested)
-            if _allowed("agent_result"):
-                registry.register(AgentResultTool(self._task_registry))
+            registry.register(AgentResultTool(self._task_registry))
 
         return registry
 

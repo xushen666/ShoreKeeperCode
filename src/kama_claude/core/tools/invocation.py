@@ -103,8 +103,9 @@ async def invoke_tool(
             )
 
     if permission_manager is not None:
+        # 将审批管理器生成的请求发布到运行事件总线
         async def _emit_permission(raw: dict[str, Any]) -> None:
-            await bus.publish(PermissionRequestedEvent(**raw, run_id=run_id))
+            await bus.publish(PermissionRequestedEvent.model_validate(raw))
 
         allowed, decision = await permission_manager.check_and_wait(
             tool_use_id=tool_call.id,
@@ -112,6 +113,7 @@ async def invoke_tool(
             params=dict(tool_call.input),
             session_id=session_id,
             event_emitter=_emit_permission,
+            run_id=run_id,
         )
         if allowed:
             if decision not in ("auto_allow",):
