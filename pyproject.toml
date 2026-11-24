@@ -14,9 +14,15 @@ dependencies = [
     "pydantic>=2.0",       # 数据校验与序列化（含 JSON 模型等）
     "PyYAML>=6.0.2",       # Skill 的 YAML 配置解析
     "python-dotenv>=1.0",  # .env 文件解析
-    "anthropic>=0.25",     # Anthropic LLM SDK（流式 + prompt caching）
+    "anthropic>=0.40",     # Anthropic LLM SDK（流式、prompt caching 和 HTTPX 0.28）
     "textual>=0.75",       # 终端 UI 框架（kama-tui）
     "httpx[socks]>=0.28.1",
+    "chromadb>=1.0,<2",
+    "markdown-it-py>=3,<5",
+    "numpy>=1.26,<3",
+    "onnxruntime>=1.20,<2",
+    "pypdf>=5,<8",
+    "tokenizers>=0.21,<1",
 ]
 
 # 安装后可在 PATH 中执行的入口：`kama` / `kama-core` / `kama-tui`

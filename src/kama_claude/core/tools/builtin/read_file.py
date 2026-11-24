@@ -5,6 +5,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from kama_claude.core.tools.base import BaseTool, ToolResult
+from kama_claude.core.workspace_paths import resolve_workspace_path
 
 _MAX_BYTES = 512 * 1024  # 512 KB
 
@@ -33,14 +34,14 @@ class ReadFileTool(BaseTool):
         "required": ["path"],
     }
 
-    # 读取文件内容；超 512KB 截断；禁止 .. 路径遍历
+    # 保存本次运行的项目目录
+    def __init__(self, workspace_root: Path | None = None) -> None:
+        self._workspace_root = workspace_root
+
+    # 读取文件内容并截断超出大小限制的数据
     async def invoke(self, params: dict[str, object]) -> ToolResult:
         path_str = ReadFileParams.model_validate(params).path
-
-        if ".." in Path(path_str).parts:
-            raise PermissionError(f"path traversal not allowed: {path_str}")
-
-        path = Path(path_str)
+        path = resolve_workspace_path(Path(path_str), self._workspace_root)
         raw = path.read_bytes()  # raises FileNotFoundError if absent
         truncated = len(raw) > _MAX_BYTES
         text = raw[:_MAX_BYTES].decode("utf-8", errors="replace")

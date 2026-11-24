@@ -71,6 +71,8 @@ class PermissionManager:
         event_emitter: Callable[[dict[str, Any]], Awaitable[None]],
         *,
         run_id: str = "",
+        private: bool = False,
+        hide_parameters: bool = False,
     ) -> tuple[bool, str]:
         command = str(params.get("command", "")) if tool_name == "bash" else ""
         policy = self._policies.get(tool_name)
@@ -96,7 +98,7 @@ class PermissionManager:
             # Tier 4: persistent always（跨 session）
             if tool_name in self._persistent_always:
                 cached = self._persistent_always[tool_name]
-                logger.debug("permission: persistent cache hit tool=%s decision=%s", tool_name, cached)
+                logger.debug("permission: persistent cache tool=%s decision=%s", tool_name, cached)
                 return cached == "allow", f"auto_{cached}"
 
             # Tier 5: allow_patterns（bash only）
@@ -120,10 +122,11 @@ class PermissionManager:
             run_id=run_id,
             tool_use_id=tool_use_id,
             tool_name=tool_name,
-            params=params,
-            param_preview=param_preview(tool_name, params),
+            params={} if hide_parameters else params,
+            param_preview="" if hide_parameters else param_preview(tool_name, params),
             session_id=session_id,
             ts=_now(),
+            transient=private and not hide_parameters,
         )
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         pending = _PendingRequest(future=future, event=event)
@@ -175,7 +178,7 @@ class PermissionManager:
                     save_policy_file(self._persistent_always, self._policy_file)
                     logger.info("permission: policy.toml written path=%s", self._policy_file)
                 except Exception:
-                    logger.exception("permission: failed to write policy.toml path=%s", self._policy_file)
+                    logger.exception("permission: failed to write policy at %s", self._policy_file)
             else:
                 logger.warning("permission: policy_file is None, skipping persistence")
         elif decision == "always_deny":
@@ -190,7 +193,7 @@ class PermissionManager:
                     save_policy_file(self._persistent_always, self._policy_file)
                     logger.info("permission: policy.toml written path=%s", self._policy_file)
                 except Exception:
-                    logger.exception("permission: failed to write policy.toml path=%s", self._policy_file)
+                    logger.exception("permission: failed to write policy at %s", self._policy_file)
             else:
                 logger.warning("permission: policy_file is None, skipping persistence")
         return allow

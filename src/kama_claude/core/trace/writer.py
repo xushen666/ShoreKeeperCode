@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from kama_claude.core.trace.record import TraceRecord
@@ -38,7 +39,7 @@ class TraceWriter:
             while True:
                 record = await self._queue.get()
                 try:
-                    f.write(record.model_dump_json() + "\n")
+                    f.write(json.dumps(record.model_dump(mode="json")) + "\n")
                     f.flush()
                 finally:
                     self._queue.task_done()

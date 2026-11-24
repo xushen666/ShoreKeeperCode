@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Discriminator, Field
+from pydantic import BaseModel, ConfigDict, Discriminator, Field
 
 from kama_claude.core.bus.events import PermissionRequestedEvent
 from kama_claude.core.session.model import SessionMode, SessionStatus
+from kama_claude.core.workspace import WorkspaceInfo
 
 
 class PingCommand(BaseModel):
@@ -40,10 +41,29 @@ class EventSubscribeResult(BaseModel):
     replayed_count: int = 0
 
 
+class WorkspaceRegisterCommand(BaseModel):
+    type: Literal["workspace.register"] = "workspace.register"
+    name: str = Field(min_length=1, max_length=120)
+    root: str
+
+
+class WorkspaceRegisterResult(BaseModel):
+    workspace: WorkspaceInfo
+
+
+class WorkspaceListCommand(BaseModel):
+    type: Literal["workspace.list"] = "workspace.list"
+
+
+class WorkspaceListResult(BaseModel):
+    workspaces: list[WorkspaceInfo]
+
+
 class SessionCreateCommand(BaseModel):
     type: Literal["session.create"] = "session.create"
     mode: SessionMode = "chat"
     title: str = ""
+    workspace_id: str | None = None
 
 
 class SessionCreateResult(BaseModel):
@@ -53,6 +73,7 @@ class SessionCreateResult(BaseModel):
 
 class SessionListCommand(BaseModel):
     type: Literal["session.list"] = "session.list"
+    workspace_id: str | None = None
 
 
 class SessionListItem(BaseModel):
@@ -63,10 +84,22 @@ class SessionListItem(BaseModel):
     updated_at: str
     run_ids: list[str]
     busy: bool
+    workspace_id: str | None = None
 
 
 class SessionListResult(BaseModel):
     sessions: list[SessionListItem]
+
+
+class SessionBindWorkspaceCommand(BaseModel):
+    type: Literal["session.bind_workspace"] = "session.bind_workspace"
+    session_id: str
+    workspace_id: str
+
+
+class SessionBindWorkspaceResult(BaseModel):
+    session_id: str
+    workspace_id: str
 
 
 class SessionSendMessageCommand(BaseModel):
@@ -131,18 +164,67 @@ class SessionCompactResult(BaseModel):
     saved_tokens: int
 
 
+class KnowledgeReviewItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    content: str | None = Field(default=None, max_length=4800)
+
+
+class KnowledgeManageCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["knowledge.manage"] = "knowledge.manage"
+    action: Literal[
+        "status", "authorize", "automation", "memories", "save", "delete", "documents",
+        "import", "remove_document", "search", "source", "rebuild", "pending", "review",
+        "themes", "notes", "propose_note",
+    ]
+    workspace_id: str | None = None
+    scope: Literal["project", "personal"] = "project"
+    session_id: str | None = None
+    id: str | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
+    content: str | None = Field(default=None, max_length=4800)
+    category: Literal["preference", "fact", "decision", "experience"] | None = None
+    path: str | None = Field(default=None, max_length=4096)
+    query: str | None = Field(default=None, max_length=1200)
+    kind: Literal["memory", "document"] | None = None
+    enabled: bool | None = None
+    project: bool = False
+    personal: bool = False
+    recipient: str | None = None
+    important: bool = False
+    items: list[KnowledgeReviewItem] = Field(default_factory=list, max_length=64)
+    ref: dict[str, Any] | None = None
+
+
+class KnowledgeManageResult(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    recipient: str = ""
+    project: bool = False
+    personal: bool = False
+    important: bool = False
+    automation: dict[str, Any] | None = None
+    index_status: str | None = None
+
+
 # 根据 type 字段决定命令类型的判别联合
 Command = Annotated[
     PingCommand
     | AgentRunCommand
     | EventSubscribeCommand
+    | WorkspaceRegisterCommand
+    | WorkspaceListCommand
     | SessionCreateCommand
     | SessionListCommand
+    | SessionBindWorkspaceCommand
     | SessionSendMessageCommand
     | SessionGetHistoryCommand
     | SessionCloseCommand
     | SessionReopenCommand
     | PermissionRespondCommand
-    | SessionCompactCommand,
+    | SessionCompactCommand
+    | KnowledgeManageCommand,
     Discriminator("type"),
 ]

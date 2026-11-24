@@ -20,6 +20,7 @@ def setup_logging(config: KamaConfig) -> None:
     root = logging.getLogger()
     root.setLevel(level)
     root.handlers.clear()
+    logging.getLogger("anthropic._base_client").setLevel(logging.WARNING)
 
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setFormatter(formatter)

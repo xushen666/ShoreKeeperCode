@@ -5,6 +5,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from kama_claude.core.tools.base import BaseTool, ToolResult
+from kama_claude.core.workspace_paths import resolve_workspace_path
 
 _MAX_DEPTH = 4
 _MAX_ENTRIES = 200
@@ -40,29 +41,38 @@ class ListDirTool(BaseTool):
         "required": [],
     }
 
-    # 以树状格式列出目录内容，深度和条数有上限
+    # 保存本次运行的项目目录
+    def __init__(self, workspace_root: Path | None = None) -> None:
+        self._workspace_root = workspace_root
+
+    # 在深度和条数上限内列出项目目录
     async def invoke(self, params: dict[str, object]) -> ToolResult:
         p = ListDirParams.model_validate(params)
         path_str = p.path
         max_depth = p.max_depth
 
-        if ".." in Path(path_str).parts:
-            raise PermissionError(f"path traversal not allowed: {path_str}")
-
-        root = Path(path_str)
+        workspace = self._workspace_root
+        root = resolve_workspace_path(Path(path_str), workspace)
+        if workspace is not None:
+            workspace = workspace.resolve(strict=True)
         if not root.exists():
             raise FileNotFoundError(f"no such directory: {path_str}")
         if not root.is_dir():
             raise NotADirectoryError(f"not a directory: {path_str}")
 
-        lines: list[str] = [str(root) + "/"]
+        lines: list[str] = [str(Path(path_str)) + "/"]
         count = 0
 
+        # 跳过指向已登记目录之外的条目
         def _walk(directory: Path, depth: int, prefix: str) -> None:
             nonlocal count
             if depth > max_depth or count >= _MAX_ENTRIES:
                 return
-            entries = sorted(directory.iterdir(), key=lambda e: (e.is_file(), e.name))
+            entries = [
+                entry for entry in directory.iterdir()
+                if workspace is None or entry.resolve().is_relative_to(workspace)
+            ]
+            entries.sort(key=lambda entry: (entry.is_file(), entry.name))
             for i, entry in enumerate(entries):
                 if count >= _MAX_ENTRIES:
                     lines.append(f"{prefix}... (truncated)")

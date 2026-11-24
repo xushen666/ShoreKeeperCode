@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kama_claude.core.bus.events import RunFinishedEvent, RunStartedEvent
 from kama_claude.core.compact.compactor import Compactor
@@ -16,6 +17,7 @@ from kama_claude.core.llm.base import LLMProvider
 from kama_claude.core.llm.provider import AnthropicProvider
 from kama_claude.core.loop import AgentLoop
 from kama_claude.core.mcp.server import McpServerManager
+from kama_claude.core.memory.evidence import EvidenceSearchTool
 from kama_claude.core.memory.loader import load_context_file
 from kama_claude.core.permissions.manager import PermissionManager
 from kama_claude.core.runs import RUNS_DIR, new_run_id
@@ -38,8 +40,13 @@ from kama_claude.core.tools.builtin import (
 from kama_claude.core.tools.registry import ToolRegistry
 from kama_claude.core.trace.provider import TracingProvider
 from kama_claude.core.trace.writer import TraceWriter
+from kama_claude.core.workspace_paths import resolve_workspace_path
+
+if TYPE_CHECKING:
+    from kama_claude.core.memory.service import KnowledgeService
 
 
+# 返回当前 UTC 时间
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -49,6 +56,7 @@ class RunOutcome:
     status: str
     result: str
     reason: str | None
+    personal_evidence: bool = False
 
 
 class AgentRunner:
@@ -64,6 +72,7 @@ class AgentRunner:
         trace: TraceWriter | None = None,
         permission_manager: PermissionManager | None = None,
         mcp_manager: McpServerManager | None = None,
+        knowledge: KnowledgeService | None = None,
     ) -> None:
         self._config = config
         self._bus = bus
@@ -73,6 +82,7 @@ class AgentRunner:
         self._trace = trace
         self._permission_manager = permission_manager
         self._mcp_manager = mcp_manager
+        self._knowledge = knowledge
         # 跨 run 共享的后台 subagent 任务注册表
         self._task_registry = BackgroundTaskRegistry()
 
@@ -89,13 +99,15 @@ class AgentRunner:
         child_runs_dir: Path | None = None,
         session_id: str = "",
         tool_whitelist: list[str] | None = None,
+        workspace_root: Path | None = None,
+        allow_subagents: bool = True,
     ) -> ToolRegistry:
         registry = ToolRegistry(tool_whitelist)
         for tool in [
-            ReadFileTool(),
-            BashTool(),
-            WriteFileTool(),
-            ListDirTool(),
+            ReadFileTool(workspace_root),
+            BashTool(workspace_root),
+            WriteFileTool(workspace_root),
+            ListDirTool(workspace_root),
             TaskCreateTool(task_manager),
             TaskUpdateTool(task_manager),
             TaskListTool(task_manager),
@@ -104,7 +116,7 @@ class AgentRunner:
             registry.register(tool)
         if session is not None and store is not None and run_id is not None:
             registry.register(NoteSaveTool(store, session.id, run_id))
-        if provider is not None and bus is not None and run_id is not None:
+        if allow_subagents and provider is not None and bus is not None and run_id is not None:
             runs_dir = child_runs_dir or self._runs_dir
             registry.register(
                 SpawnAgentTool(
@@ -117,6 +129,7 @@ class AgentRunner:
                     runs_dir=runs_dir,
                     session_id=session_id,
                     depth=0,
+                    workspace_root=workspace_root,
                 )
             )
             registry.register(AgentResultTool(self._task_registry))
@@ -139,6 +152,7 @@ class AgentRunner:
         store: SessionStore | None = None,
         system_prompt_override: str | None = None,
         tool_whitelist: list[str] | None = None,
+        workspace_root: Path | None = None,
     ) -> RunOutcome:
         run_id = run_id or new_run_id()
         if session is not None and store is not None:
@@ -152,13 +166,13 @@ class AgentRunner:
         run_path.mkdir(parents=True, exist_ok=True)
 
         global_ctx = load_context_file(Path("~/.kama/context.md").expanduser())
-        project_ctx = load_context_file(Path(".kama/context.md"))
+        project_ctx = load_context_file(
+            resolve_workspace_path(Path(".kama/context.md"), workspace_root)
+        )
 
         task_manager = TaskManager(run_path / ".tasks")
 
-        bus = self._bus if self._bus is not None else EventBus()
-        for h in self._extra_handlers:
-            bus.subscribe(h)
+        bus = EventBus()
 
         context = ExecutionContext(
             run_id=run_id,
@@ -174,21 +188,39 @@ class AgentRunner:
 
         async with EventWriter(run_path / "events.jsonl") as writer:
             writer.subscribe(bus)
+            # 本地记录只订阅本轮事件，再将事件转发到 daemon。
+            if self._bus is not None:
+                bus.subscribe(self._bus.publish)
+            for handler in self._extra_handlers:
+                bus.subscribe(handler)
             await bus.publish(RunStartedEvent(run_id=run_id, goal=goal, ts=_now()))
 
             cancelled = False
+            private_provider: AnthropicProvider | None = None
+            evidence = None
             try:
                 try:
-                    provider: LLMProvider = self._provider or AnthropicProvider(
-                        self._config.llm.default_model
+                    evidence = (
+                        self._knowledge.evidence(session)
+                        if self._knowledge is not None and session is not None else None
                     )
+                    provider: LLMProvider
+                    if evidence:
+                        private_provider = AnthropicProvider(
+                            self._config.llm.default_model, private=True,
+                        )
+                        provider = private_provider
+                    else:
+                        provider = self._provider or AnthropicProvider(
+                            self._config.llm.default_model
+                        )
                 except SystemExit as exc:
                     raise RuntimeError(str(exc)) from exc
                 if self._trace is not None:
                     provider = TracingProvider(
                         provider,
                         self._trace,
-                        include_payload=self._config.trace.include_llm_payload,
+                        include_payload=self._config.trace.include_llm_payload and evidence is None,
                     )
                 session_id_str = session.id if session is not None else ""
                 child_runs_dir = (
@@ -206,7 +238,12 @@ class AgentRunner:
                     child_runs_dir=child_runs_dir,
                     session_id=session_id_str,
                     tool_whitelist=tool_whitelist,
+                    workspace_root=workspace_root,
+                    allow_subagents=evidence is None,
                 )
+                if evidence:
+                    registry.register(EvidenceSearchTool(evidence, "memory"))
+                    registry.register(EvidenceSearchTool(evidence, "knowledge"))
                 session_dir = (
                     store.session_dir(session.id)
                     if session is not None and store is not None
@@ -219,18 +256,25 @@ class AgentRunner:
                     compactor=compactor,
                     compact_threshold=self._config.compaction.auto_threshold,
                     session_id=session_id_str,
+                    evidence=evidence,
                 )
                 await loop.run(context)
             except asyncio.CancelledError:
                 cancelled = True
                 if not context.is_done():
                     context.mark_failed("cancelled")
-            except Exception:
-                logging.getLogger(__name__).exception(
-                    "agent run failed run_id=%s step=%d", run_id, context.step
-                )
+            except Exception as exc:
+                logger = logging.getLogger(__name__)
+                if evidence:
+                    logger.error("agent run failed run_id=%s category=%s",
+                                 run_id, type(exc).__name__)
+                else:
+                    logger.exception("agent run failed run_id=%s step=%d", run_id, context.step)
                 if not context.is_done():
                     context.mark_failed("llm_error")
+            finally:
+                if private_provider is not None:
+                    await private_provider.close()
 
             await bus.publish(
                 RunFinishedEvent(
@@ -252,4 +296,5 @@ class AgentRunner:
             status=context.status,
             result=context.result,
             reason=context.reason,
+            personal_evidence=bool(evidence and evidence.allows_personal),
         )

@@ -31,9 +31,6 @@ if TYPE_CHECKING:
     from kama_claude.core.llm.base import LLMProvider
     from kama_claude.core.permissions.manager import PermissionManager
 
-_profile_loader = AgentProfileLoader()
-
-
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -94,6 +91,7 @@ class SpawnAgentTool(BaseTool):
         runs_dir: Path,
         session_id: str,
         depth: int = 0,
+        workspace_root: Path | None = None,
     ) -> None:
         self._provider = provider
         self._parent_bus = parent_bus
@@ -104,6 +102,7 @@ class SpawnAgentTool(BaseTool):
         self._runs_dir = runs_dir
         self._session_id = session_id
         self._depth = depth
+        self._workspace_root = workspace_root
 
     # 派生子 agent，前台时阻塞直到完成并返回结果，后台时立即返回 run_id
     async def invoke(self, params: dict[str, object]) -> ToolResult:
@@ -119,7 +118,9 @@ class SpawnAgentTool(BaseTool):
         profile: AgentProfile | None = None
         if p.subagent_type:
             try:
-                profile = _profile_loader.load(p.subagent_type)
+                profile = AgentProfileLoader(workspace_root=self._workspace_root).load(
+                    p.subagent_type
+                )
             except ToolConfigError as exc:
                 return ToolResult(content=str(exc), is_error=True, error_type="schema_error")
 
@@ -233,10 +234,10 @@ class SpawnAgentTool(BaseTool):
         registry = ToolRegistry(profile.allowed_tools if profile is not None else None)
         child_task_manager = TaskManager(self._runs_dir / child_run_id / ".tasks")
         for tool in [
-            ReadFileTool(),
-            BashTool(),
-            WriteFileTool(),
-            ListDirTool(),
+            ReadFileTool(self._workspace_root),
+            BashTool(self._workspace_root),
+            WriteFileTool(self._workspace_root),
+            ListDirTool(self._workspace_root),
             TaskCreateTool(child_task_manager),
             TaskUpdateTool(child_task_manager),
             TaskListTool(child_task_manager),
@@ -256,6 +257,7 @@ class SpawnAgentTool(BaseTool):
                     runs_dir=self._runs_dir,
                     session_id=self._session_id,
                     depth=self._depth + 1,
+                    workspace_root=self._workspace_root,
                 )
             )
             registry.register(AgentResultTool(self._task_registry))

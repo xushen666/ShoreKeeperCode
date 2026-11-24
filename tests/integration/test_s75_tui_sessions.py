@@ -22,6 +22,7 @@ from kama_claude.core.tools.invocation import invoke_tool
 from kama_claude.core.tools.registry import ToolRegistry
 from kama_claude.core.transport.ipc_broadcaster import IpcEventBroadcaster
 from kama_claude.core.transport.socket_server import SocketServer
+from kama_claude.core.workspace import WorkspaceStore
 from kama_claude.tui.app import ChatTextArea, KamaTuiApp, LLMStreamBlock, PermissionSelect
 from tests.conftest import daemon_process
 
@@ -138,6 +139,7 @@ async def _core_with_event_bus(home: Path, port: int) -> AsyncIterator[CoreApp]:
     config = KamaConfig(port=port)
     permissions = PermissionManager(timeout_s=60)
     core._permission_manager = permissions
+    core._workspaces = WorkspaceStore(home / "workspaces.db")
     broadcaster = IpcEventBroadcaster()
     core._broadcaster = broadcaster
     bus.subscribe(broadcaster.handle)
@@ -145,9 +147,11 @@ async def _core_with_event_bus(home: Path, port: int) -> AsyncIterator[CoreApp]:
         SessionStore(home / "sessions"),
         lambda: AgentRunner(config, bus=bus, permission_manager=permissions),
         bus,
+        workspace_store=core._workspaces,
     )
     server = SocketServer(config.host, port, broadcaster)
     server.register("event.subscribe", core._subscribe_handler)
+    server.register("workspace.list", core._workspace_list_handler)
     server.register("session.create", core._session_create_handler)
     server.register("session.list", core._session_list_handler)
     server.register("session.get_history", core._session_history_handler)

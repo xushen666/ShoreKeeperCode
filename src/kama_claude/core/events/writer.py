@@ -30,7 +30,7 @@ class EventWriter:
 
     # 将事件序列化为 JSON 行并写入文件，写入失败时记录日志但不抛出异常
     async def handle(self, event: BaseModel) -> None:
-        if self._file is None:
+        if self._file is None or getattr(event, "transient", False):
             return
         try:
             self._file.write(event.model_dump_json() + "\n")

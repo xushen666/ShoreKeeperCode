@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kama_claude.core.bus.envelope import INVALID_PARAMS, HandlerError
@@ -22,17 +25,21 @@ from kama_claude.core.session.model import Session, SessionMode, SessionStatus
 from kama_claude.core.session.store import SessionStore
 from kama_claude.core.skills.loader import Skill, SkillLoader
 from kama_claude.core.tool_config import ToolConfigError
+from kama_claude.core.workspace import WorkspaceError, WorkspaceStore
 
 if TYPE_CHECKING:
     from kama_claude.core.bus.commands import SessionListItem
     from kama_claude.core.llm.base import LLMProvider
-    from kama_claude.core.runner import AgentRunner
+    from kama_claude.core.memory.worker import MemoryWorker
+    from kama_claude.core.runner import AgentRunner, RunOutcome
 
 SESSION_NOT_FOUND = -32010
 SESSION_CLOSED = -32011
 SESSION_BUSY = -32012
 SESSION_READ_FAILED = -32013
 SESSION_READ_ONLY = -32014
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -56,18 +63,26 @@ class SessionManager:
         runner_factory: Callable[[], AgentRunner],
         bus: EventBus,
         provider: LLMProvider | None = None,
+        workspace_store: WorkspaceStore | None = None,
+        memory_worker: MemoryWorker | None = None,
     ) -> None:
         self._store = store
         self._runner_factory = runner_factory
         self._bus = bus
         self._provider = provider
+        self._workspaces = workspace_store
+        self._memory_worker = memory_worker
         self._sessions: dict[str, Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._active_runs: set[str] = set()
         self._skill_loader = SkillLoader()
 
     # 创建新 session 并写入 meta.json
-    async def create(self, mode: SessionMode, title: str = "") -> Session:
+    async def create(
+        self, mode: SessionMode, title: str = "", *, workspace_id: str | None = None,
+    ) -> Session:
+        if workspace_id is not None:
+            self._workspace_root(workspace_id)
         sid = f"sess-{uuid.uuid4().hex[:12]}"
         ts = _now()
         session = Session(
@@ -78,25 +93,39 @@ class SessionManager:
             created_at=ts,
             updated_at=ts,
             run_ids=[],
+            workspace_id=workspace_id,
         )
+        self._store.write_meta(session)
         self._sessions[sid] = session
         self._locks[sid] = asyncio.Lock()
-        self._store.write_meta(session)
         await self._bus.publish(SessionCreatedEvent(session_id=sid, mode=mode, ts=ts))
         return session
 
     # 读取磁盘索引和当前进程的会话状态，按更新时间返回会话
-    def list_sessions(self) -> list[SessionListItem]:
+    def list_sessions(
+        self, *, workspace_id: str | None = None, unassigned_only: bool = False,
+    ) -> list[SessionListItem]:
         try:
             session_ids = self._store.session_ids()
         except OSError as exc:
             raise HandlerError(SESSION_READ_FAILED, "无法读取会话目录") from exc
         sessions = [self._describe(self._load_session(sid)) for sid in session_ids]
+        if workspace_id is not None or unassigned_only:
+            sessions = [item for item in sessions if item.workspace_id == workspace_id]
         return sorted(sessions, key=lambda item: (item.updated_at, item.session_id), reverse=True)
 
     # 返回指定会话的元数据和运行状态
     def describe(self, sid: str) -> SessionListItem:
         return self._describe(self._get_session(sid))
+
+    # 判断工作区是否有任何会话正在运行
+    def workspace_busy(self, workspace_id: str) -> bool:
+        return any(self._sessions[sid].workspace_id == workspace_id for sid in self._active_runs)
+
+    # 从实际会话目录读取用户可选择的笔记内容
+    def knowledge_notes(self, sid: str) -> str:
+        self._get_session(sid)
+        return self._store.read_notes(sid)
 
     # 为会话选择器构建当前状态的快照
     def _describe(self, session: Session) -> SessionListItem:
@@ -110,20 +139,50 @@ class SessionManager:
             updated_at=session.updated_at,
             run_ids=session.run_ids,
             busy=session.id in self._active_runs,
+            workspace_id=session.workspace_id,
         )
 
+    # 重新核对会话绑定的工作区目录
+    def _workspace_root(self, workspace_id: str) -> Path:
+        if self._workspaces is None:
+            raise HandlerError(INVALID_PARAMS, "工作区服务不可用")
+        try:
+            return self._workspaces.root_for(workspace_id)
+        except WorkspaceError as exc:
+            raise HandlerError(INVALID_PARAMS, str(exc)) from exc
+
+    # 将未归属的会话绑定到用户选择的项目
+    async def bind_workspace(self, sid: str, workspace_id: str) -> None:
+        session = self._get_session(sid)
+        lock = self._locks[sid]
+        if lock.locked():
+            raise HandlerError(SESSION_BUSY, "会话正在运行")
+        async with lock:
+            if session.workspace_id == workspace_id:
+                return
+            if session.workspace_id is not None:
+                raise HandlerError(INVALID_PARAMS, "会话已归属其他工作区")
+            self._workspace_root(workspace_id)
+            bound = replace(session, workspace_id=workspace_id, updated_at=_now())
+            self._store.write_meta(bound)
+            self._sessions[sid] = bound
+
     # 验证并展开 Skill，在运行开始前报告无效配置
-    def prepare_message(self, content: str) -> PreparedMessage:
+    def prepare_message(self, content: str, workspace_root: Path | None = None) -> PreparedMessage:
         parts = content[1:].split(None, 1) if content.startswith("/") else []
         if parts:
+            loader = (
+                self._skill_loader if workspace_root is None
+                else SkillLoader(workspace_root=workspace_root)
+            )
             try:
-                skill = self._skill_loader.resolve(parts[0])
+                skill = loader.resolve(parts[0])
             except ToolConfigError as exc:
                 raise HandlerError(INVALID_PARAMS, str(exc)) from exc
             if skill is not None:
                 arguments = parts[1] if len(parts) > 1 else ""
                 return PreparedMessage(
-                    content, self._skill_loader.render_prompt(skill, arguments), skill, arguments,
+                    content, loader.render_prompt(skill, arguments), skill, arguments,
                 )
         return PreparedMessage(content, content)
 
@@ -147,21 +206,42 @@ class SessionManager:
             if session.mode == "one_shot" and session.run_ids:
                 raise HandlerError(SESSION_READ_ONLY, "一次性运行的历史记录为只读")
 
-            prepared = prepared or self.prepare_message(content)
+            workspace_root = (
+                self._workspace_root(session.workspace_id)
+                if session.workspace_id is not None else None
+            )
+            prepared = prepared or self.prepare_message(content, workspace_root)
             self._read_history(session)
             run_id = run_id or new_run_id()
+            workspace_id = session.workspace_id
+            worker = self._memory_worker
+            version = None
+            if worker and workspace_id:
+                try:
+                    version = worker.snapshot(workspace_id)
+                except Exception as exc:
+                    log.error("读取记忆授权失败 run_id=%s category=%s",
+                              run_id, type(exc).__name__)
             self._active_runs.add(sid)
             try:
-                event = await self._run_message(session, prepared, run_id)
+                event, outcome = await self._run_message(session, prepared, run_id, workspace_root)
             finally:
                 self._active_runs.remove(sid)
+        if worker and workspace_id and version is not None and outcome.status == "success":
+            try:
+                worker.enqueue(
+                    workspace_id, sid, run_id, version, prepared.content,
+                    "" if outcome.personal_evidence else outcome.result,
+                )
+            except Exception as exc:
+                log.error("记忆入队失败 run_id=%s category=%s", run_id, type(exc).__name__)
         await self._bus.publish(event)
         return run_id
 
     # 在会话锁内记录消息、执行运行并保存完成状态
     async def _run_message(
-        self, session: Session, prepared: PreparedMessage, run_id: str,
-    ) -> SessionClosedEvent | SessionWaitingForInputEvent:
+        self, session: Session, prepared: PreparedMessage, run_id: str, workspace_root: Path | None,
+    ) -> tuple[SessionClosedEvent | SessionWaitingForInputEvent, RunOutcome]:
         sid = session.id
         self._store.append_message(sid, "user", prepared.content)
         if not session.title:
@@ -190,8 +270,10 @@ class SessionManager:
                 )
             )
 
-        runner = self._runner_factory()
-        await runner.run_and_capture(
+        run = self._runner_factory().run_and_capture
+        if workspace_root is not None:
+            run = partial(run, workspace_root=workspace_root)
+        outcome = await run(
             prepared.goal,
             run_id=run_id,
             session=session,
@@ -204,12 +286,12 @@ class SessionManager:
         if session.mode == "one_shot":
             session.status = "closed"
             self._store.write_meta(session)
-            return SessionClosedEvent(session_id=sid, ts=session.updated_at)
+            return SessionClosedEvent(session_id=sid, ts=session.updated_at), outcome
         session.status = "waiting_for_input"
         self._store.write_meta(session)
         return SessionWaitingForInputEvent(
             session_id=sid, last_run_id=run_id, ts=session.updated_at,
-        )
+        ), outcome
 
     # 关闭指定 session 并更新 meta.json
     async def close(self, sid: str) -> None:

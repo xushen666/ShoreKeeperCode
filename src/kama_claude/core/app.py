@@ -21,9 +21,13 @@ from kama_claude.core.bus.commands import (
     AgentRunResult,
     EventSubscribeCommand,
     EventSubscribeResult,
+    KnowledgeManageCommand,
+    KnowledgeManageResult,
     PermissionRespondCommand,
     PermissionRespondResult,
     PongResult,
+    SessionBindWorkspaceCommand,
+    SessionBindWorkspaceResult,
     SessionCloseCommand,
     SessionCloseResult,
     SessionCompactCommand,
@@ -38,13 +42,22 @@ from kama_claude.core.bus.commands import (
     SessionReopenResult,
     SessionSendMessageCommand,
     SessionSendMessageResult,
+    WorkspaceListCommand,
+    WorkspaceListResult,
+    WorkspaceRegisterCommand,
+    WorkspaceRegisterResult,
 )
-from kama_claude.core.bus.envelope import EventPushEnvelope
+from kama_claude.core.bus.envelope import INVALID_PARAMS, EventPushEnvelope, HandlerError
 from kama_claude.core.config import KamaConfig, get_config
 from kama_claude.core.events.bus import EventBus
-from kama_claude.core.llm.provider import AnthropicProvider
+from kama_claude.core.llm.provider import AnthropicProvider, anthropic_recipient
 from kama_claude.core.logging_setup import setup_logging
 from kama_claude.core.mcp.server import McpServerManager
+from kama_claude.core.memory.access import AccessStore
+from kama_claude.core.memory.retrieval import ContextRetriever
+from kama_claude.core.memory.service import KnowledgeService
+from kama_claude.core.memory.store import MemoryStore, StoreError
+from kama_claude.core.memory.worker import MemoryWorker
 from kama_claude.core.permissions.manager import PermissionManager
 from kama_claude.core.permissions.storage import load_policy_file
 from kama_claude.core.runner import AgentRunner
@@ -54,6 +67,7 @@ from kama_claude.core.trace.record import TraceRecord
 from kama_claude.core.trace.writer import TraceWriter
 from kama_claude.core.transport.ipc_broadcaster import IpcEventBroadcaster
 from kama_claude.core.transport.socket_server import SocketServer, get_connection_writer
+from kama_claude.core.workspace import WorkspaceError, WorkspaceStore
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +85,10 @@ class CoreApp:
         self._config: KamaConfig | None = None
         self._running_runs: set[asyncio.Task[Any]] = set()
         self._sessions: SessionManager | None = None
+        self._workspaces: WorkspaceStore | None = None
         self._permission_manager: PermissionManager | None = None
         self._mcp_manager: McpServerManager | None = None
+        self._knowledge: KnowledgeService | None = None
 
     # 处理 core.ping 请求，返回服务版本、运行时长和接收时间
     async def _ping_handler(self, params: dict[str, Any]) -> PongResult:
@@ -87,6 +103,8 @@ class CoreApp:
     # 将 EventBus 事件写入 trace（作为 EventBus 订阅者）
     async def _trace_event_handler(self, event: BaseModel) -> None:
         assert self._trace is not None
+        if getattr(event, "transient", False):
+            return
         event_dict = event.model_dump()
         self._trace.emit(
             TraceRecord(
@@ -117,14 +135,77 @@ class CoreApp:
     async def _session_create_handler(self, params: dict[str, Any]) -> SessionCreateResult:
         assert self._sessions is not None
         cmd = SessionCreateCommand.model_validate(params)
-        session = await self._sessions.create(mode=cmd.mode, title=cmd.title)
+        session = await self._sessions.create(
+            mode=cmd.mode, title=cmd.title, workspace_id=cmd.workspace_id,
+        )
         return SessionCreateResult(session_id=session.id, status=session.status)
 
     # 返回持久化会话列表和当前运行状态
     async def _session_list_handler(self, params: dict[str, Any]) -> SessionListResult:
         assert self._sessions is not None
-        SessionListCommand.model_validate(params)
-        return SessionListResult(sessions=self._sessions.list_sessions())
+        cmd = SessionListCommand.model_validate(params)
+        return SessionListResult(sessions=self._sessions.list_sessions(
+            workspace_id=cmd.workspace_id,
+            unassigned_only="workspace_id" in cmd.model_fields_set and cmd.workspace_id is None,
+        ))
+
+    # 登记用户选择的本地项目目录
+    async def _workspace_register_handler(self, params: dict[str, Any]) -> WorkspaceRegisterResult:
+        assert self._workspaces is not None
+        cmd = WorkspaceRegisterCommand.model_validate(params)
+        try:
+            workspace = self._workspaces.register(cmd.name, cmd.root)
+        except WorkspaceError as exc:
+            raise HandlerError(INVALID_PARAMS, str(exc)) from exc
+        return WorkspaceRegisterResult(workspace=workspace)
+
+    # 返回已登记的项目列表
+    async def _workspace_list_handler(self, params: dict[str, Any]) -> WorkspaceListResult:
+        assert self._workspaces is not None
+        WorkspaceListCommand.model_validate(params)
+        return WorkspaceListResult(workspaces=self._workspaces.list())
+
+    # 从已登记项目或实际会话确定作用域，再处理知识库操作
+    async def _knowledge_handler(self, params: dict[str, Any]) -> KnowledgeManageResult:
+        assert self._knowledge is not None
+        assert self._sessions is not None
+        assert self._workspaces is not None
+        cmd = KnowledgeManageCommand.model_validate(params)
+        workspace_id = cmd.workspace_id
+        if cmd.session_id is not None:
+            session = self._sessions.describe(cmd.session_id)
+            if workspace_id is not None and workspace_id != session.workspace_id:
+                raise HandlerError(INVALID_PARAMS, "会话不属于该项目")
+            workspace_id = session.workspace_id
+        try:
+            root = None
+            if workspace_id:
+                if cmd.action == "import" and cmd.scope == "project":
+                    root = self._workspaces.root_for(workspace_id)
+                elif all(item.workspace_id != workspace_id for item in self._workspaces.list()):
+                    raise WorkspaceError("工作区不存在")
+            notes = (
+                self._sessions.knowledge_notes(cmd.session_id or "")
+                if cmd.action in {"notes", "propose_note"} and cmd.session_id else ""
+            )
+            return await self._knowledge.manage(cmd, workspace_id, root, notes)
+        except (WorkspaceError, StoreError) as exc:
+            raise HandlerError(INVALID_PARAMS, str(exc)) from exc
+        except ValueError as exc:
+            raise HandlerError(INVALID_PARAMS, "知识库参数无效") from exc
+
+    # 检查项目是否空闲，供后台整理在调用模型前复核
+    def _workspace_busy(self, workspace_id: str) -> bool:
+        return self._sessions is not None and self._sessions.workspace_busy(workspace_id)
+
+    # 将未归属会话绑定到用户选定的项目
+    async def _session_bind_workspace_handler(
+        self, params: dict[str, Any],
+    ) -> SessionBindWorkspaceResult:
+        assert self._sessions is not None
+        cmd = SessionBindWorkspaceCommand.model_validate(params)
+        await self._sessions.bind_workspace(cmd.session_id, cmd.workspace_id)
+        return SessionBindWorkspaceResult(session_id=cmd.session_id, workspace_id=cmd.workspace_id)
 
     # 向 session 发送一条用户消息并同步等待对应 run 完成
     async def _session_send_handler(self, params: dict[str, Any]) -> SessionSendMessageResult:
@@ -259,9 +340,26 @@ class CoreApp:
         self._bus.subscribe(self._broadcaster.handle)
         sessions_root = Path("~/.kama/sessions").expanduser()
         store = SessionStore(sessions_root)
+        self._workspaces = WorkspaceStore(sessions_root.parent / "workspaces.db")
         compact_provider = (
             AnthropicProvider(self._config.llm.default_model)
             if os.environ.get("ANTHROPIC_API_KEY") else None
+        )
+        memory_root = sessions_root.parent / "memory"
+        memory_db = memory_root / "data.db"
+        memory_store = MemoryStore(memory_db)
+        embedding_path = Path(
+            os.environ.get("KAMA_EMBEDDING_MODEL") or str(memory_root / "model")
+        ).expanduser()
+        retriever = ContextRetriever(memory_store, memory_root / "chroma", embedding_path)
+        recipient = anthropic_recipient(self._config.llm.default_model)
+        memory_provider = (
+            AnthropicProvider(self._config.llm.default_model, private=True, max_tokens=1024)
+            if os.environ.get("ANTHROPIC_API_KEY") else None
+        )
+        memory_worker = MemoryWorker(memory_store, memory_provider, recipient, self._workspace_busy)
+        self._knowledge = KnowledgeService(
+            memory_store, retriever, AccessStore(memory_db), memory_worker, recipient,
         )
 
         self._mcp_manager = McpServerManager()
@@ -277,9 +375,12 @@ class CoreApp:
                 trace=self._trace,
                 permission_manager=self._permission_manager,
                 mcp_manager=self._mcp_manager,
+                knowledge=self._knowledge,
             ),
             bus=self._bus,
             provider=compact_provider,
+            workspace_store=self._workspaces,
+            memory_worker=memory_worker,
         )
 
         server = SocketServer(
@@ -291,16 +392,21 @@ class CoreApp:
         server.register("core.ping", self._ping_handler)
         server.register("agent.run", self._agent_run_handler)
         server.register("event.subscribe", self._subscribe_handler)
+        server.register("workspace.register", self._workspace_register_handler)
+        server.register("workspace.list", self._workspace_list_handler)
+        server.register("knowledge.manage", self._knowledge_handler, private=True)
         server.register("session.create", self._session_create_handler)
         server.register("session.list", self._session_list_handler)
+        server.register("session.bind_workspace", self._session_bind_workspace_handler)
         server.register("session.send_message", self._session_send_handler)
-        server.register("session.get_history", self._session_history_handler)
+        server.register("session.get_history", self._session_history_handler, private=True)
         server.register("session.close", self._session_close_handler)
         server.register("session.reopen", self._session_reopen_handler)
         server.register("permission.respond", self._permission_respond_handler)
         server.register("session.compact", self._session_compact_handler)
 
         addr = await server.start()
+        memory_task = asyncio.create_task(memory_worker.serve(), name="memory-worker")
         logger.info("kama-core %s listening addr=%s", kama_claude.__version__, addr)
         logger.info("config: %s", self._config)
 
@@ -317,6 +423,10 @@ class CoreApp:
         try:
             await shutdown.wait()
         finally:
+            memory_task.cancel()
+            await asyncio.gather(memory_task, return_exceptions=True)
+            if memory_provider is not None:
+                await memory_provider.close()
             for sig, handler in previous_handlers.items():
                 signal.signal(sig, handler)
 

@@ -70,6 +70,8 @@ async def invoke_tool(
     *,
     permission_manager: PermissionManager | None = None,
     session_id: str = "",
+    private: bool = False,
+    hide_parameters: bool = False,
 ) -> ToolResult:
     t0 = time.monotonic()
 
@@ -78,7 +80,7 @@ async def invoke_tool(
             run_id=run_id,
             tool_use_id=tool_call.id,
             tool_name=tool_call.name,
-            params=dict(tool_call.input),
+            params={} if private or hide_parameters else dict(tool_call.input),
             ts=_now(),
         )
     )
@@ -99,7 +101,8 @@ async def invoke_tool(
         except ValidationError as exc:
             return await _fail(
                 bus, run_id, tool_call,
-                "schema_error", str(exc), elapsed(),
+                "schema_error",
+                "工具参数格式无效" if private or hide_parameters else str(exc), elapsed(),
             )
 
     if permission_manager is not None:
@@ -114,6 +117,8 @@ async def invoke_tool(
             session_id=session_id,
             event_emitter=_emit_permission,
             run_id=run_id,
+            private=private,
+            hide_parameters=hide_parameters,
         )
         if allowed:
             if decision not in ("auto_allow",):
@@ -155,7 +160,7 @@ async def invoke_tool(
 
             if result.is_error:
                 error_class = result.error_type or "runtime_error"
-                error_message = result.content
+                error_message = "工具执行失败" if private else result.content
             else:
                 await bus.publish(
                     ToolCallFinishedEvent(
@@ -163,7 +168,7 @@ async def invoke_tool(
                         tool_use_id=tool_call.id,
                         tool_name=tool_call.name,
                         elapsed_ms=ms,
-                        output=result.content,
+                        output="" if private or hide_parameters else result.content,
                         ts=_now(),
                     )
                 )
@@ -171,7 +176,7 @@ async def invoke_tool(
 
         except RateLimitedError as exc:
             error_class = "rate_limited"
-            error_message = str(exc)
+            error_message = type(exc).__name__ if private or hide_parameters else str(exc)
         except TimeoutError:
             return await _fail(
                 bus, run_id, tool_call,
@@ -180,7 +185,7 @@ async def invoke_tool(
             )
         except Exception as exc:
             error_class = "runtime_error"
-            error_message = str(exc)
+            error_message = type(exc).__name__ if private or hide_parameters else str(exc)
 
         assert error_class is not None and error_message is not None
         ms = elapsed()

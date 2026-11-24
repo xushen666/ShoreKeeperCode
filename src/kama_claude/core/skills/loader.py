@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 from kama_claude.core.tool_config import ToolConfigError, read_allowed_tools
+from kama_claude.core.workspace_paths import resolve_workspace_path
 
 
 @dataclass
@@ -63,6 +65,11 @@ def _parse_skill_file(path: Path) -> Skill:
 # 按三级优先级（项目本地 > 用户全局 > 内建）查找并解析 skill
 class SkillLoader:
     _BUILTIN_DIR = Path(__file__).parent / "builtin"
+    _LOCAL_DIR = Path(".kama/skills")
+
+    # 设置本次会话使用的项目目录
+    def __init__(self, workspace_root: Path | None = None) -> None:
+        self._workspace_root = workspace_root
 
     # 按优先级查找 skill 文件；未找到返回 None
     def resolve(self, name: str) -> Skill | None:
@@ -77,17 +84,15 @@ class SkillLoader:
         return None
 
     # 返回候选路径列表，同时支持扁平文件（name.md）和目录式（name/SKILL.md）两种格式
-    def _search_paths(self, name: str) -> list[Path]:
-        dirs = [
-            Path(".kama/skills"),
-            Path("~/.kama/skills").expanduser(),
-            self._BUILTIN_DIR,
-        ]
-        paths: list[Path] = []
-        for d in dirs:
-            paths.append(d / f"{name}.md")
-            paths.append(d / name / "SKILL.md")
-        return paths
+    def _search_paths(self, name: str) -> Iterator[Path]:
+        local_files = (self._LOCAL_DIR / f"{name}.md", self._LOCAL_DIR / name / "SKILL.md")
+        for path in local_files:
+            if self._workspace_root is not None:
+                path = resolve_workspace_path(path, self._workspace_root)
+            yield path
+        for directory in (Path("~/.kama/skills").expanduser(), self._BUILTIN_DIR):
+            yield directory / f"{name}.md"
+            yield directory / name / "SKILL.md"
 
     # 列出所有可用 skill 名称（内建 + 用户全局 + 项目本地，去重后以项目本地覆盖为准）
     def list_all(self) -> list[str]:
@@ -95,7 +100,7 @@ class SkillLoader:
         for d in [
             self._BUILTIN_DIR,
             Path("~/.kama/skills").expanduser(),
-            Path(".kama/skills"),
+            resolve_workspace_path(self._LOCAL_DIR, self._workspace_root),
         ]:
             if d.exists():
                 for f in sorted(d.glob("*.md")):

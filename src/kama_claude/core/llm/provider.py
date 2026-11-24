@@ -5,6 +5,7 @@ import logging
 import os
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import anthropic
 import httpx
@@ -42,17 +43,49 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+# 校验模型接收端并生成用于显示和授权的地址
+def anthropic_endpoint() -> str:
+    endpoint = (os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
+    parsed = urlsplit(endpoint)
+    if (
+        parsed.scheme not in {"http", "https"} or not parsed.hostname
+        or parsed.username is not None or parsed.query or parsed.fragment
+    ):
+        raise ValueError("模型接收端需要使用不含凭据、查询参数或片段的 HTTP 地址")
+    return endpoint
+
+
+# 模型授权同时绑定接收地址和模型名称
+def anthropic_recipient(model: str) -> str:
+    return f"{anthropic_endpoint()} · {model}"
+
+
 class AnthropicProvider:
     # 初始化 Anthropic 客户端；client 可在测试时注入以跳过 API key 检查
-    def __init__(self, model: str, client: Any = None) -> None:
+    def __init__(
+        self, model: str, client: Any = None, *, private: bool = False,
+        max_tokens: int = 8192,
+    ) -> None:
         if client is None:
             api_key = os.environ.get("ANTHROPIC_API_KEY")
             if not api_key:
                 raise SystemExit("ANTHROPIC_API_KEY not set")
-            self._client: Any = anthropic.AsyncAnthropic(api_key=api_key)
+            if private:
+                self._client: Any = anthropic.AsyncAnthropic(
+                    api_key=api_key, base_url=anthropic_endpoint(), max_retries=0,
+                    http_client=anthropic.DefaultAsyncHttpxClient(follow_redirects=False),
+                )
+            else:
+                self._client = anthropic.AsyncAnthropic(api_key=api_key)
         else:
             self._client = client
         self._model = model
+        self._private = private
+        self._max_tokens = max_tokens
+
+    # 关闭本次运行或后台任务持有的模型客户端
+    async def close(self) -> None:
+        await self._client.close()
 
     # 流式调用 Anthropic API，逐 token 发布事件并返回 LlmResponse；网络中断时自动重试
     async def chat(
@@ -73,19 +106,19 @@ class AnthropicProvider:
             {
                 "type": "text",
                 "text": system or _SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral"},
+                **({} if self._private else {"cache_control": {"type": "ephemeral"}}),
             },
         ]
 
         tools: list[dict[str, object]] = list(tool_schemas)
-        if tools:
+        if tools and not self._private:
             last = dict(tools[-1])
             last["cache_control"] = {"type": "ephemeral"}
             tools = tools[:-1] + [last]
 
         kwargs: dict[str, object] = {
             "model": self._model,
-            "max_tokens": 8192,
+            "max_tokens": self._max_tokens,
             "system": system_blocks,
             "messages": messages,
         }
@@ -107,6 +140,8 @@ class AnthropicProvider:
                     final_message = await stream.get_final_message()
                 break  # success
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError) as exc:
+                if self._private:
+                    raise
                 if attempt == _MAX_STREAM_RETRIES:
                     log.error(
                         "stream failed after %d attempts run_id=%s step=%d: %s",
@@ -148,7 +183,9 @@ class AnthropicProvider:
                 )
             elif block.type == "thinking":
                 # thinking blocks must be passed back verbatim in subsequent requests
-                thinking_blocks.append({"type": "thinking", "thinking": block.thinking, "signature": block.signature})
+                thinking_blocks.append({
+                    "type": "thinking", "thinking": block.thinking, "signature": block.signature,
+                })
 
         return LlmResponse(
             stop_reason=final_message.stop_reason or "end_turn",

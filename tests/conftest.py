@@ -24,7 +24,7 @@ def free_port() -> int:
 # 启动使用独立用户目录的真实 daemon，让重启测试可复用同一目录
 @asynccontextmanager
 async def daemon_process(
-    home: Path, port: int, *, with_model: bool = False,
+    home: Path, port: int, *, with_model: bool = False, with_trace: bool = False,
 ) -> AsyncGenerator[subprocess.Popen[bytes], None]:
     env = os.environ.copy()
     if not with_model:
@@ -36,7 +36,10 @@ async def daemon_process(
     env["KAMA_PORT"] = str(port)
     env["KAMA_LOG_FILE"] = ""
     env["KAMA_LOG_LEVEL"] = "WARNING"
-    env["KAMA_TRACE_ENABLED"] = "0"
+    env["KAMA_TRACE_ENABLED"] = "1" if with_trace else "0"
+    if with_trace:
+        env["KAMA_TRACE_FILE"] = str(home / "trace.jsonl")
+        env["KAMA_TRACE_INCLUDE_LLM_PAYLOAD"] = "1"
 
     proc = subprocess.Popen([sys.executable, "-m", "kama_claude.core"], cwd=home, env=env)
 

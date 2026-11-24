@@ -5,7 +5,8 @@ import json
 import logging
 import time
 from contextlib import suppress
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -13,19 +14,27 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message
+from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Footer, Label, OptionList, Static, TextArea
+from textual.widgets import Button, Footer, Input, Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from kama_claude.core.bus.commands import SessionGetHistoryResult, SessionListResult
+from kama_claude.core.bus.commands import (
+    SessionGetHistoryResult,
+    SessionListResult,
+    WorkspaceListResult,
+    WorkspaceRegisterResult,
+)
 from kama_claude.core.config import KamaConfig
 from kama_claude.core.session.manager import SESSION_BUSY, SESSION_CLOSED
 from kama_claude.core.session.model import SessionMode, SessionStatus
 from kama_claude.core.skills.loader import SkillLoader
 from kama_claude.core.transport.socket_client import IpcError, SocketClient
+from kama_claude.core.workspace import WorkspaceInfo
+from kama_claude.tui.knowledge import CitationList, KnowledgeScreen
 
 log = logging.getLogger(__name__)
 
@@ -479,12 +488,92 @@ class ChatTextArea(TextArea):
         await super()._on_key(event)
 
 
+class WorkspaceRegisterScreen(ModalScreen[WorkspaceInfo | None]):
+    BINDINGS = [Binding("escape", "cancel", "取消")]
+    DEFAULT_CSS = """
+    WorkspaceRegisterScreen { align: center middle; }
+    #workspace-form {
+        width: 90%;
+        max-width: 72;
+        height: auto;
+        padding: 1 2;
+        border: round $accent;
+        background: $surface;
+    }
+    #workspace-form Input { margin: 1 0 0 0; }
+    #workspace-form Horizontal { height: auto; margin: 1 0 0 0; }
+    #workspace-form Button { margin-right: 1; }
+    #workspace-feedback { height: auto; color: $error; }
+    """
+
+    # 保存本次登记使用的后台连接
+    def __init__(self, client: SocketClient) -> None:
+        super().__init__()
+        self._client = client
+
+    # 显示项目名称、已有目录和表单操作
+    def compose(self) -> ComposeResult:
+        with Vertical(id="workspace-form"):
+            yield Label("登记项目")
+            yield Input(placeholder="项目名称", id="workspace-name")
+            yield Input(placeholder="已有工作区的绝对路径", id="workspace-root")
+            yield Static(id="workspace-feedback", markup=False)
+            with Horizontal():
+                yield Button("登记", variant="primary", id="workspace-submit")
+                yield Button("取消", id="workspace-cancel")
+
+    # 将键盘焦点放到项目名称
+    def on_mount(self) -> None:
+        self.query_one("#workspace-name", Input).focus()
+
+    # 关闭登记表单
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    # 在名称中按 Enter 移到目录，在目录中按 Enter 提交
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "workspace-name":
+            self.query_one("#workspace-root", Input).focus()
+        else:
+            await self._register()
+
+    # 处理登记和取消按钮
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "workspace-submit":
+            await self._register()
+        else:
+            self.action_cancel()
+
+    # 由后台校验目录并登记项目
+    async def _register(self) -> None:
+        name = self.query_one("#workspace-name", Input).value.strip()
+        root = self.query_one("#workspace-root", Input).value.strip()
+        feedback = self.query_one("#workspace-feedback", Static)
+        if not name or not root:
+            feedback.update("请输入项目名称和工作区路径。")
+            return
+        submit = self.query_one("#workspace-submit", Button)
+        submit.disabled = True
+        try:
+            result = WorkspaceRegisterResult.model_validate(
+                await self._client.send_command("workspace.register", {"name": name, "root": root})
+            )
+        except (IpcError, OSError, ValueError) as exc:
+            feedback.update(f"登记项目失败。{exc}")
+            submit.disabled = False
+        else:
+            self.dismiss(result.workspace)
+
+
 class KamaTuiApp(App[None]):
     """KamaClaude TUI：终端滚屏风格，实时展示 agent 执行过程。"""
 
     TITLE = "KamaClaude"
     BINDINGS = [
+        Binding("ctrl+p", "show_workspaces", "项目", priority=True),
         Binding("ctrl+o", "show_sessions", "会话列表", priority=True),
+        Binding("ctrl+b", "bind_workspace", "归入项目", priority=True),
+        Binding("ctrl+k", "show_knowledge", "记忆与知识库", priority=True),
         Binding("ctrl+e", "close_session", "结束会话", priority=True),
         Binding("ctrl+r", "reopen_session", "继续此会话", priority=True),
         Binding("ctrl+q", "quit", "退出", priority=True),
@@ -523,7 +612,7 @@ class KamaTuiApp(App[None]):
         "██║  ██╗██║  ██║██║ ╚═╝ ██║██║  ██║╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗\n"
         "╚═╝  ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝╚═╝  ╚═╝ ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝\n"
         "[/bold cyan]"
-        "[dim]  输入消息开始对话  ·  键入 / 触发 skill[/dim]"
+        "[dim]  输入消息开始对话  ·  键入 / 查看命令[/dim]"
     )
 
     # 初始化连接参数和 TUI 内部状态
@@ -541,6 +630,11 @@ class KamaTuiApp(App[None]):
         self._session_id: str | None = None
         self._session_mode: SessionMode | None = None
         self._session_status: SessionStatus | None = None
+        self._workspace: WorkspaceInfo | None = None
+        self._workspace_choices: dict[str, WorkspaceInfo] = {}
+        self._showing_workspaces = False
+        self._session_to_bind: str | None = None
+        self._connected_before = False
         self._opening_events: list[dict[str, Any]] | None = None
         self._receiving_replay = False
         self._busy = False
@@ -568,9 +662,12 @@ class KamaTuiApp(App[None]):
 
     # 构建斜杠命令候选列表：内建命令 + 所有已注册 skill
     def _build_slash_items(self) -> list[tuple[str, str]]:
-        items: list[tuple[str, str]] = [("compact", "compress context window")]
+        items = [("compact", "compress context window"), ("knowledge", "打开记忆与知识库")]
+        if self._workspace is not None and self._session_id is not None:
+            items.append(("notes", "查看当前会话笔记"))
+        workspace_root = Path(self._workspace.root) if self._workspace is not None else None
         try:
-            loader = SkillLoader()
+            loader = SkillLoader(workspace_root=workspace_root)
             for skill in loader.list_all_skills():
                 desc = skill.description.splitlines()[0] if skill.description else ""
                 if len(desc) > 60:
@@ -621,8 +718,26 @@ class KamaTuiApp(App[None]):
 
     # 根据当前界面和会话状态显示可执行的快捷键
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "show_sessions":
-            return self._client is not None
+        if isinstance(self.screen, KnowledgeScreen) and action in {
+            "show_workspaces", "show_sessions", "bind_workspace", "show_knowledge",
+            "close_session", "reopen_session",
+        }:
+            return False
+        if action == "show_knowledge":
+            return (
+                self._client is not None
+                and not self._showing_workspaces
+                and not isinstance(self.screen, WorkspaceRegisterScreen)
+            )
+        if action in {"show_sessions", "show_workspaces"}:
+            return self._client is not None and not isinstance(self.screen, WorkspaceRegisterScreen)
+        if action == "bind_workspace":
+            return (
+                self._client is not None
+                and self._workspace is None
+                and self._session_id is not None
+                and not self._busy
+            )
         if action == "close_session":
             return self._can_send()
         if action == "reopen_session":
@@ -660,11 +775,104 @@ class KamaTuiApp(App[None]):
         await self.query(SlashCompleteWidget).remove()
         await self.query_one("#log-view", VerticalScroll).remove_children()
 
+    # 打开项目列表供用户选择或登记
+    async def action_show_workspaces(self) -> None:
+        await self._show_workspaces()
+
+    # 打开与当前项目和会话关联的知识库管理界面
+    def action_show_knowledge(self) -> None:
+        self._show_knowledge()
+
+    # 打开知识库、当前会话笔记或答复中的引用
+    def _show_knowledge(
+        self, citation: dict[str, Any] | None = None,
+        *, initial_view: Literal["memories", "notes"] = "memories",
+    ) -> None:
+        if self._client is not None:
+            self.push_screen(KnowledgeScreen(
+                self._client, self._workspace, self._session_id,
+                citation=citation, initial_view=initial_view,
+            ))
+
+    # 为当前未归属的会话打开项目选择
+    async def action_bind_workspace(self) -> None:
+        if self._workspace is None and self._session_id is not None and not self._busy:
+            await self._show_workspaces(self._session_id)
+
+    # 以项目列表替换会话选择界面
+    async def _show_workspaces(
+        self, session_to_bind: str | None = None, *, legacy_if_empty: bool = False,
+    ) -> None:
+        client = self._client
+        if client is None:
+            return
+        self._showing_workspaces = True
+        self._session_to_bind = session_to_bind
+        picker = self.query_one("#session-list", OptionList)
+        status = self.query_one("#session-status", Static)
+        picker.disabled = True
+        self._display_sessions(True)
+        await self._clear_chat()
+        self._update_header("projects")
+        status.update("正在读取项目…")
+        picker.clear_options()
+        picker.add_option(Option("登记项目", id="workspace-register"))
+        picker.add_option(Option("未归属会话", id="workspace-legacy"))
+        self._workspace_choices.clear()
+        try:
+            result = WorkspaceListResult.model_validate(
+                await client.send_command("workspace.list", {})
+            )
+        except (IpcError, OSError, ValueError) as exc:
+            status.update(f"读取项目列表失败。{exc}")
+        else:
+            if legacy_if_empty and not result.workspaces:
+                await self.action_show_sessions()
+                return
+            for workspace in result.workspaces:
+                self._workspace_choices[workspace.workspace_id] = workspace
+                label = Text(f"{workspace.name}\n{workspace.root}")
+                picker.add_option(Option(label, id=workspace.workspace_id))
+            if session_to_bind is None:
+                status.update("↑↓ 选择项目 · Enter 打开")
+            else:
+                status.update("↑↓ 选择目标项目 · Enter 将会话归入该项目")
+        picker.disabled = False
+        picker.highlighted = 0
+        picker.focus()
+
+    # 更新项目列表以显示刚登记的目录
+    async def _workspace_registered(self, workspace: WorkspaceInfo | None) -> None:
+        if workspace is not None:
+            await self._show_workspaces(self._session_to_bind)
+            picker = self.query_one("#session-list", OptionList)
+            if workspace.workspace_id in self._workspace_choices:
+                picker.highlighted = picker.get_option_index(workspace.workspace_id)
+
+    # 解释项目选择并提交用户明确选择的会话归属
+    async def _select_workspace(self, client: SocketClient, option_id: str) -> None:
+        if option_id == "workspace-register":
+            self.push_screen(WorkspaceRegisterScreen(client), self._workspace_registered)
+            return
+        if option_id == "workspace-legacy":
+            self._workspace = None
+        else:
+            workspace = self._workspace_choices[option_id]
+            if self._session_to_bind is not None:
+                await client.send_command(
+                    "session.bind_workspace",
+                    {"session_id": self._session_to_bind, "workspace_id": workspace.workspace_id},
+                )
+            self._workspace = workspace
+        await self.action_show_sessions()
+
     # 拉取会话列表并把键盘焦点交给列表
     async def action_show_sessions(self) -> None:
         client = self._client
         if client is None:
             return
+        self._showing_workspaces = False
+        self._session_to_bind = None
         picker = self.query_one("#session-list", OptionList)
         status = self.query_one("#session-status", Static)
         picker.disabled = True
@@ -673,9 +881,13 @@ class KamaTuiApp(App[None]):
         self._update_header("sessions")
         status.update("正在读取会话…")
         picker.clear_options()
+        scope = self._workspace.name if self._workspace else "未归属会话"
         picker.add_option(Option("新建会话", id="new"))
+        workspace_id = self._workspace.workspace_id if self._workspace else None
         try:
-            result = SessionListResult.model_validate(await client.send_command("session.list", {}))
+            result = SessionListResult.model_validate(
+                await client.send_command("session.list", {"workspace_id": workspace_id})
+            )
         except (IpcError, OSError, ValueError) as exc:
             status.update(f"读取会话列表失败。{exc}")
         else:
@@ -686,13 +898,16 @@ class KamaTuiApp(App[None]):
                     state = f"一次性运行 · {state}"
                 label = Text(f"{title}\n{session.updated_at} · {state}")
                 picker.add_option(Option(label, id=session.session_id))
-            status.update("↑↓ 选择会话 · Enter 打开")
+            status.update(f"{scope} · ↑↓ 选择会话 · Enter 打开 · Ctrl+P 项目")
         picker.disabled = False
         picker.highlighted = 0
         picker.focus()
 
     # 打开选中的旧会话，或按显式选择建立新聊天
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if isinstance(event.option_list, CitationList):
+            self._show_knowledge(event.option_list.citations[event.option_index])
+            return
         client = self._client
         session_id = event.option_id
         if client is None or session_id is None or event.option_list.disabled:
@@ -700,10 +915,21 @@ class KamaTuiApp(App[None]):
         picker = event.option_list
         picker.disabled = True
         status = self.query_one("#session-status", Static)
+        if self._showing_workspaces:
+            try:
+                await self._select_workspace(client, session_id)
+            except (IpcError, OSError, ValueError) as exc:
+                status.update(f"打开项目失败。{exc}")
+            finally:
+                picker.disabled = False
+            return
         status.update("正在打开会话…")
         try:
             if session_id == "new":
-                created = await client.send_command("session.create", {"mode": "chat"})
+                params = {"mode": "chat"}
+                if self._workspace is not None:
+                    params["workspace_id"] = self._workspace.workspace_id
+                created = await client.send_command("session.create", params)
                 session_id = str(created["session_id"])
             await self._open_session(client, session_id)
         except (IpcError, OSError, ValueError) as exc:
@@ -734,6 +960,7 @@ class KamaTuiApp(App[None]):
         self._session_mode = session.mode
         self._session_status = session.status
         self._busy = session.busy
+        self._slash_items = self._build_slash_items()
         self._run_sessions.update(dict.fromkeys(session.run_ids, session.session_id))
         self._display_sessions(False)
         self._append(Static(self._BANNER, id="banner"))
@@ -787,7 +1014,7 @@ class KamaTuiApp(App[None]):
         prompt.border_title = title
         self._update_header(state)
         self.refresh_bindings()
-        if can_send:
+        if can_send and not isinstance(self.focused, CitationList):
             prompt.focus()
 
     # 结束当前聊天并保留只读历史
@@ -822,6 +1049,16 @@ class KamaTuiApp(App[None]):
         ):
             return
         event.text_area.text = ""
+        if content == "/knowledge":
+            self._show_knowledge()
+            return
+        if content == "/notes":
+            if self._workspace is not None:
+                self._show_knowledge(initial_view="notes")
+            else:
+                self._append(Static("按 Ctrl+B 将会话归入项目后打开会话笔记。",
+                                    classes="log-line", markup=False))
+            return
         self._busy = True
         self._refresh_chat()
         if content == "/compact":
@@ -953,6 +1190,7 @@ class KamaTuiApp(App[None]):
         except NoMatches:
             return
         session = f"  [dim]{self._session_id}[/dim]" if self._session_id else ""
+        workspace = f"  {escape(self._workspace.name)}" if self._workspace is not None else ""
         color = {
             "ready": "green",
             "running": "yellow",
@@ -961,7 +1199,7 @@ class KamaTuiApp(App[None]):
         }.get(state, "dim")
         header.update(
             f"[bold]KamaClaude[/bold]  [dim]{self._host}:{self._port}[/dim]"
-            f"{session}  [{color}]{state}[/{color}]"
+            f"{workspace}{session}  [{color}]{state}[/{color}]"
         )
 
     # 管理 SocketClient 生命周期：连接、订阅事件、断线重连
@@ -981,6 +1219,7 @@ class KamaTuiApp(App[None]):
             self._update_header("connecting")
             client.on_event(self._on_socket_event)
             loop_task = asyncio.create_task(client.run_event_loop())
+            disconnect_message = "后台未连接，正在重试…"
             try:
                 params: dict[str, Any] = {
                     "topics": [
@@ -1008,7 +1247,11 @@ class KamaTuiApp(App[None]):
                 self._client = client
                 self._receiving_replay = False
                 if self._replay_run_id is None:
-                    await self.action_show_sessions()
+                    if self._connected_before:
+                        await self.action_show_sessions()
+                    else:
+                        await self._show_workspaces(legacy_if_empty=True)
+                        self._connected_before = True
                 else:
                     self._replay_run_id = None
                     self._break_llm()
@@ -1016,8 +1259,7 @@ class KamaTuiApp(App[None]):
                     self.refresh_bindings()
                 await loop_task
             except (IpcError, OSError) as exc:
-                self._display_sessions(True)
-                self.query_one("#session-status", Static).update(f"连接后台失败。{exc}")
+                disconnect_message = f"连接后台失败。{exc}"
             finally:
                 self._client = None
                 self._receiving_replay = False
@@ -1026,12 +1268,16 @@ class KamaTuiApp(App[None]):
                     loop_task.cancel()
                     with suppress(asyncio.CancelledError):
                         await loop_task
-                await client.close()
+                with suppress(ConnectionError):
+                    await client.close()
 
             self.query_one("#session-list", OptionList).disabled = True
             self._display_sessions(True)
+            self.query_one("#session-status", Static).update(disconnect_message)
             await self._clear_chat()
             self._update_header("disconnected")
+            if isinstance(self.screen, (WorkspaceRegisterScreen, KnowledgeScreen)):
+                await self.pop_screen()
             await asyncio.sleep(2)
 
     # 保存加载历史期间到达的事件，其余事件立即进入会话筛选
@@ -1075,6 +1321,9 @@ class KamaTuiApp(App[None]):
                 self._append(llm_block)
                 self._current_llm = llm_block
             self._current_llm.append_token(token)
+            if citations := event.get("citations"):
+                self._break_llm()
+                self._append(CitationList(citations))
             return
 
         self._break_llm()

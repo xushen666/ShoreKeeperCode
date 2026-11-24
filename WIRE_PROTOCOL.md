@@ -290,6 +290,524 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 }
 ```
 
+### WorkspaceRegisterCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `name` | `string` | yes |
+| `root` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "workspace.register",
+      "default": "workspace.register",
+      "title": "Type",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "root": {
+      "title": "Root",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "root"
+  ],
+  "title": "WorkspaceRegisterCommand",
+  "type": "object"
+}
+```
+
+### WorkspaceRegisterResult
+
+| Field | Type | Required |
+|---|---|---|
+| `workspace` | `object` | yes |
+
+```json
+{
+  "$defs": {
+    "WorkspaceInfo": {
+      "properties": {
+        "workspace_id": {
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name",
+        "root"
+      ],
+      "title": "WorkspaceInfo",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "workspace": {
+      "$ref": "#/$defs/WorkspaceInfo"
+    }
+  },
+  "required": [
+    "workspace"
+  ],
+  "title": "WorkspaceRegisterResult",
+  "type": "object"
+}
+```
+
+Registers an existing absolute local directory. Registering the same directory returns its existing ID.
+
+### WorkspaceListCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "workspace.list",
+      "default": "workspace.list",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "WorkspaceListCommand",
+  "type": "object"
+}
+```
+
+### WorkspaceListResult
+
+| Field | Type | Required |
+|---|---|---|
+| `workspaces` | `array` | yes |
+
+```json
+{
+  "$defs": {
+    "WorkspaceInfo": {
+      "properties": {
+        "workspace_id": {
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name",
+        "root"
+      ],
+      "title": "WorkspaceInfo",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "workspaces": {
+      "items": {
+        "$ref": "#/$defs/WorkspaceInfo"
+      },
+      "title": "Workspaces",
+      "type": "array"
+    }
+  },
+  "required": [
+    "workspaces"
+  ],
+  "title": "WorkspaceListResult",
+  "type": "object"
+}
+```
+
+### KnowledgeManageCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `action` | `string` | yes |
+| `workspace_id` | `string | null` | no |
+| `scope` | `string` | no |
+| `session_id` | `string | null` | no |
+| `id` | `string | null` | no |
+| `expected_revision` | `integer | null` | no |
+| `content` | `string | null` | no |
+| `category` | `string | null` | no |
+| `path` | `string | null` | no |
+| `query` | `string | null` | no |
+| `kind` | `string | null` | no |
+| `enabled` | `boolean | null` | no |
+| `project` | `boolean` | no |
+| `personal` | `boolean` | no |
+| `recipient` | `string | null` | no |
+| `important` | `boolean` | no |
+| `items` | `array` | no |
+| `ref` | `object | null` | no |
+
+```json
+{
+  "$defs": {
+    "KnowledgeReviewItem": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "maxLength": 4800,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "KnowledgeReviewItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "knowledge.manage",
+      "default": "knowledge.manage",
+      "title": "Type",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "status",
+        "authorize",
+        "automation",
+        "memories",
+        "save",
+        "delete",
+        "documents",
+        "import",
+        "remove_document",
+        "search",
+        "source",
+        "rebuild",
+        "pending",
+        "review",
+        "themes",
+        "notes",
+        "propose_note"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Id"
+    },
+    "scope": {
+      "default": "project",
+      "enum": [
+        "project",
+        "personal"
+      ],
+      "title": "Scope",
+      "type": "string"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Id"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Id"
+    },
+    "expected_revision": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Revision"
+    },
+    "content": {
+      "anyOf": [
+        {
+          "maxLength": 4800,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Content"
+    },
+    "category": {
+      "anyOf": [
+        {
+          "enum": [
+            "preference",
+            "fact",
+            "decision",
+            "experience"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Category"
+    },
+    "path": {
+      "anyOf": [
+        {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Path"
+    },
+    "query": {
+      "anyOf": [
+        {
+          "maxLength": 1200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Query"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "memory",
+            "document"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Kind"
+    },
+    "enabled": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Enabled"
+    },
+    "project": {
+      "default": false,
+      "title": "Project",
+      "type": "boolean"
+    },
+    "personal": {
+      "default": false,
+      "title": "Personal",
+      "type": "boolean"
+    },
+    "recipient": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Recipient"
+    },
+    "important": {
+      "default": false,
+      "title": "Important",
+      "type": "boolean"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/KnowledgeReviewItem"
+      },
+      "maxItems": 64,
+      "title": "Items",
+      "type": "array"
+    },
+    "ref": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ref"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "title": "KnowledgeManageCommand",
+  "type": "object"
+}
+```
+
+### KnowledgeManageResult
+
+| Field | Type | Required |
+|---|---|---|
+| `items` | `array` | no |
+| `recipient` | `string` | no |
+| `project` | `boolean` | no |
+| `personal` | `boolean` | no |
+| `important` | `boolean` | no |
+| `automation` | `object | null` | no |
+| `index_status` | `string | null` | no |
+
+```json
+{
+  "properties": {
+    "items": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "recipient": {
+      "default": "",
+      "title": "Recipient",
+      "type": "string"
+    },
+    "project": {
+      "default": false,
+      "title": "Project",
+      "type": "boolean"
+    },
+    "personal": {
+      "default": false,
+      "title": "Personal",
+      "type": "boolean"
+    },
+    "important": {
+      "default": false,
+      "title": "Important",
+      "type": "boolean"
+    },
+    "automation": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Automation"
+    },
+    "index_status": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Index Status"
+    }
+  },
+  "title": "KnowledgeManageResult",
+  "type": "object"
+}
+```
+
+Manages local memories, documents, sources, and pending suggestions. Project operations use the registered workspace or the session's bound workspace. Model authorization uses the recipient returned by the status action.
+
 ### SessionCreateCommand
 
 | Field | Type | Required |
@@ -297,6 +815,7 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 | `type` | `string` | no |
 | `mode` | `string` | no |
 | `title` | `string` | no |
+| `workspace_id` | `string | null` | no |
 
 ```json
 {
@@ -320,6 +839,18 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
       "default": "",
       "title": "Title",
       "type": "string"
+    },
+    "workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Id"
     }
   },
   "title": "SessionCreateCommand",
@@ -392,6 +923,7 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 | Field | Type | Required |
 |---|---|---|
 | `type` | `string` | no |
+| `workspace_id` | `string | null` | no |
 
 ```json
 {
@@ -401,6 +933,18 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
       "default": "session.list",
       "title": "Type",
       "type": "string"
+    },
+    "workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Id"
     }
   },
   "title": "SessionListCommand",
@@ -458,6 +1002,18 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
         "busy": {
           "title": "Busy",
           "type": "boolean"
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace Id"
         }
       },
       "required": [
@@ -490,7 +1046,72 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 }
 ```
 
-Lists saved sessions by descending update time. `busy` reports a live message run.
+Lists saved sessions by descending update time. Omit `workspace_id` for all sessions, send `null` for unassigned sessions, or send a workspace ID for that project's sessions. `busy` reports a live message run.
+
+### SessionBindWorkspaceCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `session_id` | `string` | yes |
+| `workspace_id` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.bind_workspace",
+      "default": "session.bind_workspace",
+      "title": "Type",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "workspace_id": {
+      "title": "Workspace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "workspace_id"
+  ],
+  "title": "SessionBindWorkspaceCommand",
+  "type": "object"
+}
+```
+
+### SessionBindWorkspaceResult
+
+| Field | Type | Required |
+|---|---|---|
+| `session_id` | `string` | yes |
+| `workspace_id` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "workspace_id": {
+      "title": "Workspace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "workspace_id"
+  ],
+  "title": "SessionBindWorkspaceResult",
+  "type": "object"
+}
+```
+
+Binds an unassigned session to a workspace without changing its session ID.
 
 ### SessionSendMessageCommand
 
@@ -651,6 +1272,11 @@ Lists saved sessions by descending update time. `busy` reports a live message ru
         "ts": {
           "title": "Ts",
           "type": "string"
+        },
+        "transient": {
+          "default": false,
+          "title": "Transient",
+          "type": "boolean"
         }
       },
       "required": [
@@ -706,6 +1332,18 @@ Lists saved sessions by descending update time. `busy` reports a live message ru
         "busy": {
           "title": "Busy",
           "type": "boolean"
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace Id"
         }
       },
       "required": [
@@ -1494,9 +2132,42 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `run_id` | `string` | yes |
 | `token` | `string` | yes |
 | `ts` | `string` | yes |
+| `transient` | `boolean` | no |
+| `citations` | `array` | no |
 
 ```json
 {
+  "$defs": {
+    "EvidenceCitation": {
+      "properties": {
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "scope": {
+          "title": "Scope",
+          "type": "string"
+        },
+        "ref": {
+          "additionalProperties": true,
+          "title": "Ref",
+          "type": "object"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "scope",
+        "ref"
+      ],
+      "title": "EvidenceCitation",
+      "type": "object"
+    }
+  },
   "properties": {
     "type": {
       "const": "llm.token",
@@ -1515,6 +2186,18 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "transient": {
+      "default": false,
+      "title": "Transient",
+      "type": "boolean"
+    },
+    "citations": {
+      "items": {
+        "$ref": "#/$defs/EvidenceCitation"
+      },
+      "title": "Citations",
+      "type": "array"
     }
   },
   "required": [

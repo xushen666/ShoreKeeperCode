@@ -67,7 +67,8 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
             await pilot.press("ctrl+q")
 
     previous_messages = store.read_messages(session_id)
-    assert [row["role"] for row in previous_messages] == ["user", "assistant"]
+    assert previous_messages[0] == {"role": "user", "content": first_message}
+    assert previous_messages[-1]["role"] == "assistant"
     previous_run_ids = list(store.read_meta(session_id).run_ids)
 
     async with daemon_process(tmp_path, free_port, with_model=True):
@@ -95,11 +96,14 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
             await pilot.press("ctrl+q")
 
     messages = store.read_messages(session_id)
-    assert len(messages) == 4
-    assert messages[:2] == previous_messages
-    assert messages[2] == {"role": "user", "content": next_message}
-    assert messages[3]["role"] == "assistant"
-    assert marker in _assistant_text(messages[3]["content"])
+    assert messages[:len(previous_messages)] == previous_messages
+    user_turns = [
+        row["content"] for row in messages
+        if row["role"] == "user" and isinstance(row["content"], str)
+    ]
+    assert user_turns == [first_message, next_message]
+    assert messages[-1]["role"] == "assistant"
+    assert marker in _assistant_text(messages[-1]["content"])
     run_ids = store.read_meta(session_id).run_ids
     assert len(run_ids) == len(previous_run_ids) + 1
     assert run_ids[:-1] == previous_run_ids

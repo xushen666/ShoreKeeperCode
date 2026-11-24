@@ -55,14 +55,17 @@ class SocketServer:
         self._host = host
         self._port = port
         self._handlers: dict[str, CommandHandler] = {}
+        self._private_methods: set[str] = set()
         self._server: asyncio.AbstractServer | None = None
         self._broadcaster = broadcaster
         self._trace = trace
         self._active_writers: set[asyncio.StreamWriter] = set()
 
     # 注册一个方法名对应的命令处理函数
-    def register(self, method: str, handler: CommandHandler) -> None:
+    def register(self, method: str, handler: CommandHandler, *, private: bool = False) -> None:
         self._handlers[method] = handler
+        if private:
+            self._private_methods.add(method)
 
     # 启动 TCP 服务器；若端口已被占用则退出进程
     async def start(self) -> str:
@@ -148,10 +151,14 @@ class SocketServer:
 
         try:
             req = JsonRpcRequest.model_validate(raw)
-        except ValidationError as e:
-            await self._send(writer, make_error(None, INVALID_REQUEST, "Invalid Request", str(e)))
+        except ValidationError:
+            await self._send(
+                writer, make_error(None, INVALID_REQUEST, "Invalid Request"),
+                private=True,
+            )
             return
 
+        private = req.method in self._private_methods
         if self._trace is not None:
             client_id = str(writer.get_extra_info("peername", "<unknown>"))
             self._trace.emit(
@@ -161,7 +168,10 @@ class SocketServer:
                     layer="ipc",
                     kind="command",
                     client_id=client_id,
-                    data={"method": req.method, "id": req.id, "params": req.params},
+                    data={
+                        "method": req.method, "id": req.id,
+                        **({} if private else {"params": req.params}),
+                    },
                 )
             )
 
@@ -177,27 +187,35 @@ class SocketServer:
         try:
             result = await handler(req.params)
         except HandlerError as e:
-            await self._send(writer, make_error(req.id, e.code, str(e), e.data))
+            await self._send(writer, make_error(req.id, e.code, str(e), e.data), private=private)
             return
         except ValidationError as e:
             await self._send(
                 writer,
-                make_error(req.id, INVALID_REQUEST, "Invalid params", str(e)),
+                make_error(req.id, INVALID_REQUEST, "Invalid params", None if private else str(e)),
+                private=private,
             )
             return
         except Exception as e:
-            logger.exception("handler %s raised: %s", req.method, e)
-            await self._send(writer, make_error(req.id, INTERNAL_ERROR, "Internal error"))
+            if private:
+                logger.error("handler %s failed category=%s", req.method, type(e).__name__)
+            else:
+                logger.exception("handler %s raised: %s", req.method, e)
+            await self._send(
+                writer, make_error(req.id, INTERNAL_ERROR, "Internal error"), private=private,
+            )
             return
 
         result_data: Any = result.model_dump() if isinstance(result, BaseModel) else result
         try:
-            await self._send(writer, JsonRpcSuccess(id=req.id, result=result_data))
+            await self._send(writer, JsonRpcSuccess(id=req.id, result=result_data), private=private)
         except (ConnectionResetError, BrokenPipeError, OSError):
             logger.debug("client disconnected before response for %s", req.method)
 
     # 将 pydantic 消息序列化为 JSON 行并写入流，随后刷新缓冲区
-    async def _send(self, writer: asyncio.StreamWriter, msg: BaseModel) -> None:
+    async def _send(
+        self, writer: asyncio.StreamWriter, msg: BaseModel, *, private: bool = False,
+    ) -> None:
         writer.write(msg.model_dump_json().encode() + b"\n")
         await writer.drain()
         if self._trace is not None:
@@ -210,6 +228,6 @@ class SocketServer:
                     layer="ipc",
                     kind=kind,
                     client_id=client_id,
-                    data=msg.model_dump(),
+                    data={"id": getattr(msg, "id", None)} if private else msg.model_dump(),
                 )
             )

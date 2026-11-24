@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Discriminator
+from pydantic import BaseModel, Discriminator, Field
 
 
 class CoreStartedEvent(BaseModel):
@@ -73,11 +73,20 @@ class ToolCallFailedEvent(BaseModel):
     ts: str
 
 
+class EvidenceCitation(BaseModel):
+    number: int
+    title: str
+    scope: str
+    ref: dict[str, Any]
+
+
 class LlmTokenEvent(BaseModel):
     type: Literal["llm.token"] = "llm.token"
     run_id: str
     token: str
     ts: str
+    transient: bool = False
+    citations: list[EvidenceCitation] = Field(default_factory=list)
 
 
 class LlmUsageEvent(BaseModel):
@@ -160,6 +169,7 @@ class PermissionRequestedEvent(BaseModel):
     param_preview: str
     session_id: str
     ts: str
+    transient: bool = False
 
 
 class PermissionGrantedEvent(BaseModel):
