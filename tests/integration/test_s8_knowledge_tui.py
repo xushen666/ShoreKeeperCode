@@ -62,7 +62,8 @@ async def test_terminal_navigates_knowledge_with_keyboard_in_small_window(
             assert app.screen.query_one("#knowledge-scope", Select).value == "project"
             page_title = app.screen.query_one("#knowledge-page-title", Static)
             for page_id, title in (
-                ("memories", "记忆"), ("documents", "资料"), ("pending", "待审核"),
+                ("memories", "记忆"), ("documents", "资料"), ("representations", "主题"),
+                ("history", "会话历史"), ("pending", "待审核"),
             ):
                 await _tab_to(pilot, f"knowledge-tab-{page_id}")
                 button = app.screen.query_one(f"#knowledge-tab-{page_id}", Button)

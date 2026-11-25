@@ -11,14 +11,13 @@ from kama_claude.core.bus.events import RunFinishedEvent, RunStartedEvent
 from kama_claude.core.compact.compactor import Compactor
 from kama_claude.core.config import KamaConfig
 from kama_claude.core.context import ExecutionContext
+from kama_claude.core.context_files import load_context_file
 from kama_claude.core.events.bus import EventBus, EventHandler
 from kama_claude.core.events.writer import EventWriter
 from kama_claude.core.llm.base import LLMProvider
 from kama_claude.core.llm.provider import AnthropicProvider
 from kama_claude.core.loop import AgentLoop
 from kama_claude.core.mcp.server import McpServerManager
-from kama_claude.core.memory.evidence import EvidenceSearchTool
-from kama_claude.core.memory.loader import load_context_file
 from kama_claude.core.permissions.manager import PermissionManager
 from kama_claude.core.runs import RUNS_DIR, new_run_id
 from kama_claude.core.session.model import Session
@@ -37,13 +36,15 @@ from kama_claude.core.tools.builtin import (
     TaskUpdateTool,
     WriteFileTool,
 )
+from kama_claude.core.tools.builtin.memory_tool import MemorySearchTool
+from kama_claude.core.tools.builtin.rag_tool import KnowledgeSearchTool
 from kama_claude.core.tools.registry import ToolRegistry
 from kama_claude.core.trace.provider import TracingProvider
 from kama_claude.core.trace.writer import TraceWriter
 from kama_claude.core.workspace_paths import resolve_workspace_path
 
 if TYPE_CHECKING:
-    from kama_claude.core.memory.service import KnowledgeService
+    from kama_claude.core.knowledge_service import KnowledgeService
 
 
 # 返回当前 UTC 时间
@@ -242,8 +243,8 @@ class AgentRunner:
                     allow_subagents=evidence is None,
                 )
                 if evidence:
-                    registry.register(EvidenceSearchTool(evidence, "memory"))
-                    registry.register(EvidenceSearchTool(evidence, "knowledge"))
+                    registry.register(MemorySearchTool(evidence))
+                    registry.register(KnowledgeSearchTool(evidence))
                 session_dir = (
                     store.session_dir(session.id)
                     if session is not None and store is not None

@@ -29,8 +29,8 @@ from kama_claude.core.workspace import WorkspaceError, WorkspaceStore
 
 if TYPE_CHECKING:
     from kama_claude.core.bus.commands import SessionListItem
+    from kama_claude.core.dreaming.worker import DreamingWorker
     from kama_claude.core.llm.base import LLMProvider
-    from kama_claude.core.memory.worker import MemoryWorker
     from kama_claude.core.runner import AgentRunner, RunOutcome
 
 SESSION_NOT_FOUND = -32010
@@ -64,7 +64,7 @@ class SessionManager:
         bus: EventBus,
         provider: LLMProvider | None = None,
         workspace_store: WorkspaceStore | None = None,
-        memory_worker: MemoryWorker | None = None,
+        memory_worker: DreamingWorker | None = None,
     ) -> None:
         self._store = store
         self._runner_factory = runner_factory
@@ -94,6 +94,7 @@ class SessionManager:
             updated_at=ts,
             run_ids=[],
             workspace_id=workspace_id,
+            project_history_start=0 if workspace_id is not None else None,
         )
         self._store.write_meta(session)
         self._sessions[sid] = session
@@ -163,7 +164,10 @@ class SessionManager:
             if session.workspace_id is not None:
                 raise HandlerError(INVALID_PARAMS, "会话已归属其他工作区")
             self._workspace_root(workspace_id)
-            bound = replace(session, workspace_id=workspace_id, updated_at=_now())
+            bound = replace(
+                session, workspace_id=workspace_id, updated_at=_now(),
+                project_history_start=len(session.run_ids),
+            )
             self._store.write_meta(bound)
             self._sessions[sid] = bound
 
@@ -243,9 +247,11 @@ class SessionManager:
         self, session: Session, prepared: PreparedMessage, run_id: str, workspace_root: Path | None,
     ) -> tuple[SessionClosedEvent | SessionWaitingForInputEvent, RunOutcome]:
         sid = session.id
-        self._store.append_message(sid, "user", prepared.content)
+        self._store.append_message(sid, "user", prepared.content, run_id)
         if not session.title:
             session.title = prepared.content[:40]
+        if session.workspace_id is not None and session.project_history_start is None:
+            session.project_history_start = len(session.run_ids)
         session.run_ids.append(run_id)
         session.updated_at = _now()
         self._store.write_meta(session)

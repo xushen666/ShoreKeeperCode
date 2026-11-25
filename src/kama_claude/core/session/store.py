@@ -106,6 +106,33 @@ class SessionStore:
                 raise
             return []
 
+        return [
+            {"role": row["role"], "content": row["content"]}
+            for row in self._parse_history(sid, text)
+        ]
+
+    # 读取线程文件末尾有限范围内的完整消息，保留 Run 归属。
+    def read_transcript_history(self, sid: str, *, max_bytes: int) -> list[dict[str, Any]]:
+        path = self.session_dir(sid) / "thread.jsonl"
+        try:
+            with path.open("rb") as thread:
+                position = max(0, thread.seek(0, 2) - max_bytes)
+                if position > 0:
+                    thread.seek(position - 1)
+                else:
+                    thread.seek(0)
+                data = thread.read(max_bytes + bool(position))
+        except FileNotFoundError:
+            return []
+
+        if position > 0:
+            data = data.partition(b"\n")[2]
+        if not data.endswith(b"\n"):
+            data = data.rpartition(b"\n")[0]
+        return self._parse_history(sid, data.decode("utf-8"))
+
+    # 解析并校验 JSONL 的消息字段，保留记录附带的元数据。
+    def _parse_history(self, sid: str, text: str) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         for line_no, line in enumerate(text.split("\n"), start=1):
             if not line:
@@ -127,7 +154,7 @@ class SessionStore:
                 )
             ):
                 raise ValueError(f"会话 {sid} 的 thread.jsonl 第 {line_no} 行消息内容无效")
-            messages.append({"role": row["role"], "content": content})
+            messages.append(row)
         return messages
 
     # 读取 thread 并清理模型无法接受的工具记录

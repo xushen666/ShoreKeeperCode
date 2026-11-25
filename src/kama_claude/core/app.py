@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import BaseModel
 
 import kama_claude
+from kama_claude.core.access import AccessStore
 from kama_claude.core.bus.commands import (
     AgentRunCommand,
     AgentRunResult,
@@ -49,20 +50,23 @@ from kama_claude.core.bus.commands import (
 )
 from kama_claude.core.bus.envelope import INVALID_PARAMS, EventPushEnvelope, HandlerError
 from kama_claude.core.config import KamaConfig, get_config
+from kama_claude.core.dreaming.worker import DreamingWorker
 from kama_claude.core.events.bus import EventBus
+from kama_claude.core.knowledge_service import KnowledgeService
 from kama_claude.core.llm.provider import AnthropicProvider, anthropic_recipient
 from kama_claude.core.logging_setup import setup_logging
 from kama_claude.core.mcp.server import McpServerManager
-from kama_claude.core.memory.access import AccessStore
-from kama_claude.core.memory.retrieval import ContextRetriever
-from kama_claude.core.memory.service import KnowledgeService
-from kama_claude.core.memory.store import MemoryStore, StoreError
-from kama_claude.core.memory.worker import MemoryWorker
+from kama_claude.core.memory.layers.transcripts import TranscriptMemory
+from kama_claude.core.memory.manager import MemoryManager
 from kama_claude.core.permissions.manager import PermissionManager
 from kama_claude.core.permissions.storage import load_policy_file
+from kama_claude.core.rag.pipeline import RAGPipeline
+from kama_claude.core.retrieval.base import StoreError
+from kama_claude.core.retrieval.hybrid import HybridRetriever
 from kama_claude.core.runner import AgentRunner
 from kama_claude.core.runs import events_file, new_run_id
 from kama_claude.core.session import SessionManager, SessionStore
+from kama_claude.core.storage.sqlite_store import SQLiteStore
 from kama_claude.core.trace.record import TraceRecord
 from kama_claude.core.trace.writer import TraceWriter
 from kama_claude.core.transport.ipc_broadcaster import IpcEventBroadcaster
@@ -347,19 +351,26 @@ class CoreApp:
         )
         memory_root = sessions_root.parent / "memory"
         memory_db = memory_root / "data.db"
-        memory_store = MemoryStore(memory_db)
+        memory_store = SQLiteStore(memory_db)
+        access_store = AccessStore(memory_store)
         embedding_path = Path(
             os.environ.get("KAMA_EMBEDDING_MODEL") or str(memory_root / "model")
         ).expanduser()
-        retriever = ContextRetriever(memory_store, memory_root / "chroma", embedding_path)
+        retriever = HybridRetriever(memory_store, memory_root / "chroma", embedding_path)
+        transcripts = TranscriptMemory(store, access_store)
+        memory_manager = MemoryManager(memory_store, retriever, transcripts)
+        rag = RAGPipeline(memory_store, retriever)
         recipient = anthropic_recipient(self._config.llm.default_model)
         memory_provider = (
             AnthropicProvider(self._config.llm.default_model, private=True, max_tokens=1024)
             if os.environ.get("ANTHROPIC_API_KEY") else None
         )
-        memory_worker = MemoryWorker(memory_store, memory_provider, recipient, self._workspace_busy)
+        memory_worker = DreamingWorker(
+            memory_store, memory_provider, recipient, self._workspace_busy,
+            memory_manager=memory_manager,
+        )
         self._knowledge = KnowledgeService(
-            memory_store, retriever, AccessStore(memory_db), memory_worker, recipient,
+            memory_manager, rag, retriever, access_store, memory_worker, recipient,
         )
 
         self._mcp_manager = McpServerManager()

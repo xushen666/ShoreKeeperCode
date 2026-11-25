@@ -9,9 +9,10 @@ import pytest
 import pytest_asyncio
 
 from kama_claude.core.config import get_config
+from kama_claude.core.dreaming.worker import DreamingWorker
 from kama_claude.core.llm.provider import AnthropicProvider, anthropic_recipient
+from kama_claude.core.memory.manager import MemoryManager
 from kama_claude.core.memory.store import MemoryStore
-from kama_claude.core.memory.worker import MemoryWorker
 
 
 # 使用当前配置打开真实模型客户端，并在测试后关闭连接
@@ -36,9 +37,13 @@ async def test_real_model_extracts_and_dreams(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, memory_provider: tuple[AnthropicProvider, str],
 ) -> None:
     provider, recipient = memory_provider
+    model_path = os.environ.get("KAMA_EMBEDDING_MODEL")
+    if not model_path:
+        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
     store = MemoryStore(tmp_path / "data.db")
+    manager = MemoryManager.for_store(store, model_path=Path(model_path))
     busy: set[str] = set()
-    worker = MemoryWorker(store, provider, recipient, busy.__contains__)
+    worker = DreamingWorker(store, provider, recipient, busy.__contains__, memory_manager=manager)
     worker.configure("demo", enabled=True, recipient=recipient)
     version = worker.snapshot("demo")
     assert version is not None
@@ -47,7 +52,7 @@ async def test_real_model_extracts_and_dreams(
         "For future Redwood demonstrations, I have decided that the project sign color is cobalt.",
         "Recorded the Redwood demonstration decision about the sign color.",
     )
-    caplog.set_level(logging.INFO, logger="kama_claude.core.memory.worker")
+    caplog.set_level(logging.INFO, logger="kama_claude.core.dreaming")
     assert await worker.process_once()
     assert worker.status("demo").error is None, worker.status("demo").error
     assert store.list_memories("demo") == []
@@ -80,7 +85,9 @@ async def test_real_model_extracts_and_dreams(
     assert "Redwood" not in caplog.text
     with store.connection() as conn:
         assert conn.execute("SELECT sum(dream_done) FROM memory_worker_turns").fetchone()[0] == 2
-    after_restart = MemoryWorker(store, provider, recipient, busy.__contains__)
+    after_restart = DreamingWorker(
+        store, provider, recipient, busy.__contains__, memory_manager=manager,
+    )
     assert after_restart.status("demo").next_dream_at == worker.status("demo").next_dream_at
     correction = next(item for item in store.list_suggestions("demo") if "amber" in item.text.lower())
     assert any(source.run_id == "run-two" for source in correction.sources)

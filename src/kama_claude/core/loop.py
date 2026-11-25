@@ -12,13 +12,13 @@ from pydantic import BaseModel
 from kama_claude.core.bus.events import LlmTokenEvent, StepFinishedEvent, StepStartedEvent
 from kama_claude.core.context import ExecutionContext
 from kama_claude.core.events.bus import EventBus
-from kama_claude.core.llm.base import LLMProvider
-from kama_claude.core.memory.evidence import (
+from kama_claude.core.evidence import (
     EVIDENCE_INSTRUCTIONS,
     SEARCH_NAMES,
     EvidenceError,
     EvidenceRun,
 )
+from kama_claude.core.llm.base import LLMProvider
 from kama_claude.core.tools.invocation import invoke_tool
 from kama_claude.core.tools.registry import ToolRegistry
 

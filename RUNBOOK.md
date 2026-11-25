@@ -60,6 +60,13 @@ cp .env.example .env
 | `KAMA_LOG_LEVEL` | `INFO` | 日志级别（DEBUG / INFO / WARNING / ERROR） |
 | `KAMA_LOG_FILE` | `~/.kama/logs/core.log` | 日志文件路径（留空则仅输出 stderr） |
 | `KAMA_LOG_FORMAT` | `text` | 日志格式（`text` 或 `json`） |
+| `KAMA_EMBEDDING_MODEL` | `~/.kama/memory/model` | 本地 `multilingual-e5-small` ONNX 模型及 tokenizer 目录 |
+
+### S8.5 知识库升级
+
+停止守护进程后，用 SQLite 的 `.backup` 命令备份 `~/.kama/memory/data.db`，并保存配置和 `~/.kama/memory/chroma` 的备份。S8.5 首次打开数据库时在一个事务中添加主题表和来源关系，保留原会话、文档、记忆及待审记录的 ID。既有 Chroma 集合继续使用。TUI 知识库显示待重建时，可在相应作用域执行索引重建。
+
+需要回到 S8 时，应停止守护进程，恢复升级前的数据库和索引备份并切回 S8。备份之后的新写入需要另行保存，S8 无法读取 S8.5 的主题记录。 [S8.5 迁移说明](./docs/stages/s8.5.md#十五数据库迁移与回滚)
 
 ---
 

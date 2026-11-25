@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
+from anthropic import AsyncAnthropic
 
+from kama_claude.core.dreaming.pipeline import _parse_suggestions
+from kama_claude.core.dreaming.worker import DreamingWorker
+from kama_claude.core.llm.provider import AnthropicProvider
+from kama_claude.core.memory.base import MemorySource
+from kama_claude.core.memory.manager import MemoryManager
 from kama_claude.core.memory.store import MemoryStore
 from kama_claude.core.memory.worker import MemoryWorker
 
@@ -89,3 +96,60 @@ def test_interrupted_tasks_resume_after_restart(tmp_path: Path) -> None:
     assert status.next_dream_at == 23
     with store.connection() as conn:
         assert conn.execute("SELECT dream_done FROM memory_worker_turns").fetchone()[0] == 0
+
+
+# 功能：验证主题建议只引用模型输入中已审核的当前笔记修订。
+# 设计：从真实 SQLite 笔记取得引用，用同一份模型输出分别覆盖有效修订、过期修订和缺失来源。
+def test_dreaming_theme_uses_current_note_references(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "data.db")
+    note = store.save_memory("p1", "SQLite is the project authority", "decision")
+    hit, = store.keyword_search(["p1"], "memory", "SQLite", 1)
+    source_id = "run:user"
+    sources = {source_id: MemorySource(text="Specify how the project stores its data")}
+    proposal = dict(
+        operation="theme",
+        text="Project storage\nSQLite is the authority.",
+        category="decision",
+        reason="Summarize the recorded storage decision",
+        source_ids=[source_id],
+        targets=[{"memory_id": note.memory_id, "revision": note.revision}],
+    )
+    draft, = _parse_suggestions(json.dumps([proposal]), "dream", sources, {note.memory_id: hit.ref})
+    assert draft.title == "Project storage"
+    assert draft.targets == []
+    source, = draft.source_notes
+    assert (source.memory_id, source.revision, source.content_hash) == (
+        note.memory_id, note.revision, hit.ref.content_hash,
+    )
+    proposal["targets"] = [{"memory_id": note.memory_id, "revision": note.revision + 1}]
+    with pytest.raises(ValueError, match="未知或失效"):
+        _parse_suggestions(json.dumps([proposal]), "dream", sources, {note.memory_id: hit.ref})
+    with pytest.raises(ValueError, match="未知或失效"):
+        _parse_suggestions(json.dumps([proposal]), "dream", sources, {})
+    proposal["targets"] = []
+    with pytest.raises(ValueError, match="已确认"):
+        _parse_suggestions(json.dumps([proposal]), "dream", sources, {note.memory_id: hit.ref})
+
+
+# 功能：验证后台笔记索引不可用时，提取保留活动笔记和待处理位置并登记重试。
+# 设计：用真实 SQLite 保存笔记，提供缺失的 Embedding 路径和已关闭的模型客户端，核对索引错误先于模型调用。
+async def test_dreaming_retries_when_note_index_is_unavailable(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "data.db")
+    note = store.save_memory("p1", "SQLite is the project authority", "decision")
+    manager = MemoryManager.for_store(store, model_path=tmp_path / "missing-model")
+    client = AsyncAnthropic(api_key="")
+    await client.close()
+    provider = AnthropicProvider("offline-model", client=client, private=True)
+    worker = DreamingWorker(
+        store, provider, _RECIPIENT, set[str]().__contains__, memory_manager=manager,
+    )
+    version = worker.configure("p1", enabled=True, recipient=_RECIPIENT).version
+    assert worker.enqueue("p1", "session", "run", version, "SQLite authority has changed", "")
+    assert await worker.process_once()
+    status = worker.status("p1")
+    assert status.error == "IndexUnavailable"
+    assert status.pending == 1
+    assert not status.running
+    assert not await worker.process_once()
+    assert store.list_memories("p1", active_only=True) == [note]
+    assert store.list_suggestions("p1") == []

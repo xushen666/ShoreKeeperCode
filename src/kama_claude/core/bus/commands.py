@@ -178,7 +178,8 @@ class KnowledgeManageCommand(BaseModel):
     action: Literal[
         "status", "authorize", "automation", "memories", "save", "delete", "documents",
         "import", "remove_document", "search", "source", "rebuild", "pending", "review",
-        "themes", "notes", "propose_note",
+        "themes", "notes", "propose_note", "representations", "disable_representation",
+        "delete_representation", "propose_theme", "history",
     ]
     workspace_id: str | None = None
     scope: Literal["project", "personal"] = "project"
@@ -189,7 +190,7 @@ class KnowledgeManageCommand(BaseModel):
     category: Literal["preference", "fact", "decision", "experience"] | None = None
     path: str | None = Field(default=None, max_length=4096)
     query: str | None = Field(default=None, max_length=1200)
-    kind: Literal["memory", "document"] | None = None
+    kind: Literal["memory", "representation", "document"] | None = None
     enabled: bool | None = None
     project: bool = False
     personal: bool = False
@@ -197,6 +198,9 @@ class KnowledgeManageCommand(BaseModel):
     important: bool = False
     items: list[KnowledgeReviewItem] = Field(default_factory=list, max_length=64)
     ref: dict[str, Any] | None = None
+    history_session_ids: list[str] = Field(default_factory=list, max_length=8)
+    offset: int = Field(default=0, ge=0, le=100)
+    limit: int = Field(default=10, ge=1, le=20)
 
 
 class KnowledgeManageResult(BaseModel):

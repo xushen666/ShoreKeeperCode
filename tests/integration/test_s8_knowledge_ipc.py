@@ -6,8 +6,12 @@ from typing import Any
 import pytest
 from dotenv import load_dotenv
 
+from kama_claude.core.bus.events import RunFinishedEvent, RunStartedEvent
+from kama_claude.core.events.writer import EventWriter
 from kama_claude.core.memory.store import MemoryStore
+from kama_claude.core.session.model import Session
 from kama_claude.core.session.store import SessionStore
+from kama_claude.core.storage.sqlite_store import SQLiteStore
 from kama_claude.core.transport.socket_client import IpcError, SocketClient
 from tests.conftest import daemon_process
 from tests.integration.test_s8_workspaces import _connected
@@ -20,6 +24,105 @@ async def _register(client: SocketClient, directory: Path) -> str:
         "name": directory.name, "root": str(directory),
     })
     return str(result["workspace"]["workspace_id"])
+
+
+# 功能：主题经人工审核后可独立浏览和追溯，修改笔记会撤下旧主题引用。
+# 设计：通过真实 daemon 提交项目笔记和主题，并从 SQLite 读出持久引用供 IPC 回读。
+async def test_knowledge_ipc_reviews_topic_and_resolves_note_sources(
+    tmp_path: Path, free_port: int,
+) -> None:
+    async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
+        project = await _register(client, tmp_path / "project")
+        saved = await client.send_command("knowledge.manage", {
+            "action": "save", "workspace_id": project, "content": "SQLite 保存项目状态",
+        })
+        note = saved["items"][0]
+        submitted = await client.send_command("knowledge.manage", {
+            "action": "propose_theme", "workspace_id": project, "query": "项目存储",
+            "content": "SQLite 负责持久化项目状态", "items": [{"id": note["id"]}],
+        })
+        candidate_id = submitted["items"][0]["id"]
+        pending = await client.send_command("knowledge.manage", {
+            "action": "themes", "workspace_id": project,
+        })
+        assert [item["id"] for item in pending["items"]] == [candidate_id]
+        empty = await client.send_command("knowledge.manage", {
+            "action": "representations", "workspace_id": project,
+        })
+        assert empty["items"] == []
+
+        reviewed = await client.send_command("knowledge.manage", {
+            "action": "review", "workspace_id": project, "id": candidate_id, "enabled": True,
+        })
+        topic = reviewed["items"][0]
+        assert topic["id"] != note["id"]
+        db = SQLiteStore(tmp_path / ".kama" / "memory" / "data.db")
+        hit, = db.keyword_search((project,), ("representation",), "SQLite", 1)
+        ref = hit.ref.model_dump(mode="json")
+        result = await client.send_command("knowledge.manage", {
+            "action": "source", "workspace_id": project, "ref": ref,
+        })
+        assert result["items"][0]["source_notes"][0]["memory_id"] == note["id"]
+
+        await client.send_command("knowledge.manage", {
+            "action": "save", "workspace_id": project, "content": "SQLite 保存本地测试状态",
+            "id": note["id"], "expected_revision": note["revision"],
+        })
+        with pytest.raises(IpcError, match="不可访问"):
+            await client.send_command("knowledge.manage", {
+                "action": "source", "workspace_id": project, "ref": ref,
+            })
+        listed = await client.send_command("knowledge.manage", {
+            "action": "representations", "workspace_id": project,
+        })
+        assert [(row["id"], row["status"]) for row in listed["items"]] == [(topic["id"], "stale")]
+
+
+# 将一轮已完成的测试对话保存到实际会话存储和事件记录。
+async def _write_history_turn(
+    sessions: SessionStore, session: Session, run_id: str, question: str,
+) -> None:
+    session.run_ids.append(run_id)
+    sessions.write_meta(session)
+    sessions.append_message(session.id, "user", question, run_id)
+    path = sessions.runs_dir(session.id) / run_id / "events.jsonl"
+    async with EventWriter(path) as events:
+        await events.handle(RunStartedEvent(run_id=run_id, goal=question, ts=session.updated_at))
+        await events.handle(RunFinishedEvent(run_id=run_id, status="success", steps=1, ts=session.updated_at))
+    sessions.append_messages(session.id, [{"role": "assistant", "content": "SQLite 历史答复"}], run_id)
+
+
+# 功能：项目历史 IPC 需要授权，跨会话只读取绑定项目后提交的用户消息。
+# 设计：通过真实 daemon 绑定已有历史的会话，比较绑定前后及授权前后的保存结果。
+async def test_knowledge_ipc_reads_explicit_historical_session(tmp_path: Path, free_port: int) -> None:
+    async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
+        project = await _register(client, tmp_path / "project")
+        sessions = SessionStore(tmp_path / ".kama" / "sessions")
+        timestamp = "2026-11-25T00:00:00+00:00"
+        session = Session("sess-history-fixture", "chat", "active", "", timestamp, timestamp)
+        await _write_history_turn(sessions, session, "before-binding", "SQLite 归属前问题")
+        await client.send_command("session.bind_workspace", {
+            "session_id": session.id, "workspace_id": project,
+        })
+        bound = sessions.read_meta(session.id)
+        assert bound.project_history_start == 1
+        await _write_history_turn(sessions, bound, "after-binding", "SQLite 归属后问题")
+        second = await client.send_command("session.create", {"workspace_id": project})
+        sid = second["session_id"]
+        assert sessions.read_meta(sid).project_history_start == 0
+        request = {"action": "history", "session_id": sid, "query": "SQLite",
+                   "history_session_ids": [session.id], "limit": 5}
+        with pytest.raises(IpcError, match="授权"):
+            await client.send_command("knowledge.manage", request)
+        status = await client.send_command("knowledge.manage", {"action": "status", "session_id": sid})
+        await client.send_command("knowledge.manage", {
+            "action": "authorize", "session_id": sid, "project": True, "recipient": status["recipient"],
+        })
+        result = await client.send_command("knowledge.manage", request)
+        source, = result["items"]
+        assert (source["session_id"], source["run_id"], source["content"]) == (
+            session.id, "after-binding", "SQLite 归属后问题",
+        )
 
 
 # 功能：验证授权和记忆持久化、项目隔离、引用失效以及 IPC 诊断保护

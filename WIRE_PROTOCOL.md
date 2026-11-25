@@ -469,6 +469,9 @@ Registers an existing absolute local directory. Registering the same directory r
 | `important` | `boolean` | no |
 | `items` | `array` | no |
 | `ref` | `object | null` | no |
+| `history_session_ids` | `array` | no |
+| `offset` | `integer` | no |
+| `limit` | `integer` | no |
 
 ```json
 {
@@ -527,7 +530,12 @@ Registers an existing absolute local directory. Registering the same directory r
         "review",
         "themes",
         "notes",
-        "propose_note"
+        "propose_note",
+        "representations",
+        "disable_representation",
+        "delete_representation",
+        "propose_theme",
+        "history"
       ],
       "title": "Action",
       "type": "string"
@@ -652,6 +660,7 @@ Registers an existing absolute local directory. Registering the same directory r
         {
           "enum": [
             "memory",
+            "representation",
             "document"
           ],
           "type": "string"
@@ -722,6 +731,28 @@ Registers an existing absolute local directory. Registering the same directory r
       ],
       "default": null,
       "title": "Ref"
+    },
+    "history_session_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "History Session Ids",
+      "type": "array"
+    },
+    "offset": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Offset",
+      "type": "integer"
+    },
+    "limit": {
+      "default": 10,
+      "maximum": 20,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
     }
   },
   "required": [

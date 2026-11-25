@@ -32,5 +32,6 @@ uv run kama --version       # 应输出 0.0.1
 
 ## 文档
 
+- **[S8.5 四层记忆](./docs/stages/s8.5.md)** — 主题审核与来源回溯、授权历史、迁移及验证记录
 - **[RUNBOOK.md](./RUNBOOK.md)** — 完整操作参考：配置、开发命令、故障排查
 - **[WIRE_PROTOCOL.md](./WIRE_PROTOCOL.md)** — IPC 协议定义（由代码生成，勿手动编辑）

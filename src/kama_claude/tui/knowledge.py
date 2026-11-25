@@ -15,12 +15,17 @@ from kama_claude.core.bus.commands import KnowledgeManageResult
 from kama_claude.core.transport.socket_client import IpcError, SocketClient
 from kama_claude.core.workspace import WorkspaceInfo
 
-_PAGES = {"memories": "记忆", "documents": "资料", "pending": "待审核"}
+_PAGES = {
+    "memories": "记忆", "documents": "资料", "representations": "主题",
+    "pending": "待审核", "history": "会话历史",
+}
 _PAGE_TITLES = {**_PAGES, "search": "搜索结果", "status": "授权设置", "notes": "会话笔记"}
 _EMPTY = {
     "memories": "还没有记忆。用「新增记忆」保存以后还会用到的信息。",
     "documents": "还没有资料。输入 Markdown、TXT 或 PDF 的文件路径后导入。",
+    "representations": "已确认的主题会显示在这里。",
     "pending": "没有待审核建议。新候选和主题整理建议会出现在这里。",
+    "history": "输入关键词，查询当前项目会话中已完成的轮次。",
     "search": "没有匹配的记忆或资料。可更换关键词或范围。",
 }
 _CATEGORIES = (
@@ -32,6 +37,11 @@ _OPERATION_LABELS = {
     "merge": "合并", "disable": "停用", "deactivate": "停用", "retire": "停用",
     "theme": "主题归类", "conflict": "冲突待核实",
 }
+_STATUS_LABELS = {
+    "active": "有效", "stale": "来源已变化", "disabled": "已停用",
+    "raw": "原文", "snapshot": "已保存快照", "unavailable": "原文不可用",
+}
+_HISTORY_PAGE_SIZE = 10
 
 
 # 将来源快照排成可读段落，保留定位和原文
@@ -41,6 +51,8 @@ def _source_text(source: dict[str, Any]) -> str:
         identifiers.append(f"会话 {session}")
     if run := source.get("run_id"):
         identifiers.append(f"运行 {run}")
+    if status := _STATUS_LABELS.get(source.get("status", "")):
+        identifiers.append(status)
     return "\n".join((" · ".join(identifiers), source.get("text") or "")).strip()
 
 
@@ -62,15 +74,29 @@ def _details(row: dict[str, Any]) -> Text:
         metadata.append(_CATEGORY_LABELS.get(category, category))
     if row.get("important"):
         metadata.append("重要偏好")
+    if status := _STATUS_LABELS.get(row.get("status", "")):
+        metadata.append(status)
+    source_notes = row.get("source_notes") or []
+    related = [
+        f"{note['memory_id']} · 版本 {note['revision']}"
+        + (f"\n{note['text']}" if note.get("text") else "")
+        for note in source_notes
+    ]
+    review_status = "缺少可核验的笔记来源，请重新生成主题建议。" if (
+        operation == "theme" and not source_notes
+    ) else ""
     fields = (
         ("名称", row.get("name") if memory_hit else row.get("title") or row.get("name")),
         ("位置", row.get("locator")),
+        ("运行", row.get("run_id")),
         ("路径", row.get("path")),
         ("建议操作", _OPERATION_LABELS.get(operation, operation)),
+        ("审核状态", review_status),
         ("当前记忆", "\n\n".join(current)),
         ("建议内容" if operation else "正文", row.get("content")),
         ("理由", row.get("reason")),
         ("来源", "\n\n".join(_source_text(source) for source in sources)),
+        ("底层记忆", "\n\n".join(related)),
         ("记录信息", " · ".join(metadata)),
     )
     detail = Text()
@@ -170,6 +196,7 @@ class KnowledgeScreen(ModalScreen[None]):
         self._editing: dict[str, Any] | None = None
         self._note_source: str | None = None
         self._recipient: str | None = None
+        self._history_offset = 0
 
     # 显示作用域、管理列表、编辑器及分别保存的模型授权
     def compose(self) -> ComposeResult:
@@ -207,9 +234,16 @@ class KnowledgeScreen(ModalScreen[None]):
                     yield Input(placeholder="文件路径 · Markdown、TXT 或 PDF", id="knowledge-path")
                     yield Button("导入", id="knowledge-import", variant="primary")
                     yield Button("移除", id="knowledge-remove-document", disabled=True)
+                with Horizontal(classes="knowledge-controls", id="knowledge-representations"):
+                    yield Button("停用", id="knowledge-disable-representation", disabled=True)
+                    yield Button("删除", id="knowledge-delete-representation", disabled=True)
+                with Horizontal(classes="knowledge-controls", id="knowledge-history"):
+                    yield Button("上一页", id="knowledge-history-prev", disabled=True)
+                    yield Button("下一页", id="knowledge-history-next", disabled=True)
                 with Horizontal(classes="knowledge-controls", id="knowledge-search"):
                     yield Select(
-                        (("所有来源", "all"), ("仅记忆", "memory"), ("仅资料", "document")),
+                        (("所有来源", "all"), ("仅记忆", "memory"),
+                         ("仅主题", "representation"), ("仅资料", "document")),
                         value="all", allow_blank=False, id="knowledge-kind",
                     )
                 with Horizontal(classes="knowledge-controls", id="knowledge-pending"):
@@ -314,13 +348,21 @@ class KnowledgeScreen(ModalScreen[None]):
         nav = self.query_one("#knowledge-nav")
         nav.display = browse
         nav.disabled = editing
-        self.query_one("#knowledge-query", Input).disabled = not self._scope
-        self.query_one("#knowledge-find", Button).disabled = not self._scope
+        history = self._view == "history"
+        history_available = self._scope == "project" and self._session_id is not None
+        query = self.query_one("#knowledge-query", Input)
+        query.placeholder = "搜索当前会话历史" if history else "搜索记忆、主题和资料"
+        query.disabled = not self._scope or (history and not history_available)
+        self.query_one("#knowledge-find", Button).disabled = query.disabled
         for view in (*_PAGES, "search", "status"):
             self.query_one(f"#knowledge-{view}").display = self._view == view and (
                 view == "status" or (bool(self._scope) and not editing
                                      and self._citation is None)
-            )
+            ) and (view != "history" or history_available)
+        self.query_one("#knowledge-history-prev", Button).disabled = self._history_offset == 0
+        self.query_one("#knowledge-history-next", Button).disabled = (
+            len(self._rows) < _HISTORY_PAGE_SIZE or self._history_offset >= 100
+        )
         self.query_one("#knowledge-notes-panel").display = standalone and not editing
         self.query_one("#knowledge-list").display = browse and bool(self._rows) and not editing
         empty = self.query_one("#knowledge-empty", Static)
@@ -330,6 +372,8 @@ class KnowledgeScreen(ModalScreen[None]):
                 _EMPTY[self._view] if self._scope
                 else "先从范围菜单选择「个人范围」，再管理个人记忆与资料。"
             )
+            if history and not history_available:
+                prompt = "在项目范围内打开一个会话后，可查询它的历史。"
             empty.update(prompt)
 
     # 切换工具栏，清除旧范围中的列表、选择和候选草稿
@@ -344,7 +388,7 @@ class KnowledgeScreen(ModalScreen[None]):
             await self._load_settings()
         elif self._view == "notes":
             await self._load_notes(message)
-        elif self._scope and self._view in _PAGES:
+        elif self._scope and self._view in _PAGES and self._view != "history":
             self.query_one("#knowledge-empty", Static).display = False
             result = await self._request(self._view)
             if result is not None:
@@ -420,10 +464,15 @@ class KnowledgeScreen(ModalScreen[None]):
                 label = _OPERATION_LABELS.get(operation, operation)
                 content = f"{label} · {row['content'] or row['reason']}"
             elif self._view == "search":
-                if row["ref"]["source_kind"] == "memory":
+                kind = row["ref"]["source_kind"]
+                if kind == "memory":
                     content = f"记忆 · {row['content']}"
+                elif kind == "representation":
+                    content = f"主题 · {row['title']}"
                 else:
                     content = f"资料 · {row['title']}"
+            elif self._view == "history":
+                content = row["content"]
             else:
                 content = row.get("title") or row.get("name") or row.get("content") or row["id"]
             label = " ".join(str(content).split())[:130]
@@ -446,6 +495,10 @@ class KnowledgeScreen(ModalScreen[None]):
         self.query_one("#knowledge-excerpt", Static).update(_details(detail) if detail else "")
         for action in ("edit", "delete", "remove-document", "mark"):
             self.query_one(f"#knowledge-{action}", Button).disabled = row is None
+        self.query_one("#knowledge-delete-representation", Button).disabled = row is None
+        self.query_one("#knowledge-disable-representation", Button).disabled = (
+            row is None or row.get("status") != "active"
+        )
         edit_candidate = self.query_one("#knowledge-edit-candidate", Button)
         edit_candidate.disabled = not (row and row.get("content"))
         count = len(self._batch)
@@ -481,6 +534,7 @@ class KnowledgeScreen(ModalScreen[None]):
     async def _show_page(self, view: str) -> None:
         self._citation = None
         self._view = view
+        self._history_offset = 0
         if view in _PAGES:
             self._main_view = view
         await self._load()
@@ -520,6 +574,9 @@ class KnowledgeScreen(ModalScreen[None]):
         if not query:
             self._feedback("请输入搜索内容。")
             return
+        if self._view == "history":
+            await self._search_history(query, 0)
+            return
         kind = self.query_one("#knowledge-kind", Select).value
         self._view = "search"
         self._citation = None
@@ -531,6 +588,20 @@ class KnowledgeScreen(ModalScreen[None]):
             self._set_rows(result.items)
             self._feedback(f"{len(self._rows)} 个结果 · 选中条目后按 Enter 查看来源"
                            if self._rows else "")
+
+    # 查询指定页的会话历史，并在请求失败时清除旧结果。
+    async def _search_history(self, query: str, offset: int) -> None:
+        self._history_offset = offset
+        self._set_rows([])
+        self._feedback("正在查询会话历史…")
+        result = await self._request(
+            "history", query=query, offset=offset, limit=_HISTORY_PAGE_SIZE,
+        )
+        if result is not None:
+            self._set_rows(result.items)
+            self._feedback(
+                "选中条目后按 Enter 查看历史片段" if result.items else "没有匹配的历史片段。"
+            )
 
     # 从输入框按 Enter 提交导入或搜索
     async def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -655,7 +726,7 @@ class KnowledgeScreen(ModalScreen[None]):
             if view != self._view:
                 await self._show_page(view)
         elif action == "knowledge-refresh":
-            if self._view == "search" and self._citation is None:
+            if self._view in {"search", "history"} and self._citation is None:
                 await self._search()
             else:
                 await self._load()
@@ -678,6 +749,21 @@ class KnowledgeScreen(ModalScreen[None]):
         elif action == "knowledge-remove-document" and row is not None:
             await self._mutate("remove_document", "资料已移除。", id=row["id"],
                                expected_revision=row.get("revision"))
+        elif row and action in {
+            "knowledge-disable-representation", "knowledge-delete-representation",
+        }:
+            remove = action == "knowledge-delete-representation"
+            await self._mutate(
+                "delete_representation" if remove else "disable_representation",
+                "主题已删除。" if remove else "主题已停用。",
+                id=row["id"], expected_revision=row["revision"],
+            )
+        elif action in {"knowledge-history-prev", "knowledge-history-next"}:
+            query = self.query_one("#knowledge-query", Input).value.strip()
+            if query:
+                direction = 1 if action == "knowledge-history-next" else -1
+                offset = self._history_offset + direction * _HISTORY_PAGE_SIZE
+                await self._search_history(query, offset)
         elif action == "knowledge-rebuild":
             await self._mutate("rebuild", "索引已重建。")
         elif action == "knowledge-import":
