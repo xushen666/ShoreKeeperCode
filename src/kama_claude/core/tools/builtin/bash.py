@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from kama_claude.core.retrieval.base import content_hash
 from kama_claude.core.tools.base import BaseTool, ToolResult
 
 _MAX_OUTPUT_BYTES = 64 * 1024  # 64 KB
@@ -84,4 +86,18 @@ class BashTool(BaseTool):
                 is_error=True,
                 error_type="runtime_error",
             )
-        return ToolResult(content=output or "[no output]")
+        rendered = output or "[no output]"
+        return ToolResult(
+            content=rendered,
+            evidence=[{
+                "source_type": "code_exec",
+                "uri": f"bash://{content_hash(command)[:12]}",
+                "title": "bash",
+                "locator": f"cmd={command[:60]} (exit=0)",
+                "snippet": rendered[:1200],
+                "content_hash": content_hash(rendered),
+                "trust_level": "primary_tool",
+                "retrieved_at": datetime.now(UTC).isoformat(),
+                "scope": "workspace",
+            }],
+        )

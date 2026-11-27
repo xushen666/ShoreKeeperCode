@@ -15,22 +15,38 @@ class McpServerManager:
     def __init__(self) -> None:
         self._clients: dict[str, McpClient] = {}
         self._tools: list[McpTool] = []
+        self._server_info: list[tuple[str, bool, int, str]] = []
 
     # 依次连接每个 MCP server，发现工具后缓存供后续 registry 使用；失败时记录日志并跳过
     async def start_all(self, servers: list[McpServerConfig]) -> None:
+        self._server_info.clear()
         for cfg in servers:
             try:
                 client = await self._connect(cfg)
                 tool_defs = await client.list_tools()
                 for tool_def in tool_defs:
-                    self._tools.append(McpTool(client, cfg.name, tool_def))
+                    self._tools.append(McpTool(
+                        client,
+                        cfg.name,
+                        tool_def,
+                        domain=cfg.domain,
+                        requires_approval=tool_def.name in cfg.write_tools,
+                        max_output_chars=cfg.max_output_chars,
+                        allowed_origins=cfg.allowed_origins,
+                    ))
                 self._clients[cfg.name] = client
+                self._server_info.append((cfg.name, True, len(tool_defs), ""))
                 log.info(
                     "mcp: server '%s' connected, %d tool(s) discovered",
                     cfg.name, len(tool_defs),
                 )
-            except Exception:
+            except Exception as exc:
+                self._server_info.append((cfg.name, False, 0, str(exc)))
                 log.exception("mcp: server '%s' failed to start, skipping", cfg.name)
+
+    # 返回所有已配置 MCP server 的连接状态与工具数摘要
+    def server_statuses(self) -> list[tuple[str, bool, int, str]]:
+        return list(self._server_info)
 
     # 将所有已发现的 MCP 工具注册到指定 registry
     def register_tools(self, registry: ToolRegistry) -> None:

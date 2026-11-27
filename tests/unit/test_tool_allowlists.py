@@ -89,7 +89,8 @@ async def test_tool_allowlists_control_schemas_and_invocation(
         names = {schema["name"] for schema in registry.tool_schemas()}
         if configured_tools is None:
             assert names == {
-                "read_file", "write_file", "list_dir", "bash", "task_create", "task_update",
+                "read_file", "grep_search", "glob_files", "db_schema", "db_query", "code_exec",
+                "write_file", "list_dir", "bash", "task_create", "task_update",
                 "task_list", "task_get", "spawn_agent", "agent_result",
             }
         else:

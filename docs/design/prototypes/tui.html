@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShoreKeeperCode · S8.6 TUI</title>
+<style>
+  :root{color-scheme:dark;--surround:#101522;--page-ink:#edf5ff;--page-soft:#a7b8d3}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--surround);color:var(--page-ink);font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+  button,a,textarea{font:inherit}
+  button{cursor:pointer}
+  button:focus-visible, a:focus-visible{outline:2px solid #a2caff;outline-offset:2px}
+  main{width:max-content;max-width:100%;margin:auto;padding:24px 28px 30px}
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;margin-bottom:14px;max-width:var(--preview-width,100%)}
+  .bar h1{font-size:21px;line-height:1.2;letter-spacing:-.55px;margin:0}
+  .bar p{font-size:12px;color:var(--page-soft);margin:4px 0 0}
+  .preview-controls,.sizes{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .preview-controls{gap:12px}
+  .bar button,.bar a{display:inline-block;color:var(--page-soft);text-decoration:none;border:1px solid transparent;border-radius:3px;background:transparent;padding:4px 7px;white-space:nowrap}
+  .bar button:hover,.bar a:hover{color:#f0f7ff;background:#1d2940}
+  .bar button[aria-pressed=true]{border-color:#526e9f;background:#21314e;color:#d8ebff;font-weight:650}
+  .bar button[data-size]{font:12px/1.55 Consolas,"Liberation Mono",monospace}
+  .bar .gui-link{font-size:12px}
+  .scroll-frame{width:fit-content;max-width:100%;overflow:auto;border:1px solid #2c3c59}
+  .term{
+    --bg:#070b14;--pane:#0b1220;--bar:#0e1729;--border:#40577b;--frame-left:#7584d2;--frame-main:#78bbdc;--frame-right:#7498d5;
+    --text:#e9f4ff;--muted:#afc2de;--dim:#91abc9;--blue:#a8d4ff;--blue-bg:#203958;--focus:#e5f4ff;
+    --success:#a0dacb;--warn:#f4ce91;--warn-bg:#241f23;--danger:#ffadbc;
+    --row:18px;display:grid;grid-template-rows:minmax(0,1fr) 1lh;position:relative;
+    font:14px/var(--row) Consolas,"Microsoft YaHei UI","Liberation Mono",monospace;
+    font-variant-ligatures:none;font-kerning:none;
+    width:calc(var(--cols)*1ch);height:calc(var(--rows)*var(--row));overflow:hidden;background:var(--bg);color:var(--text)
+  }
+  .term button,.term a{color:inherit;background:none;border:0;padding:0;text-decoration:none;font:inherit;text-align:left;max-width:100%}
+  .term button:hover,.term button:focus-visible,.term a:focus-visible{
+    color:var(--focus);background:var(--blue-bg);outline:none;text-decoration:underline;text-underline-offset:.18em
+  }
+  .muted{color:var(--muted)}
+  .dim{color:var(--dim)}
+  .accent{color:var(--blue)}
+  .okay{color:var(--success)}
+  .warning{color:var(--warn)}
+  .error{color:var(--danger)}
+  .workspace,.main-run{display:grid;min-height:0;min-width:0}
+  .workspace{padding:.5lh 1ch;gap:.75lh 1ch}
+  .workspace.wide{grid-template-columns:23ch minmax(0,1fr) 22ch}
+  .workspace.compact{grid-template-columns:minmax(0,1fr);grid-template-rows:1lh minmax(0,1fr);gap:.5lh}
+  .compact-status{min-width:0;display:flex;align-items:center;justify-content:space-between;gap:1ch;padding-inline:1ch;color:var(--muted);white-space:nowrap}
+  .sidebar,.inspector{display:grid;min-height:0;min-width:0;gap:.75lh}
+  .sidebar{grid-template-rows:5lh minmax(9lh,1fr) minmax(6lh,1.15fr);--panel-line:var(--frame-left)}
+  .inspector{grid-template-rows:minmax(8lh,1fr) minmax(6lh,.8fr) minmax(4lh,.65fr) 4lh;--panel-line:var(--frame-right)}
+  .panel{position:relative;min-height:0;min-width:0;border:1px solid var(--panel-line,var(--frame-main));border-radius:4px;padding:.9lh 1ch .4lh}
+  .panel > h2,.log-top,.input-title{position:absolute;top:-.59lh;left:1ch;padding-inline:.65ch;background:var(--bg);color:var(--text);white-space:nowrap;line-height:1lh}
+  .panel > h2,.log-top h2,.permission h2,.picker h2{font:inherit;font-weight:700;margin:0}
+  .panel-body{max-height:100%;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+  .panel-body p{margin:0;overflow-wrap:anywhere}
+  .panel-body .rail-action{margin-top:.6lh}
+  .sidebar button{display:block;width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .sidebar button.current{color:var(--blue);background:var(--blue-bg)}
+  .main-run{grid-template-rows:minmax(0,1fr) auto;gap:.75lh}
+  .content-panel{display:grid;grid-template-rows:minmax(0,1fr) auto;padding:0}
+  .log-top{display:flex;align-items:baseline;gap:1ch;max-width:calc(100% - 2ch)}
+  .log-top h2{flex:none}
+  .log-top .session-label{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--blue)}
+  .log-top button{color:var(--muted)}
+  .log{min-width:0;min-height:0;overflow:auto;padding:.9lh 2ch;scrollbar-color:var(--border) transparent;scrollbar-width:thin;overscroll-behavior:contain}
+  .log:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
+  .log p{margin:0}
+  .event{margin:0 0 1lh}
+  .event:last-child{margin-bottom:0}
+  .row{display:grid;grid-template-columns:2ch minmax(0,1fr);align-items:start}
+  .glyph{color:var(--blue);font-weight:700}
+  .message-title{font-weight:700}
+  .time{margin-inline-start:2ch;color:var(--muted);font-weight:400}
+  .body-copy{padding-inline-start:2ch;overflow-wrap:anywhere}
+  .agent-copy{color:var(--text)}
+  .term .tool-line,.term .trace-link,.term .detail-toggle{color:var(--blue)}
+  .tool-line{display:block}
+  .tool-details{margin-left:2ch;padding-left:1ch;border-left:1px solid var(--border);color:var(--muted);overflow-wrap:anywhere}
+  .tool-details p+p{margin-top:0}
+  .term .trace-link{margin-inline-start:2ch}
+  .code{color:var(--text);overflow-wrap:anywhere}
+  .permission{min-width:0;padding:0 2ch 1lh;background:var(--warn-bg);border-top:1px solid #846c4c}
+  .permission h2{color:var(--warn)}
+  .permission-h,.permission-action,.prompt-meta,.hint,.slash-title,.picker-title{display:flex;align-items:baseline;min-width:0;gap:1ch}
+  .permission-h{justify-content:space-between}
+  .permission-h .muted{flex:none}
+  .target{white-space:pre-wrap;margin:0 0 0 2ch;color:var(--text);overflow-wrap:anywhere}
+  .permission .patch{margin:0 0 0 2ch;color:var(--success);overflow-wrap:anywhere}
+  .permission-action{gap:1ch 2ch;flex-wrap:wrap;padding-left:2ch;max-width:100%}
+  .term .permission-action button{color:var(--warn)}
+  .term .permission-action button.selected{color:var(--bg);background:var(--warn)}
+  .composer{position:relative;min-width:0;background:var(--bg);border:1px solid var(--frame-main);border-radius:4px;padding:.55lh 2ch 0}
+  .input-title{color:var(--blue);font-weight:700}
+  .composer-input{display:grid;grid-template-columns:2ch minmax(0,1fr);min-width:0}
+  .composer .caret{color:var(--blue);font-weight:700}
+  .composer textarea{display:block;outline:none;resize:none;overflow:auto;border:0;background:transparent;color:var(--text);
+    font:inherit;font-variant-ligatures:none;width:100%;height:2lh;min-height:2lh;padding:0;margin:0;tab-size:4}
+  .composer textarea::placeholder{color:var(--dim)}
+  .composer:focus-within{border-color:var(--focus)}
+  .prompt-meta{height:1lh;justify-content:space-between;padding-left:2ch;color:var(--dim);white-space:nowrap;overflow:hidden}
+  .prompt-meta > span:first-child{overflow:hidden;text-overflow:ellipsis}
+  .hint{height:1lh;justify-content:space-between;background:var(--bar);padding-inline:2ch;color:var(--muted);white-space:nowrap;overflow:hidden}
+  .hint-nav{display:flex;gap:2ch;min-width:0;overflow:hidden}
+  .hint .usage{flex:none;color:var(--blue)}
+  .slash-popup{position:absolute;inset:auto 1ch 100%;z-index:2;background:var(--pane);border:1px solid var(--blue);padding-inline:1ch}
+  .slash-title,.picker-title{justify-content:space-between;color:var(--blue)}
+  .slash-items{max-height:5lh;overflow:auto}
+  .term .slash-items button{display:block;width:100%;padding-inline:1ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .term .slash-items button[aria-selected=true],.term .picker-option[aria-selected=true]{background:var(--blue-bg);color:var(--focus)}
+  .overlay{position:absolute;inset:0 0 1lh;z-index:4;display:grid;place-items:center;background:#07111ddd;padding:1lh 2ch}
+  .picker{min-width:0;width:min(74ch,100%);max-height:100%;overflow:auto;padding:0 1ch 1lh;background:var(--pane);border:1px solid var(--blue);box-shadow:0 0 0 1px var(--bg)}
+  .picker-title{border-bottom:1px solid var(--border);padding-block:0 1lh;margin-bottom:1lh}
+  .picker .picker-option{display:block;width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .picker .line,.picker p{margin:0;overflow-wrap:anywhere}
+  .picker .line+.line{margin-bottom:1lh}
+  .picker .small-action{color:var(--blue);text-decoration:underline;text-underline-offset:.18em}
+  .picker .side-notice{padding-block:1lh 0}
+  .picker .doc-source{margin:1lh 0;padding-inline-start:1ch;border-left:1px solid var(--border)}
+  .picker .empty{padding-block:1lh;text-align:center}
+  .picker .actions{display:flex;flex-wrap:wrap;gap:1ch 3ch}
+  .welcome{min-height:100%;display:grid;grid-template-columns:minmax(16ch,23ch) minmax(0,1fr);gap:2ch;align-items:center;max-width:75ch;margin-inline:auto;padding:1lh 0 1.5lh}
+  .welcome-copy{min-width:0}
+  .welcome-copy > p{margin-top:.55lh;color:var(--muted)}
+  .pixel-wordmark{width:100%;max-width:43ch;height:auto;display:block;image-rendering:pixelated}
+  .welcome-art{position:relative;display:grid;justify-items:center;align-items:end}
+  .welcome-art img{display:block;width:min(100%,22ch);height:auto;aspect-ratio:1;object-fit:contain;image-rendering:pixelated}
+  .term .motion-toggle{margin-top:.3lh;padding-inline:.6ch;color:var(--muted)}
+  .welcome-actions{margin:1.15lh 0 0;padding:0;list-style:none;display:grid;gap:.3lh}
+  .welcome-actions kbd{display:inline-block;min-width:9ch;color:var(--blue);font:inherit}
+  .term .welcome-actions button{color:var(--text)}
+  .sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .term.tiny .welcome{grid-template-columns:1fr;gap:.1lh;padding:.15lh 0 .4lh;text-align:center}
+  .term.tiny .welcome-art img{width:15ch}
+  .term.tiny .pixel-wordmark{margin-inline:auto;width:36ch;max-width:100%}
+  .term.tiny .welcome-actions{margin-top:.5lh;justify-items:center;gap:0}
+  .compact .permission-h .net,.term.tiny .extra,.compact .no-compact{display:none}
+  .compact .permission{padding-block-end:0}
+  .term.tiny .permission-action{gap:0 2ch}
+  .term.tiny .log,.term.tiny .permission,.term.tiny .prompt-meta{padding-inline:1ch}
+  .term.tiny .hint{padding-inline:1ch}
+  .term.tiny .hint-nav{gap:1ch}
+  .term.tiny .composer,.term.tiny .compact-status{padding-inline:1ch}
+  .han{display:inline-block;width:2ch;vertical-align:baseline;text-align:center}
+  [hidden]{display:none!important}
+  .footnote{display:flex;justify-content:space-between;max-width:var(--preview-width,100%);gap:10px;color:var(--page-soft);font-size:12px;padding-top:7px}
+  .guidance{margin-top:18px;color:var(--page-soft);font-size:13px}
+  .guidance summary{cursor:pointer;font-weight:650;color:var(--page-ink);width:fit-content}
+  .guidance p{max-width:78ch}
+  .guidance a{color:#abd7ff}
+  @media(max-width:660px){main{padding:16px 10px}.bar{margin-bottom:9px}.bar h1{font-size:18px}.preview-controls{gap:5px}.footnote{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+  <header class="bar">
+    <div><h1>ShoreKeeperCode / TUI</h1><p>S8.6 界面原型 · 终端字符网格</p></div>
+    <div class="preview-controls">
+      <a class="gui-link" href="index.html">桌面原型 ↗</a>
+      <div class="sizes" aria-label="终端尺寸">
+        <button type="button" data-size="wide">120×36</button>
+        <button type="button" data-size="standard">80×24</button>
+        <button type="button" data-size="tiny">60×22</button>
+      </div>
+      <button type="button" id="reset">重置演示</button>
+    </div>
+  </header>
+  <div class="scroll-frame">
+    <section id="terminal" class="term" aria-label="ShoreKeeperCode 模拟终端"></section>
+  </div>
+  <div class="footnote"><span>模拟会话 · 权限决定与审核使用示例数据</span><span id="dimension"></span></div>
+  <details class="guidance">
+    <summary>Textual 实现对照和参考</summary>
+    <p>宽屏使用 23 列状态与会话栏、弹性内容栏和 22 列任务与扩展栏；低于 100 列收起两侧。标题边框对应 Textual 容器的边框标题，正文使用 <code>VerticalScroll</code>，审批固定在内容底部，<code>TextArea</code> 和一行 <code>Footer</code> 保持独立。</p>
+    <p>中文字符按两格预览。网页的像素标题使用 7 行点阵，终端可按列为字块设置 Rich 颜色。浏览器直接显示原版 GIF；通用终端可使用静态像素字符头像，图像协议与动效需在目标终端验证。</p>
+    <p>参考 AemeathCode 的 <a href="https://github.com/Nijikasuki/AemeathCode/blob/main/src/aemeathcode/tui/app.py#L154">面板与常驻输入编排</a>、<a href="https://github.com/Nijikasuki/AemeathCode/blob/main/src/aemeathcode/tui/widgets.py#L4">只读工具分组与写入行</a>。此原型使用 ShoreKeeperCode 的会话快捷键和蓝白配色。</p>
+  </details>
+</main>
+<script>
+"use strict";
+const terminal=document.querySelector("#terminal");
+const dimension=document.querySelector("#dimension");
+const motion=matchMedia("(prefers-reduced-motion: reduce)");
+const wordmark="ShoreKeeper";
+const glyphs={
+  S:["01111","10000","10000","01110","00001","00001","11110"],
+  h:["1000","1000","1110","1001","1001","1001","1001"],
+  o:["0000","0000","0110","1001","1001","1001","0110"],
+  r:["0000","0000","1011","1100","1000","1000","1000"],
+  e:["0000","0000","0110","1001","1111","1000","0111"],
+  K:["10001","10010","10100","11000","10100","10010","10001"],
+  p:["0000","0000","1110","1001","1001","1110","1000"]
+};
+const sizes={wide:[120,36],standard:[80,24],tiny:[60,22]};
+const sample={id:"memory",title:"核查记忆审核入口",run:"run-016",prompt:"核查记忆审核的入口和来源追溯。确认后给阶段文档补一条验收场景。",target:"docs/stages/s8.6.md",change:"审核主题候选时展开来源笔记与授权会话记录。"};
+const decisions=[
+  {label:"本次允许",keys:["y","1"],allowed:true},
+  {label:"始终允许",keys:["a","2"],allowed:true},
+  {label:"本次拒绝",keys:["n","3"],allowed:false},
+  {label:"始终拒绝",keys:["d","4"],allowed:false}
+];
+const commands=[
+  {name:"/new",summary:"新建会话",action:"new"},
+  {name:"/sessions",summary:"查看当前工作区会话",action:"sessions"},
+  {name:"/resume",summary:"恢复所选会话",action:"sessions"},
+  {name:"/knowledge",summary:"打开记忆与知识库",action:"knowledge"},
+  {name:"/help",summary:"查看终端操作",action:"help"}
+];
+const evidence=[
+  {label:"L4 会话记录",title:"核查记忆审核入口",body:"已授权历史 · 当前工作区 · run-016。用户请求核查入口，并回读候选的来源。"},
+  {label:"L3 记忆笔记",title:"记忆整理的候选须经人工审核",body:"决定 · 当前工作区 · 有效 · 修订 3。候选审核前可定位原始会话。",link:{index:0,label:"回读 L4 会话记录"}},
+  {label:"L2 主题知识",title:"记忆审核流程",body:"主题引用已审核的记忆笔记。显示作用域、修订及来源状态。",link:{index:1,label:"回读 L3 来源笔记"}},
+  {label:"L1 注入上下文",title:"预加载状态",body:"当前工作区已授权预加载。示例预算 320 / 1,200 tokens。"},
+  {label:"RAG 文档",title:"docs/stages/s8.5.md",body:"Markdown · 已索引 · 记忆整理验收小节。文档定位在本地展示。"},
+  {label:"Dreaming 待审核",title:"记忆审核流程",body:"新增主题建议 · 当前工作区。候选由后台整理生成，人工确认后可用于项目检索。",link:{index:1,label:"核对当前 L3 来源笔记"}}
+];
+const makeState=()=>({
+  size:innerWidth>=1020?"wide":innerWidth>=665?"standard":"tiny",
+  active:"home",sessions:[{id:"home",title:"新会话",run:"待开始",messages:[],draft:""},{id:sample.id,title:sample.title,run:sample.run,messages:[],draft:""}],
+  next:1,permission:null,permissionChoice:0,readOpen:false,diffOpen:false,
+  overlay:null,selection:0,knowledgeIndex:null,review:null,slashIndex:0,slashClosed:false
+});
+let state=makeState();
+let motionPreference=null;
+const isSample=()=>state.active===sample.id;
+const active=()=>state.sessions.find(item=>item.id===state.active);
+const pending=()=>isSample()&&state.permission===null;
+const escapeText=text=>String(text).replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[ch]));
+const cells=text=>[...String(text)].map(ch=>/[一-鿿　！-～。、「」·]/u.test(ch)&&ch!=="·"?'<span class="han">'+escapeText(ch)+'</span>':escapeText(ch)).join("");
+const button=(label,attr,extra="")=>'<button type="button" '+attr+extra+'>'+cells(label)+"</button>";
+const line=(className,label)=>'<div class="'+className+'">'+cells(label)+"</div>";
+const commandOptions=()=>active().draft.startsWith("/")&&!active().draft.includes("\n")&&!state.slashClosed?
+  commands.filter(item=>item.name.startsWith(active().draft.toLowerCase())||item.summary.includes(active().draft.slice(1))):[];
+function panel(title,body){
+  return '<section class="panel"><h2>'+cells(title)+'</h2><div class="panel-body">'+body+'</div></section>';
+}
+function sidebar(){
+  const rows=state.sessions.slice(0,5).map(session=>
+    button((session.id===state.active?"> ":"  ")+(session.id==="home"?"首页":session.title),'data-session="'+session.id+'"',
+      session.id===state.active?' class="current" aria-current="true"':"")).join("");
+  const status=line("accent","~/ShoreKeeperCode")+line("dim","S8.6 · 本地演示")+
+    line(pending()?"warning":"okay",pending()?"! 等待审批":"• 就绪");
+  const sessions=rows+button("+ 新建会话",'data-action="new" class="rail-action"');
+  const progress=(isSample()?line("okay","✓ 读取授权来源")+line(pending()?"warning":"muted",pending()?"! 审阅写入请求":"  已记录审批结果"):line("dim","当前无运行"))+
+    button("↗ 查看知识库",'data-action="knowledge" class="rail-action"');
+  return '<aside class="sidebar" aria-label="状态与会话">'+panel("状态",status)+panel("会话",sessions)+panel("进度",progress)+'</aside>';
+}
+function inspector(){
+  const tasks=isSample()?line("okay","✓ 核查记忆入口")+line(pending()?"warning":"muted",pending()?"○ 审批文档写入":"  审批已记录"):line("dim","暂无任务");
+  const changes=isSample()&&state.permission?.allowed?line("okay","+ docs/stages/s8.6.md")+line("dim","仅演示"):line("dim","暂无文件变更");
+  return '<aside class="inspector" aria-label="任务与扩展">'+panel("任务",tasks)+panel("变更",changes)+
+    panel("MCP",line("dim","本次无调用"))+panel("Skills",line("dim","本次未使用"))+'</aside>';
+}
+function welcome(){
+  const actions=[
+    ['Enter','输入任务后发送','data-action="focus-input"'],
+    ['Ctrl+O','恢复会话','data-action="sessions"'],
+    ['/','查看命令','data-action="slash"'],
+    ['↳','查看示例','data-session="'+sample.id+'"']
+  ];
+  return '<section class="welcome" aria-labelledby="welcome-title"><div class="welcome-art">'+
+    '<img id="welcome-sprite" width="362" height="362" alt="守岸人像素角色" src="assets/shorekeeper-still.png">'+
+    '<button type="button" class="motion-toggle" data-action="motion" aria-label="守岸人动画" aria-pressed="false"></button></div>'+
+    '<div class="welcome-copy"><h2 id="welcome-title" class="sr-only">'+wordmark+'</h2><canvas class="pixel-wordmark" aria-hidden="true"></canvas>'+
+    '<p>'+cells("本地 Coding Agent · S8.6")+'</p><ul class="welcome-actions">'+actions.map(([key,label,attrs])=>
+      '<li><button type="button" '+attrs+'><kbd>'+key+'</kbd>'+cells(label)+'</button></li>').join("")+'</ul></div></section>';
+}
+function drawWordmark(){
+  const canvas=terminal.querySelector(".pixel-wordmark");
+  if(!canvas)return;
+  const letters=[...wordmark].map(letter=>glyphs[letter]);
+  canvas.width=letters.reduce((width,rows)=>width+rows[0].length+1,-1);
+  canvas.height=7;
+  const context=canvas.getContext("2d");
+  const gradient=context.createLinearGradient(0,0,canvas.width,0);
+  gradient.addColorStop(0,"#f0f8ff");
+  gradient.addColorStop(.37,"#b1ddff");
+  gradient.addColorStop(.72,"#82baff");
+  gradient.addColorStop(1,"#859aff");
+  context.fillStyle=gradient;
+  let offset=0;
+  for(const rows of letters){
+    rows.forEach((row,y)=>[...row].forEach((point,x)=>{if(point==="1")context.fillRect(offset+x,y,1,1);}));
+    offset+=rows[0].length+1;
+  }
+}
+function syncMotion(){
+  const image=terminal.querySelector("#welcome-sprite");
+  if(!image)return;
+  const playing=motionPreference??!motion.matches;
+  const control=terminal.querySelector('[data-action="motion"]');
+  const source=playing?"assets/shorekeeper-idle.gif":"assets/shorekeeper-still.png";
+  if(image.getAttribute("src")!==source)image.src=source;
+  control.setAttribute("aria-pressed",String(playing));
+  control.textContent=playing?"[ 暂停动画 ]":"[ 播放动画 ]";
+}
+function message(author,text,time,role){
+  return '<section class="event '+role+'"><div class="row"><span class="glyph" aria-hidden="true">'+
+    (role==="human"?"›":"◆")+'</span><div class="message-title">'+cells(author)+
+    (time?'<span class="time">'+time+'</span>':'')+'</div></div><div class="body-copy '+(role==="agent"?"agent-copy":"")+'">'+
+    String(text).split("\n").map(part=>"<p>"+(part?cells(part):"&nbsp;")+"</p>").join("")+'</div></section>';
+}
+function transcript(){
+  const messages=active().messages.map(text=>message("你",text,"","human")).join("");
+  if(!isSample())return messages||welcome();
+  const readingButton=button((state.readOpen?"▾":"▸")+" 读取 2 个来源 · 36 ms",'data-action="read" class="tool-line"',' aria-expanded="'+state.readOpen+'" aria-controls="read-details"');
+  const tools='<section class="event"><div class="row"><span class="okay" aria-hidden="true">✓</span>'+readingButton+'</div><div id="read-details" class="tool-details"'+(state.readOpen?"":" hidden")+'><p>read_file · <span class="code">docs/stages/s8.5.md</span></p><p>memory_search · '+cells("当前工作区 · 1 条活动笔记")+'</p></div></section>';
+  const report='<section class="event"><div class="row"><span class="glyph" aria-hidden="true">◆</span><div class="message-title">ShoreKeeper</div></div><p class="body-copy">'+cells("审核入口在「记忆整理」。候选可展开已授权来源。")+'</p>'+button("[1] 回读会话来源",'data-evidence="0" class="trace-link"')+'</section>';
+  const entry='<section class="event"><div class="row"><span class="'+(pending()?"warning":state.permission.allowed?"okay":"error")+'" aria-hidden="true">'+(pending()?"!":state.permission.allowed?"✓":"×")+'</span><div>write_file <span class="muted">· '+cells(pending()?"需要审批":state.permission.allowed?"写入示例完成":"命令已跳过")+'</span></div></div>'+
+    (pending()?'<p class="body-copy code">'+sample.target+'</p>':'<p class="body-copy">'+cells(state.permission.label+(state.permission.allowed?" · 示例已更新验收条目。":" · 未修改阶段文档。"))+'</p>')+'</section>';
+  return message("你",sample.prompt,"09:41","human")+tools+report+entry+messages;
+}
+function permission(){
+  if(!pending())return "";
+  const options=decisions.map(({label,keys},i)=>button("["+keys.join("/")+"] "+label,
+    'data-decision="'+i+'"',state.permissionChoice===i?' class="selected"':"")).join("");
+  return '<section class="permission" aria-label="文件写入审批"><div class="permission-h"><h2>'+
+    cells("! 文件写入审批")+'</h2>'+button(state.diffOpen?"▾ 收起变更":"▸ 展开变更",'data-action="diff" class="detail-toggle"',' aria-expanded="'+state.diffOpen+'" aria-controls="patch-preview"')+
+    '<span class="muted net">'+cells("工作区范围")+'</span></div><p class="target">write_file · '+sample.target+
+    '</p><p class="patch" id="patch-preview"'+(state.diffOpen?"":" hidden")+'>'+cells("+ "+sample.change)+
+    '</p><div class="permission-action" aria-label="审批选项">'+options+'</div></section>';
+}
+function slashMenu(){
+  const options=commandOptions();
+  if(!options.length)return "";
+  return '<div id="slash-popup" class="slash-popup"><div class="slash-title"><span>'+cells("命令")+'</span><span class="muted">↑ ↓ / Enter / Esc</span></div><div class="slash-items" id="slash-items" role="listbox" aria-label="会话命令">'+
+    options.map((item,i)=>button(item.name+"  "+item.summary,'id="command-'+i+'" role="option" data-command="'+i+'"',
+      ' tabindex="-1" aria-selected="'+(i===state.slashIndex)+'"')).join("")+'</div></div>';
+}
+function overlay(){
+  const options=state.overlay==="sessions"?state.sessions.map(item=>item.title+" · "+item.run):evidence.map(item=>item.label);
+  let body="";
+  if(state.overlay==="help"){
+    body='<p>'+cells("Ctrl+O 会话 · Ctrl+R 恢复 · Ctrl+K 知识")+'</p><p>'+cells("Shift+Enter 换行 · Esc 返回输入 · Tab 切换焦点")+'</p><p>'+cells("审批选项聚焦后使用 ↑ ↓、Enter 或 y/a/n/d")+'</p>';
+  }else if(state.overlay==="knowledge"&&state.knowledgeIndex!==null){
+    const item=evidence[state.knowledgeIndex];
+    const review=state.knowledgeIndex===5?'<p class="side-notice '+(state.review?"okay":"warning")+'">'+cells(state.review?"审核结果 · "+state.review:"[待审核] 新增主题")+'</p>'+
+      (state.review?"":'<div class="actions">'+button("[ 通过 ]",'data-review="通过" class="small-action"')+
+      button("[ 拒绝 ]",'data-review="拒绝" class="small-action"')+'</div>'):"";
+    body='<p class="line accent">'+cells(item.label+" / "+item.title)+'</p><p class="doc-source">'+cells(item.body)+'</p>'+
+      (item.link?button("↗ "+item.link.label,'data-evidence="'+item.link.index+'" class="small-action"'):"")+review;
+  }else{
+    body='<div class="picker-list" role="listbox" aria-label="'+(state.overlay==="sessions"?"会话":"知识目录")+'">'+options.map((item,i)=>button((i===state.selection?"> ":"  ")+item,
+      'data-select="'+i+'" class="picker-option" role="option"',' aria-selected="'+(i===state.selection)+'"')).join("")+'</div>'+
+      '<p class="side-notice dim">'+cells("↑ ↓ 选择  Enter 打开  Esc 返回")+'</p>';
+  }
+  const titles={sessions:"恢复会话",knowledge:"记忆与知识库",help:"终端操作"};
+  return '<div class="overlay" data-overlay><section class="picker" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="picker-title"><header class="picker-title">'+
+    '<h2 id="picker-title">'+cells(titles[state.overlay])+'</h2>'+button("[Esc] 返回",'data-action="close"')+'</header>'+body+'</section></div>';
+}
+function render({focus=null,tail=false}={}){
+  const previous=terminal.querySelector(".log")?.scrollTop||0;
+  const [cols,rows]=sizes[state.size];
+  terminal.style.setProperty("--cols",cols);terminal.style.setProperty("--rows",rows);
+  terminal.className="term "+state.size;
+  const wide=cols>=100;
+  const usage=isSample()?"上下文 27%":"上下文 0%";
+  const inactive=state.overlay?" inert":"";
+  const compactStatus='<div class="compact-status"><span>~/ShoreKeeperCode</span><span class="'+(pending()?"warning":"okay")+'" role="status">'+cells(pending()?"! 等待审批":"• 就绪")+'</span></div>';
+  const sessionTitle=state.active!=="home"?'<span class="session-label">'+cells(active().title)+'</span>':"";
+  const runLabel=isSample()?'<span class="dim no-compact">'+sample.run+'</span>':"";
+  const homeLink=state.active!=="home"?button("‹ 首页",'data-session="home"'):"";
+  terminal.innerHTML='<div class="workspace '+(wide?"wide":"compact")+'"'+inactive+'>'+(wide?sidebar():compactStatus)+
+    '<section class="main-run" aria-label="会话"><div class="panel content-panel"><header class="log-top"><h2>'+cells("内容")+'</h2>'+sessionTitle+runLabel+homeLink+'</header>'+
+    '<div class="log" tabindex="0" aria-label="消息与工具记录">'+transcript()+'</div>'+permission()+'</div>'+
+    '<form class="composer" autocomplete="off"><span class="input-title" aria-hidden="true">›</span><div id="slash-slot">'+slashMenu()+'</div><div class="composer-input"><span class="caret" aria-hidden="true">›</span>'+
+    '<textarea id="composer" rows="2" aria-label="输入目标" placeholder="描述任务或输入 /">'+escapeText(active().draft)+'</textarea></div><div class="prompt-meta"><span>'+
+    cells(pending()?"审批后可发送 · 草稿保留":"Enter 发送 · Shift+Enter 换行")+'</span><span class="extra">'+cells("派发到当前会话")+'</span></div></form></section>'+(wide?inspector():"")+'</div>'+
+    '<footer class="hint"'+inactive+'><div class="hint-nav">'+button("Ctrl+O 会话",'data-action="sessions"')+button("Ctrl+K 知识",'data-action="knowledge"')+
+    button("/ 命令",'data-action="slash"')+button("↑↓ 审批",'data-action="focus-approval" class="extra"',pending()?"":" hidden")+
+    '</div><span class="usage">'+cells(usage)+'</span></footer>'+(state.overlay?overlay():"");
+  const log=terminal.querySelector(".log");
+  log.scrollTop=tail?log.scrollHeight:previous;
+  drawWordmark();
+  syncMotion();
+  terminal.closest("main").style.setProperty("--preview-width",terminal.getBoundingClientRect().width+2+"px");
+  dimension.textContent=cols+" 列 × "+rows+" 行";
+  document.querySelectorAll("[data-size]").forEach(el=>el.setAttribute("aria-pressed",el.dataset.size===state.size));
+  if(focus)terminal.querySelector(focus)?.focus({preventScroll:true});
+}
+function showOverlay(view,index=null){
+  state.overlay=view;
+  state.selection=view==="sessions"?state.sessions.findIndex(item=>item.id===state.active):0;
+  state.knowledgeIndex=index;
+  render({focus:".picker"});
+}
+function closeOverlay(){
+  if(state.overlay==="knowledge"&&state.knowledgeIndex!==null){
+    state.selection=state.knowledgeIndex;
+    state.knowledgeIndex=null;
+    render({focus:".picker"});
+    return;
+  }
+  state.overlay=null;
+  render({focus:"#composer"});
+}
+function switchSession(index){
+  state.active=state.sessions[index].id;state.overlay=null;
+  state.slashClosed=false;state.slashIndex=0;
+  render({focus:"#composer",tail:true});
+}
+function newSession(){
+  const n=state.next++;
+  state.sessions.unshift({id:"new-"+n,title:"新会话 "+n,run:"待开始",messages:[],draft:""});
+  switchSession(0);
+}
+function selectPicker(i){
+  if(state.overlay==="sessions")switchSession(i);
+  if(state.overlay==="knowledge"){
+    state.knowledgeIndex=i;
+    render({focus:".picker"});
+  }
+}
+function setDecision(index){
+  if(!pending())return;
+  state.permission=decisions[index];
+  state.diffOpen=false;
+  render({focus:"#composer",tail:true});
+}
+function drawSlash(){
+  const slot=document.querySelector("#slash-slot");
+  slot.innerHTML=slashMenu();
+  const selected=slot.querySelector('[aria-selected=true]');
+  if(selected)selected.scrollIntoView({block:"nearest"});
+}
+function runCommand(index){
+  const item=commandOptions()[index];
+  if(!item)return;
+  active().draft="";state.slashIndex=0;state.slashClosed=false;
+  if(item.action==="new")newSession();
+  else showOverlay(item.action);
+}
+function inputPrompt(){
+  if(pending()){
+    render({focus:".permission-action .selected"});
+    return;
+  }
+  const value=active().draft.trim();
+  if(!value)return;
+  active().messages.push(value);active().draft="";state.slashClosed=false;state.slashIndex=0;
+  render({focus:"#composer",tail:true});
+}
+function setSize(size){
+  state.size=size;
+  render({focus:state.overlay?".picker":"#composer"});
+}
+function setReview(value){
+  state.review=value;
+  render({focus:".picker"});
+}
+document.querySelector("#reset").addEventListener("click",()=>{
+  const size=state.size;
+  state=makeState();state.size=size;
+  render({focus:"#composer"});
+});
+document.querySelectorAll("[data-size]").forEach(el=>el.addEventListener("click",()=>setSize(el.dataset.size)));
+motion.addEventListener("change",syncMotion);
+terminal.addEventListener("input",event=>{
+  if(event.target.id!=="composer")return;
+  active().draft=event.target.value;state.slashIndex=0;state.slashClosed=false;
+  drawSlash();
+});
+terminal.addEventListener("submit",event=>{event.preventDefault();inputPrompt();});
+terminal.addEventListener("click",event=>{
+  const el=event.target.closest("button");
+  if(!el)return;
+  const d=el.dataset;
+  if(d.session)switchSession(state.sessions.findIndex(item=>item.id===d.session));
+  if(d.decision!==undefined)setDecision(Number(d.decision));
+  if(d.command!==undefined)runCommand(Number(d.command));
+  if(d.evidence!==undefined)showOverlay("knowledge",Number(d.evidence));
+  if(d.select!==undefined)selectPicker(Number(d.select));
+  if(d.review)setReview(d.review);
+  if(["sessions","knowledge","help"].includes(d.action))showOverlay(d.action);
+  if(d.action==="review")showOverlay("knowledge",5);
+  if(d.action==="new")newSession();
+  if(d.action==="read"){state.readOpen=!state.readOpen;render({focus:'[data-action="read"]'});}
+  if(d.action==="diff"){state.diffOpen=!state.diffOpen;render({focus:'[data-action="diff"]'});}
+  if(d.action==="close")closeOverlay();
+  if(d.action==="focus-input")terminal.querySelector("#composer").focus();
+  if(d.action==="motion"){
+    motionPreference=el.getAttribute("aria-pressed")!=="true";
+    syncMotion();
+  }
+  if(d.action==="focus-approval")terminal.querySelector(".permission-action .selected")?.focus();
+  if(d.action==="slash"){active().draft="/";state.slashIndex=0;state.slashClosed=false;render({focus:"#composer"});}
+});
+terminal.addEventListener("mousedown",event=>{
+  if(event.target.closest("[data-command]"))event.preventDefault();
+});
+document.addEventListener("keydown",event=>{
+  if(event.isComposing)return;
+  const key=event.key.toLowerCase();
+  const ctrl=event.ctrlKey&&!event.altKey&&!event.metaKey;
+  if(ctrl&&["o","k","r"].includes(key)){
+    event.preventDefault();
+    if(key==="o")showOverlay("sessions");
+    if(key==="k")showOverlay("knowledge");
+    if(key==="r"){
+      if(state.overlay==="sessions")selectPicker(state.selection);
+      else showOverlay("sessions");
+    }
+    return;
+  }
+  if(state.overlay){
+    if(key==="escape"){event.preventDefault();closeOverlay();return;}
+    if(key==="tab"){
+      const picker=terminal.querySelector(".picker");
+      const focusable=[...picker.querySelectorAll("button")];
+      if(!focusable.length)return;
+      const current=focusable.indexOf(document.activeElement);
+      if(current===-1||(!event.shiftKey&&current===focusable.length-1)||(event.shiftKey&&current===0)){
+        event.preventDefault();focusable[event.shiftKey?focusable.length-1:0].focus();
+      }
+      return;
+    }
+    if(state.knowledgeIndex===null&&state.overlay!=="help"){
+      if(key==="arrowdown"||key==="arrowup"){
+        event.preventDefault();
+        const size=state.overlay==="sessions"?state.sessions.length:evidence.length;
+        state.selection=(state.selection+(key==="arrowdown"?1:-1)+size)%size;
+        render({focus:".picker"});
+      }else if(key==="enter"&&event.target.classList.contains("picker")){
+        event.preventDefault();selectPicker(state.selection);
+      }
+    }
+    return;
+  }
+  if(event.target.id==="composer"){
+    const options=commandOptions();
+    if(options.length&&["arrowup","arrowdown","escape","enter"].includes(key)&&!event.shiftKey){
+      event.preventDefault();
+      if(key==="escape"){state.slashClosed=true;drawSlash();}
+      else if(key==="enter")runCommand(state.slashIndex);
+      else {state.slashIndex=(state.slashIndex+(key==="arrowdown"?1:-1)+options.length)%options.length;drawSlash();}
+    }else if(key==="enter"&&!event.shiftKey){
+      event.preventDefault();inputPrompt();
+    }
+    return;
+  }
+  if(event.target.closest(".permission-action")){
+    if(key==="escape"){event.preventDefault();terminal.querySelector("#composer").focus();return;}
+    if(["arrowleft","arrowup","arrowright","arrowdown"].includes(key)){
+      event.preventDefault();
+      state.permissionChoice=(state.permissionChoice+decisions.length+(key==="arrowleft"||key==="arrowup"?-1:1))%decisions.length;
+      render({focus:".permission-action .selected"});return;
+    }
+    const index=decisions.findIndex(item=>item.keys.includes(key));
+    if(index!==-1){event.preventDefault();setDecision(index);}
+  }
+});
+const params=new URLSearchParams(location.search);
+if(Object.hasOwn(sizes,params.get("size")))state.size=params.get("size");
+const scene=params.get("scene");
+if(scene==="session"||scene==="details")state.active=sample.id;
+if(scene==="empty")newSession();
+else if(scene==="knowledge")showOverlay("knowledge",5);
+else if(scene==="details"){state.diffOpen=true;state.readOpen=true;render();}
+else render({focus:"#composer"});
+</script>
+</body>
+</html>

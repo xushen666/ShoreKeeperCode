@@ -1,13 +1,24 @@
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from kama_claude.core.memory.credentials import has_credential
 from kama_claude.core.retrieval.base import StoreError, content_hash
 
 MemoryCategory = Literal["fact", "decision", "preference", "experience"]
-SearchableLayer = Literal["notes", "representations"]
+MemoryKind = Literal["episodic", "semantic", "procedural"]
+SearchableLayer = Literal["notes", "representations", "episodic", "procedural"]
 SuggestionOperation = Literal["create", "update", "disable", "merge", "theme"]
 MAX_MEMORY_BYTES = 4096
+
+_EPHEMERAL_HINTS = (
+    "临时调试",
+    "本次临时",
+    "刚刚打印",
+    "temporary debug",
+    "tmp var",
+    "one-off",
+)
 
 
 # 规范化正文并限制保存及检索的字节数。
@@ -16,6 +27,43 @@ def checked_text(text: str) -> str:
     if not text or len(text.encode("utf-8")) > MAX_MEMORY_BYTES:
         raise StoreError("记忆正文需要在 1 字节至 4 KiB 之间")
     return text
+
+
+class WriteGateInput(BaseModel):
+    text: str
+    memory_type: MemoryKind = "semantic"
+    category: MemoryCategory = "fact"
+    durable: bool = True
+    reusable: bool = True
+    confirmed: bool = False
+    is_conflict: bool = False
+
+
+class WriteGateDecision(BaseModel):
+    allowed: bool
+    requires_review: bool
+    reasons: list[str] = Field(default_factory=list)
+
+
+# 校验长期记忆四项写入门禁：长期稳定、以后有用、已经确认、不含敏感信息。
+def check_write_gate(item: WriteGateInput) -> WriteGateDecision:
+    reasons: list[str] = []
+    text = item.text.strip()
+    if not text or len(text.encode("utf-8")) > MAX_MEMORY_BYTES:
+        reasons.append("记忆正文长度必须在 1 字节至 4 KiB 之间")
+    if has_credential(text):
+        reasons.append("内容包含凭证或敏感信息，禁止写入长期记忆")
+    lowered = text.casefold()
+    if not item.durable or any(hint in lowered for hint in _EPHEMERAL_HINTS):
+        reasons.append("内容属于临时状态，不符合长期稳定要求")
+    if not item.reusable:
+        reasons.append("内容在后续会话中缺乏复用价值")
+    if not item.confirmed:
+        reasons.append("内容尚未经过用户确认或已验证事实支撑")
+    if reasons:
+        return WriteGateDecision(allowed=False, requires_review=True, reasons=reasons)
+    requires_review = item.is_conflict or item.memory_type == "procedural"
+    return WriteGateDecision(allowed=True, requires_review=requires_review, reasons=[])
 
 
 class MemorySource(BaseModel):
@@ -47,6 +95,55 @@ class MemoryRecord(BaseModel):
     updated_at: str
     important: bool = False
     sources: list[MemorySource] = Field(default_factory=list)
+
+
+class ProfileEntry(BaseModel):
+    scope: str
+    profile_key: str
+    value: dict[str, Any]
+    revision: int
+    updated_at: str
+
+
+class EpisodeRecord(BaseModel):
+    episode_id: str
+    scope: str
+    summary: str
+    problem: str = ""
+    outcome: Literal["success", "failed", "partial"] = "success"
+    lesson: str = ""
+    session_id: str | None = None
+    run_id: str | None = None
+    status: Literal["active", "disabled"] = "active"
+    importance: float = 0.6
+    access_count: int = 0
+    last_accessed_at: str
+    created_at: str
+    updated_at: str
+
+
+class ProceduralRule(BaseModel):
+    rule_id: str
+    scope: str
+    title: str
+    trigger_condition: str
+    instruction: str
+    status: Literal["active", "disabled"] = "active"
+    priority: float = 0.7
+    revision: int = 1
+    updated_at: str
+    source_episodes: list[str] = Field(default_factory=list)
+
+
+class MemoryAuditEntry(BaseModel):
+    audit_id: str
+    scope: str
+    target_type: str
+    target_id: str
+    action: str
+    previous_payload: str | None = None
+    new_payload: str | None = None
+    created_at: str
 
 
 class MemoryTarget(BaseModel):

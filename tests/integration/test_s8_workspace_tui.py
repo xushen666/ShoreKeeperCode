@@ -4,46 +4,57 @@ import asyncio
 from pathlib import Path
 
 from textual.pilot import Pilot
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, OptionList
 
 from kama_claude.core.session.store import SessionStore
-from kama_claude.tui.app import KamaTuiApp
+from kama_claude.tui.app import (
+    KamaTuiApp,
+    SessionPickerScreen,
+    WorkspacePickerScreen,
+    WorkspaceRegisterScreen,
+)
 from tests.conftest import daemon_process
+from tests.integration.test_s75_tui_sessions import _render_widget, _select, _wait_connected
 
 
-# 等待真实 IPC 更新选项
-async def _ready_picker(pilot: Pilot[None], app: KamaTuiApp) -> OptionList:
-    picker = app.query_one("#session-list", OptionList)
-    async with asyncio.timeout(5):
-        while picker.disabled:
-            await pilot.pause(0.02)
-    return picker
+# 等待 TUI 完成后台连接并返回当前应用
+async def _ready_picker(pilot: Pilot[None], app: KamaTuiApp) -> None:
+    await _wait_connected(pilot, app)
 
 
-# 模拟用户选择并打开指定项目或会话
-async def _select(pilot: Pilot[None], app: KamaTuiApp, option_id: str) -> None:
-    picker = await _ready_picker(pilot, app)
+# 打开项目选择弹层并选择指定项目或特殊项
+async def _select_workspace(pilot: Pilot[None], app: KamaTuiApp, option_id: str) -> None:
+    await _wait_connected(pilot, app)
+    if not isinstance(app.screen, WorkspacePickerScreen):
+        await pilot.press("ctrl+p")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, WorkspacePickerScreen):
+                await pilot.pause(0.02)
+    picker = app.screen.query_one("#session-list", OptionList)
     picker.highlighted = picker.get_option_index(option_id)
     await pilot.press("enter")
+    async with asyncio.timeout(5):
+        while isinstance(app.screen, WorkspacePickerScreen):
+            await pilot.pause(0.02)
     await pilot.pause()
 
 
 # 通过 TUI 表单登记已有目录并返回实际项目 ID
 async def _register(pilot: Pilot[None], app: KamaTuiApp, name: str, root: Path) -> str:
-    await _ready_picker(pilot, app)
-    await pilot.press("ctrl+p")
-    await _select(pilot, app, "workspace-register")
-    await pilot.press("ctrl+o")
+    await _select_workspace(pilot, app, "workspace-register")
+    async with asyncio.timeout(5):
+        while not isinstance(app.screen, WorkspaceRegisterScreen):
+            await pilot.pause(0.02)
     app.screen.query_one("#workspace-name", Input).value = name
     app.screen.query_one("#workspace-root", Input).value = str(root)
     await pilot.press("enter", "enter")
-    await pilot.pause()
-    picker = await _ready_picker(pilot, app)
-    return next(
-        str(option.id)
-        for index in range(picker.option_count)
-        if name in str((option := picker.get_option_at_index(index)).prompt)
-    )
+    async with asyncio.timeout(5):
+        while isinstance(app.screen, WorkspaceRegisterScreen):
+            await pilot.pause(0.02)
+    async with asyncio.timeout(5):
+        while app._workspace is None or app._workspace.name != name:
+            await pilot.pause(0.02)
+    return app._workspace.workspace_id
 
 
 # 功能：登记工作区，在同一个项目建立多个会话，切换项目后查看各自的会话。
@@ -58,27 +69,31 @@ async def test_tui_registers_and_switches_workspaces(tmp_path: Path, free_port: 
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             first_workspace = await _register(pilot, app, "项目甲", first_root)
-            await _select(pilot, app, first_workspace)
             await _select(pilot, app, "new")
             first_session = app._session_id
             assert first_session is not None
-            await pilot.press("ctrl+o")
             await _select(pilot, app, "new")
             second_session = app._session_id
             assert second_session is not None and second_session != first_session
 
             second_workspace = await _register(pilot, app, "项目乙", second_root)
             assert second_workspace != first_workspace
-            await _select(pilot, app, second_workspace)
-            picker = app.query_one("#session-list", OptionList)
-            assert picker.option_count == 1
+            await pilot.press("ctrl+o")
+            async with asyncio.timeout(5):
+                while not isinstance(app.screen, SessionPickerScreen):
+                    await pilot.pause(0.02)
+            assert app.screen.query_one("#session-list", OptionList).option_count == 1
+            await pilot.press("escape")
             await _select(pilot, app, "new")
             other_session = app._session_id
             assert other_session is not None
 
-            await pilot.press("ctrl+p")
-            await _select(pilot, app, first_workspace)
-            assert picker.option_count == 3
+            await _select_workspace(pilot, app, first_workspace)
+            await pilot.press("ctrl+o")
+            async with asyncio.timeout(5):
+                while not isinstance(app.screen, SessionPickerScreen):
+                    await pilot.pause(0.02)
+            assert app.screen.query_one("#session-list", OptionList).option_count == 3
             await _select(pilot, app, first_session)
             assert app._session_id == first_session
 
@@ -88,7 +103,7 @@ async def test_tui_registers_and_switches_workspaces(tmp_path: Path, free_port: 
 
         fresh_app = KamaTuiApp("127.0.0.1", free_port)
         async with fresh_app.run_test() as pilot:
-            await _select(pilot, fresh_app, first_workspace)
+            await _select_workspace(pilot, fresh_app, first_workspace)
             await _select(pilot, fresh_app, second_session)
             assert fresh_app._session_id == second_session
 
@@ -109,28 +124,36 @@ async def test_tui_binds_an_existing_session(tmp_path: Path, free_port: int) -> 
             store.append_message(session_id, "user", "已有会话记录")
 
             workspace = await _register(pilot, app, "既有项目", project)
-            await _select(pilot, app, "workspace-legacy")
+            await _select_workspace(pilot, app, "workspace-legacy")
             await _select(pilot, app, session_id)
             assert store.read_meta(session_id).workspace_id is None
 
             await pilot.press("ctrl+b")
-            await _select(pilot, app, workspace)
+            async with asyncio.timeout(5):
+                while not isinstance(app.screen, WorkspacePickerScreen):
+                    await pilot.pause(0.02)
+            picker = app.screen.query_one("#session-list", OptionList)
+            picker.highlighted = picker.get_option_index(workspace)
+            await pilot.press("enter")
+            async with asyncio.timeout(5):
+                while store.read_meta(session_id).workspace_id != workspace:
+                    await pilot.pause(0.02)
             await _select(pilot, app, session_id)
-            assert "已有会话记录" in str(app.query_one(".user-turn", Static).content)
-            assert store.read_meta(session_id).workspace_id == workspace
+            assert "已有会话记录" in _render_widget(app.query_one(".user-turn"))
 
 
-# 功能：登记表单打开时后台断开，界面回到可显示断线状态的列表。
-# 设计：停止真实 daemon 使 IPC 关闭，确认项目表单退出且主界面仍可查询。
+# 功能：登记表单打开时后台断开，界面自动退出弹层并进入断线状态。
+# 设计：停止真实 daemon 使 IPC 关闭，确认项目表单退出且输入框被禁用。
 async def test_tui_closes_workspace_form_on_disconnect(tmp_path: Path, free_port: int) -> None:
     app = KamaTuiApp("127.0.0.1", free_port)
     async with app.run_test() as pilot:
         async with daemon_process(tmp_path, free_port):
-            await _ready_picker(pilot, app)
-            await pilot.press("ctrl+p")
-            await _select(pilot, app, "workspace-register")
+            await _select_workspace(pilot, app, "workspace-register")
+            async with asyncio.timeout(5):
+                while not isinstance(app.screen, WorkspaceRegisterScreen):
+                    await pilot.pause(0.02)
             assert app.screen.query("#workspace-name")
         async with asyncio.timeout(5):
-            while app.screen.query("#workspace-name"):
+            while isinstance(app.screen, WorkspaceRegisterScreen):
                 await pilot.pause(0.02)
-        assert app.query_one("#session-list", OptionList).disabled
+        assert app.query_one("#prompt").disabled

@@ -75,6 +75,13 @@ class KnowledgeService:
             self.recipient, grant,
         )
 
+    # 为已授权会话构建精简核心记忆注入视图（Profile + 规则 + 主题目录）
+    def core_context(self, session: Session) -> str:
+        grant = self._access.read(session.id, session.workspace_id, self.recipient)
+        if not grant.scopes:
+            return ""
+        return self._memory.build_core_context(grant)
+
     # 汇总当前作用域中的索引状态供终端显示
     def _index_status(self, scope: str) -> str:
         status = self._retriever.index_status(scope)

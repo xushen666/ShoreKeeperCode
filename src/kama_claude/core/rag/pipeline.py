@@ -4,12 +4,12 @@ import os
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from kama_claude.core.rag.document import DocumentChunk, DocumentRecord, read_document
 from kama_claude.core.retrieval.base import EvidenceHit, EvidenceRef, IndexStatus, StoreError
-from kama_claude.core.retrieval.hybrid import HybridRetriever
+from kama_claude.core.retrieval.hybrid import HybridRetriever, RewriteStrategy
 from kama_claude.core.storage.sqlite_store import SQLiteStore, add_evidence, remove_evidence
 
 
@@ -40,6 +40,33 @@ class DocumentStore:
                 "SELECT payload FROM knowledge_documents WHERE scope = ? ORDER BY path", (scope,),
             ).fetchall()
         return [DocumentRecord.model_validate_json(row[0]) for row in rows]
+
+    # 按作用域和来源读取某个文档的邻近上下文章节片段。
+    def read_section(
+        self, scopes: Collection[str], document_id: str, locator: str = "", *, window: int = 1,
+    ) -> list[EvidenceHit]:
+        if not scopes:
+            return []
+        slots = ",".join("?" for _ in scopes)
+        with self._db.connection() as db:
+            rows = db.execute(
+                f"SELECT * FROM active_evidence WHERE source_id = ? AND source_kind = 'knowledge' "
+                f"AND scope IN ({slots}) ORDER BY rowid",
+                (document_id, *scopes),
+            ).fetchall()
+        if not rows:
+            return []
+        from kama_claude.core.storage.sqlite_store import evidence_from_row
+
+        hits = [evidence_from_row(row) for row in rows]
+        if not locator:
+            return hits[: 1 + 2 * window]
+        for idx, hit in enumerate(hits):
+            if hit.ref.locator == locator or locator in hit.ref.locator:
+                start = max(0, idx - window)
+                end = min(len(hits), idx + window + 1)
+                return hits[start:end]
+        return []
 
     # 原子替换文档、活动片段及待同步的向量。
     def save_document(
@@ -113,9 +140,25 @@ class RAGPipeline:
     def remove(self, scope: str, document_id: str, expected_revision: int) -> None:
         self._documents.delete_document(scope, document_id, expected_revision)
 
-    # 混合检索获授权作用域的文档证据。
-    def search(self, scopes: Collection[str], query: str, *, limit: int = 5) -> list[EvidenceHit]:
-        return self._retriever.search(scopes, "knowledge", query, limit)
+    # 按模式（basic / smart）执行混合检索与重排，返回获授权文档证据。
+    def search(
+        self,
+        scopes: Collection[str],
+        query: str,
+        *,
+        limit: int = 5,
+        mode: Literal["basic", "smart"] = "basic",
+        rewrite_strategy: RewriteStrategy = "auto",
+    ) -> list[EvidenceHit]:
+        return self._retriever.search(
+            scopes, "knowledge", query, limit, mode=mode, rewrite_strategy=rewrite_strategy,
+        )
+
+    # 读取指定文档定位及其邻近上下文片段。
+    def read_section(
+        self, scopes: Collection[str], document_id: str, locator: str = "", *, window: int = 1,
+    ) -> list[EvidenceHit]:
+        return self._documents.read_section(scopes, document_id, locator, window=window)
 
     # 仅回读文档类型的活动引用。
     def resolve(self, scopes: Collection[str], ref: EvidenceRef) -> EvidenceHit | None:

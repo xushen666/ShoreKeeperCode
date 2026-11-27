@@ -61,6 +61,65 @@ CREATE TABLE IF NOT EXISTS memory_representation_sources (
 CREATE INDEX IF NOT EXISTS representation_source ON memory_representation_sources(memory_id);
 """
 
+_EXT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS memory_profiles (
+    scope TEXT NOT NULL,
+    profile_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(scope, profile_key)
+);
+CREATE TABLE IF NOT EXISTS memory_episodes (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    session_id TEXT,
+    run_id TEXT,
+    status TEXT NOT NULL,
+    importance REAL NOT NULL,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS episode_scope ON memory_episodes(scope, status, created_at);
+CREATE TABLE IF NOT EXISTS memory_procedural_rules (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL,
+    priority REAL NOT NULL,
+    revision INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS procedural_scope ON memory_procedural_rules(scope, status, priority);
+CREATE TABLE IF NOT EXISTS memory_meta (
+    memory_id TEXT PRIMARY KEY,
+    importance REAL NOT NULL DEFAULT 0.5,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at TEXT NOT NULL,
+    valid_until TEXT
+);
+CREATE TABLE IF NOT EXISTS memory_audit_log (
+    audit_id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    previous_payload TEXT,
+    new_payload TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_scope ON memory_audit_log(scope, created_at);
+CREATE TABLE IF NOT EXISTS memory_stale_queue (
+    representation_id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    queued_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stale_queue_scope ON memory_stale_queue(scope, queued_at);
+"""
+
 
 # 将汉字和词项转换为 unicode61 索引及查询词项。
 def _keywords(text: str, *, query: bool = False) -> list[str]:
@@ -118,7 +177,7 @@ def add_evidence(
 
 
 class SQLiteStore:
-    # 以一个 SQLite 事务将旧库升级到支持主题的格式。
+    # 以一个 SQLite 事务初始化或升级基础表与扩展记忆表。
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +187,11 @@ class SQLiteStore:
             if version > 1:
                 raise StoreError(f"不支持的知识库数据库版本 {version}")
             if version == 0:
-                db.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}\nPRAGMA user_version = 1;\nCOMMIT;")
+                db.executescript(
+                    f"BEGIN IMMEDIATE;\n{_SCHEMA}\n{_EXT_SCHEMA}\nPRAGMA user_version = 1;\nCOMMIT;"
+                )
+            else:
+                db.executescript(f"BEGIN IMMEDIATE;\n{_EXT_SCHEMA}\nCOMMIT;")
 
     @contextmanager
     # 为每个调用提供独立连接，并在异常时回滚当前事务。
@@ -146,7 +209,7 @@ class SQLiteStore:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
-    # 对授权作用域和指定来源类型执行 FTS5 检索。
+    # 对授权作用域和指定来源类型执行 FTS5 检索，优先精确组合匹配再回退宽泛词项。
     def keyword_search(
         self, scopes: Collection[str], source_kind: SourceKinds, query: str, limit: int,
     ) -> list[EvidenceHit]:
@@ -156,17 +219,32 @@ class SQLiteStore:
             return []
         scope_slots = ",".join("?" for _ in scopes)
         kind_slots = ",".join("?" for _ in kinds)
-        match = " OR ".join(f'"{term}"' for term in terms)
+        sql = (
+            "SELECT e.* FROM evidence_fts f JOIN active_evidence e ON f.rowid = e.rowid "
+            f"WHERE evidence_fts MATCH ? AND e.source_kind IN ({kind_slots}) "
+            f"AND e.scope IN ({scope_slots}) ORDER BY bm25(evidence_fts), e.vector_id LIMIT ?"
+        )
+        rows: list[sqlite3.Row] = []
+        seen_ids: set[str] = set()
         with self.connection() as db:
-            rows = db.execute(
-                "SELECT e.* FROM evidence_fts f JOIN active_evidence e ON f.rowid = e.rowid "
-                f"WHERE evidence_fts MATCH ? AND e.source_kind IN ({kind_slots}) "
-                f"AND e.scope IN ({scope_slots}) ORDER BY bm25(evidence_fts), e.vector_id LIMIT ?",
-                (match, *kinds, *scopes, limit),
-            ).fetchall()
-        return [
-            evidence_from_row(row) for row in rows if content_hash(row["body"]) == row["digest"]
-        ]
+            if 2 <= len(terms) <= 8:
+                strict_match = " AND ".join(f'"{term}"' for term in terms)
+                for row in db.execute(sql, (strict_match, *kinds, *scopes, limit)).fetchall():
+                    if content_hash(row["body"]) == row["digest"]:
+                        rows.append(row)
+                        seen_ids.add(row["vector_id"])
+            if len(rows) < limit:
+                broad_match = " OR ".join(f'"{term}"' for term in terms)
+                for row in db.execute(sql, (broad_match, *kinds, *scopes, limit)).fetchall():
+                    if (
+                        row["vector_id"] not in seen_ids
+                        and content_hash(row["body"]) == row["digest"]
+                    ):
+                        rows.append(row)
+                        seen_ids.add(row["vector_id"])
+                        if len(rows) >= limit:
+                            break
+        return [evidence_from_row(row) for row in rows[:limit]]
 
     # 复核证据的范围、活动修订、定位和正文指纹。
     def resolve(self, scopes: Collection[str], ref: EvidenceRef) -> EvidenceHit | None:

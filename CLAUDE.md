@@ -104,9 +104,7 @@ async def test_publish_reaches_subscriber() -> None:
 
 两行注释缺一不可。功能行让读者 5 秒内判断测试意图；设计行让读者理解测试背后的决策，而非只看到操作步骤。
 
-### Design docs (outside the repo)
 
-The planning documents live in `../docs/` (sibling of this repo, not committed here):
-- `agent_development_plan.md` — staged development roadmap S0–S8
-- `s0_implementation_plan.md` — detailed S0 decisions and rationale
-- `agent_functional_outline.md` — full feature catalogue
+### 开发文档
+
+阶段范围和开发顺序见 [改造路线](docs/roadmap.md)。阶段主文档存放在本仓库的 `docs/stages/`，按 [项目开发约定](AGENTS.md#阶段开发文档) 在开工和收尾时更新。

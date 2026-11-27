@@ -24,6 +24,9 @@ from kama_claude.core.bus.commands import (
     EventSubscribeResult,
     KnowledgeManageCommand,
     KnowledgeManageResult,
+    McpListCommand,
+    McpListResult,
+    McpServerSummary,
     PermissionRespondCommand,
     PermissionRespondResult,
     PongResult,
@@ -67,7 +70,7 @@ from kama_claude.core.runner import AgentRunner
 from kama_claude.core.runs import events_file, new_run_id
 from kama_claude.core.session import SessionManager, SessionStore
 from kama_claude.core.storage.sqlite_store import SQLiteStore
-from kama_claude.core.trace.record import TraceRecord
+from kama_claude.core.trace.record import TraceRecord, classify_fault_layer
 from kama_claude.core.trace.writer import TraceWriter
 from kama_claude.core.transport.ipc_broadcaster import IpcEventBroadcaster
 from kama_claude.core.transport.socket_server import SocketServer, get_connection_writer
@@ -104,12 +107,14 @@ class CoreApp:
             received_at=datetime.datetime.now(datetime.UTC).isoformat(),
         )
 
-    # 将 EventBus 事件写入 trace（作为 EventBus 订阅者）
+    # 将 EventBus 事件写入 trace（作为 EventBus 订阅者），附带五层故障定位标签
     async def _trace_event_handler(self, event: BaseModel) -> None:
         assert self._trace is not None
         if getattr(event, "transient", False):
             return
         event_dict = event.model_dump()
+        event_type = str(event_dict.get("type", ""))
+        raw_elapsed = event_dict.get("elapsed_ms")
         self._trace.emit(
             TraceRecord(
                 ts=_now(),
@@ -117,6 +122,9 @@ class CoreApp:
                 layer="event",
                 kind="event",
                 run_id=event_dict.get("run_id"),
+                fault_layer=classify_fault_layer(event_type, event_dict),
+                latency_ms=int(raw_elapsed) if isinstance(raw_elapsed, int) else None,
+                error_class=event_dict.get("error_class"),
                 data=event_dict,
             )
         )
@@ -168,6 +176,17 @@ class CoreApp:
         assert self._workspaces is not None
         WorkspaceListCommand.model_validate(params)
         return WorkspaceListResult(workspaces=self._workspaces.list())
+
+    # 返回守护进程已配置的 MCP server 状态与工具数量
+    async def _mcp_list_handler(self, params: dict[str, Any]) -> McpListResult:
+        McpListCommand.model_validate(params)
+        if self._mcp_manager is None:
+            return McpListResult()
+        servers = [
+            McpServerSummary(name=name, connected=ok, tool_count=count, error=err)
+            for name, ok, count, err in self._mcp_manager.server_statuses()
+        ]
+        return McpListResult(servers=servers)
 
     # 从已登记项目或实际会话确定作用域，再处理知识库操作
     async def _knowledge_handler(self, params: dict[str, Any]) -> KnowledgeManageResult:
@@ -356,7 +375,9 @@ class CoreApp:
         embedding_path = Path(
             os.environ.get("KAMA_EMBEDDING_MODEL") or str(memory_root / "model")
         ).expanduser()
-        retriever = HybridRetriever(memory_store, memory_root / "chroma", embedding_path)
+        retriever = HybridRetriever(
+            memory_store, memory_root / "chroma", embedding_path, config=self._config.retrieval,
+        )
         transcripts = TranscriptMemory(store, access_store)
         memory_manager = MemoryManager(memory_store, retriever, transcripts)
         rag = RAGPipeline(memory_store, retriever)
@@ -405,6 +426,7 @@ class CoreApp:
         server.register("event.subscribe", self._subscribe_handler)
         server.register("workspace.register", self._workspace_register_handler)
         server.register("workspace.list", self._workspace_list_handler)
+        server.register("mcp.list", self._mcp_list_handler)
         server.register("knowledge.manage", self._knowledge_handler, private=True)
         server.register("session.create", self._session_create_handler)
         server.register("session.list", self._session_list_handler)

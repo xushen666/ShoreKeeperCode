@@ -38,11 +38,22 @@ class ToolPolicy:
 
 
 DEFAULT_POLICIES: dict[str, ToolPolicy] = {
-    "bash":       ToolPolicy(default=PermissionDecision.ASK),
-    "write_file": ToolPolicy(default=PermissionDecision.ASK),
-    "read_file":  ToolPolicy(default=PermissionDecision.ALLOW),
-    "list_dir":   ToolPolicy(default=PermissionDecision.ALLOW),
-    "note_save":  ToolPolicy(default=PermissionDecision.ALLOW),
+    "bash":                  ToolPolicy(default=PermissionDecision.ASK),
+    "code_exec":             ToolPolicy(default=PermissionDecision.ASK),
+    "write_file":            ToolPolicy(default=PermissionDecision.ASK),
+    "memory_remember":       ToolPolicy(default=PermissionDecision.ASK),
+    "read_file":             ToolPolicy(default=PermissionDecision.ALLOW),
+    "list_dir":              ToolPolicy(default=PermissionDecision.ALLOW),
+    "grep_search":           ToolPolicy(default=PermissionDecision.ALLOW),
+    "glob_files":            ToolPolicy(default=PermissionDecision.ALLOW),
+    "db_schema":             ToolPolicy(default=PermissionDecision.ALLOW),
+    "db_query":              ToolPolicy(default=PermissionDecision.ALLOW),
+    "note_save":             ToolPolicy(default=PermissionDecision.ALLOW),
+    "session_state":         ToolPolicy(default=PermissionDecision.ALLOW),
+    "memory_search":         ToolPolicy(default=PermissionDecision.ALLOW),
+    "episode_search":        ToolPolicy(default=PermissionDecision.ALLOW),
+    "knowledge_search":      ToolPolicy(default=PermissionDecision.ALLOW),
+    "document_read_section": ToolPolicy(default=PermissionDecision.ALLOW),
 }
 
 # 未在 DEFAULT_POLICIES 中登记的工具的兜底策略
@@ -50,11 +61,18 @@ _UNKNOWN_TOOL_DEFAULT = PermissionDecision.ASK
 
 # bash 参数中展示用的关键字段映射
 _PREVIEW_KEY: dict[str, str] = {
-    "bash":       "command",
-    "read_file":  "path",
-    "write_file": "path",
-    "list_dir":   "path",
-    "note_save":  "content",
+    "bash":            "command",
+    "code_exec":       "code",
+    "read_file":       "path",
+    "write_file":      "path",
+    "list_dir":        "path",
+    "grep_search":     "pattern",
+    "glob_files":      "pattern",
+    "db_schema":       "db_path",
+    "db_query":        "sql",
+    "note_save":       "content",
+    "session_state":   "value",
+    "memory_remember": "text",
 }
 _PREVIEW_MAX = 60
 

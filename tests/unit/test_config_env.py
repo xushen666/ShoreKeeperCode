@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.config import get_config
+from kama_claude.core.config import (
+    KamaConfig,
+    McpConfig,
+    McpServerConfig,
+    RetrievalConfig,
+    get_config,
+)
 
 
 def _write_env(path: Path, content: str) -> None:
@@ -85,3 +91,38 @@ def test_priority_chain_full(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     cfg = get_config()
 
     assert cfg.port == 8000
+
+
+# 功能：验证配置对象的字符串表示不会把密钥字段与 MCP 环境变量打印为明文
+# 设计：构造包含 embedding/rerank API key 与 MCP env 的 KamaConfig，断言 repr(cfg) 中不包含这些敏感值
+def test_config_repr_hides_secrets() -> None:
+    cfg = KamaConfig(
+        retrieval=RetrievalConfig(
+            embedding_api_url="https://example.com/v1/embeddings",
+            embedding_api_key="secret-embed-key-123",
+            embedding_model="BAAI/bge-m3",
+            rerank_api_url="https://example.com/v1/rerank",
+            rerank_api_key="secret-rerank-key-456",
+            rerank_model="BAAI/bge-reranker-v2-m3",
+        ),
+        mcp=McpConfig(
+            servers=[
+                McpServerConfig(
+                    name="exa",
+                    command="npx",
+                    env={"EXA_API_KEY": "secret-exa-key-789"},
+                )
+            ]
+        ),
+    )
+
+    rendered = repr(cfg)
+
+    assert "secret-embed-key-123" not in rendered
+    assert "secret-rerank-key-456" not in rendered
+    assert "secret-exa-key-789" not in rendered
+    assert "embedding_api_key" not in rendered
+    assert "rerank_api_key" not in rendered
+    assert cfg.retrieval.embedding_api_key == "secret-embed-key-123"
+    assert cfg.retrieval.rerank_api_key == "secret-rerank-key-456"
+    assert cfg.mcp.servers[0].env == {"EXA_API_KEY": "secret-exa-key-789"}

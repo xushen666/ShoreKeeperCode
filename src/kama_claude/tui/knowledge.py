@@ -126,32 +126,36 @@ class KnowledgeScreen(ModalScreen[None]):
     KnowledgeScreen { align: center middle; }
     #knowledge-dialog {
         width: 96%; height: 96%; max-width: 108; max-height: 34;
-        background: $surface; border: round $accent; padding: 0 1;
+        background: #0B1018; border: round #6CC4DC; padding: 0 1;
     }
     #knowledge-heading, #knowledge-page-header { height: 2; align-vertical: middle; }
-    #knowledge-title, #knowledge-page-title { height: 1; width: 1fr; text-style: bold; }
-    #knowledge-tabs { height: 2; border-bottom: solid $panel; }
+    #knowledge-title, #knowledge-page-title {
+        height: 1; width: 1fr; text-style: bold; color: #E6F1FA;
+    }
+    #knowledge-tabs { height: 2; border-bottom: solid #1E2E42; }
     #knowledge-heading Button, #knowledge-tabs Button, #knowledge-page-header Button {
         height: 1; min-height: 1; width: auto; min-width: 7; border: none;
-        padding: 0 1; margin-left: 1;
+        padding: 0 1; margin-left: 1; background: #121A26; color: #A9C4DC;
     }
     #knowledge-tabs Button { width: 1fr; margin-left: 0; }
-    #knowledge-tabs Button.-selected-page { background: $boost; text-style: bold; }
-    #knowledge-dialog Button:focus { text-style: bold underline; }
+    #knowledge-tabs Button.-selected-page { background: #1C324B; color: #F0F8FF; text-style: bold; }
+    #knowledge-dialog Button:focus {
+        text-style: bold underline; background: #234263; color: #F0F8FF;
+    }
     #knowledge-nav, .knowledge-controls { height: auto; }
     #knowledge-nav { margin-top: 1; }
     #knowledge-scope { width: 17; margin-right: 1; }
     #knowledge-nav Button { min-width: 7; }
-    #knowledge-body { height: 1fr; padding-right: 1; border-left: solid $panel; }
-    #knowledge-body:focus { border-left: solid $accent; }
+    #knowledge-body { height: 1fr; padding-right: 1; border-left: solid #1E2E42; }
+    #knowledge-body:focus { border-left: solid #8CE8FF; }
     #knowledge-list { height: auto; max-height: 7; margin: 1 0 0 0; }
-    #knowledge-detail { height: auto; margin: 1 0; padding: 0 1; border-left: solid $accent; }
+    #knowledge-detail { height: auto; margin: 1 0; padding: 0 1; border-left: solid #6CC4DC; }
     #knowledge-excerpt, #knowledge-recipient, #knowledge-automation, #knowledge-empty {
         height: auto;
     }
-    #knowledge-empty { margin: 1 0; color: $text; padding: 0 1; background: $boost; }
-    #knowledge-feedback { height: auto; max-height: 3; padding: 0 1; background: $boost; }
-    #knowledge-footer { height: 1; color: $text-muted; }
+    #knowledge-empty { margin: 1 0; color: #A9C4DC; padding: 0 1; background: #121A26; }
+    #knowledge-feedback { height: auto; max-height: 3; padding: 0 1; background: #121A26; }
+    #knowledge-footer { height: 1; color: #6F87A6; }
     .knowledge-controls Button {
         width: auto; min-width: 7; height: 2; min-height: 2;
         margin-right: 1; border: none !important; padding: 0 1;

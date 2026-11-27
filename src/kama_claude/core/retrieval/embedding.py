@@ -4,7 +4,9 @@ import os
 from collections.abc import Sequence
 from hashlib import file_digest
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
+
+import httpx
 
 from kama_claude.core.retrieval.base import IndexUnavailable
 
@@ -19,6 +21,62 @@ MODEL_FILES = {
     "onnx/model_quantized.onnx": "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
 }
 _DIMENSIONS = 384
+
+
+@runtime_checkable
+class EmbeddingBackend(Protocol):
+    # 将输入文本列表编码为归一化二维 float32 向量。
+    def encode(self, texts: Sequence[str], *, query: bool = False) -> NDArray[np.float32]: ...
+
+
+class HttpEmbeddingClient:
+    # 通过可配置的外部 HTTP API 调用 Embedding 服务（遵循 fail-fast）。
+    def __init__(
+        self,
+        api_url: str,
+        api_key: str,
+        model: str,
+        *,
+        timeout_s: float = 30.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._url = api_url.strip()
+        self._api_key = api_key.strip()
+        self._model = model.strip()
+        self._timeout_s = timeout_s
+        self._client = client
+        if not self._url or not self._model:
+            raise IndexUnavailable("外部 Embedding API 地址或模型名称未配置")
+
+    # 调用 OpenAI 兼容的 /embeddings 接口并返回归一化向量矩阵。
+    def encode(self, texts: Sequence[str], *, query: bool = False) -> NDArray[np.float32]:
+        import numpy as np
+
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        payload = {"model": self._model, "input": list(texts)}
+        try:
+            if self._client is not None:
+                resp = self._client.post(
+                    self._url, json=payload, headers=headers, timeout=self._timeout_s,
+                )
+            else:
+                with httpx.Client(timeout=self._timeout_s) as http:
+                    resp = http.post(self._url, json=payload, headers=headers)
+            resp.raise_for_status()
+            body = resp.json()
+            items = sorted(body["data"], key=lambda item: int(item["index"]))
+            vectors = np.asarray([item["embedding"] for item in items], dtype=np.float32)
+        except Exception as exc:
+            raise IndexUnavailable(f"外部 Embedding API 调用失败（{type(exc).__name__}）") from exc
+        if vectors.ndim != 2 or vectors.shape[0] != len(texts):
+            raise IndexUnavailable("外部 Embedding API 返回向量形状异常")
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return (vectors / norms).astype(np.float32)
 
 
 class LocalEmbedding:

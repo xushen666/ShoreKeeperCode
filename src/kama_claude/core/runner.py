@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from kama_claude.core.context import ExecutionContext
 from kama_claude.core.context_files import load_context_file
 from kama_claude.core.events.bus import EventBus, EventHandler
 from kama_claude.core.events.writer import EventWriter
+from kama_claude.core.evidence import EvidenceRun
 from kama_claude.core.llm.base import LLMProvider
 from kama_claude.core.llm.provider import AnthropicProvider
 from kama_claude.core.loop import AgentLoop
@@ -21,23 +23,37 @@ from kama_claude.core.mcp.server import McpServerManager
 from kama_claude.core.permissions.manager import PermissionManager
 from kama_claude.core.runs import RUNS_DIR, new_run_id
 from kama_claude.core.session.model import Session
+from kama_claude.core.session.state import SessionStateStore
 from kama_claude.core.session.store import SessionStore
 from kama_claude.core.subagent.registry import BackgroundTaskRegistry
 from kama_claude.core.subagent.tool import AgentResultTool, SpawnAgentTool
 from kama_claude.core.task.manager import TaskManager
 from kama_claude.core.tools.builtin import (
     BashTool,
+    CodeExecTool,
+    DbQueryTool,
+    DbSchemaTool,
+    GlobFilesTool,
+    GrepSearchTool,
     ListDirTool,
     NoteSaveTool,
     ReadFileTool,
+    SessionStateTool,
     TaskCreateTool,
     TaskGetTool,
     TaskListTool,
     TaskUpdateTool,
     WriteFileTool,
 )
-from kama_claude.core.tools.builtin.memory_tool import MemorySearchTool
-from kama_claude.core.tools.builtin.rag_tool import KnowledgeSearchTool
+from kama_claude.core.tools.builtin.memory_tool import (
+    EpisodeSearchTool,
+    MemoryRememberTool,
+    MemorySearchTool,
+)
+from kama_claude.core.tools.builtin.rag_tool import (
+    DocumentReadSectionTool,
+    KnowledgeSearchTool,
+)
 from kama_claude.core.tools.registry import ToolRegistry
 from kama_claude.core.trace.provider import TracingProvider
 from kama_claude.core.trace.writer import TraceWriter
@@ -94,7 +110,9 @@ class AgentRunner:
         *,
         session: Session | None = None,
         store: SessionStore | None = None,
+        state_store: SessionStateStore | None = None,
         run_id: str | None = None,
+        run_path: Path | None = None,
         provider: LLMProvider | None = None,
         bus: EventBus | None = None,
         child_runs_dir: Path | None = None,
@@ -102,10 +120,21 @@ class AgentRunner:
         tool_whitelist: list[str] | None = None,
         workspace_root: Path | None = None,
         allow_subagents: bool = True,
+        provider_factory: Callable[[str], LLMProvider] | None = None,
+        evidence: EvidenceRun | None = None,
+        evidence_factory: Callable[[], EvidenceRun | None] | None = None,
+        global_context: str = "",
+        project_context: str = "",
+        root_goal: str = "",
     ) -> ToolRegistry:
         registry = ToolRegistry(tool_whitelist)
         for tool in [
             ReadFileTool(workspace_root),
+            GrepSearchTool(workspace_root),
+            GlobFilesTool(workspace_root),
+            DbSchemaTool(workspace_root),
+            DbQueryTool(workspace_root),
+            CodeExecTool(run_path),
             BashTool(workspace_root),
             WriteFileTool(workspace_root),
             ListDirTool(workspace_root),
@@ -116,7 +145,11 @@ class AgentRunner:
         ]:
             registry.register(tool)
         if session is not None and store is not None and run_id is not None:
-            registry.register(NoteSaveTool(store, session.id, run_id))
+            registry.register(
+                NoteSaveTool(store, session.id, run_id, state_store=state_store)
+            )
+            if state_store is not None:
+                registry.register(SessionStateTool(state_store, session.id))
         if allow_subagents and provider is not None and bus is not None and run_id is not None:
             runs_dir = child_runs_dir or self._runs_dir
             registry.register(
@@ -131,6 +164,12 @@ class AgentRunner:
                     session_id=session_id,
                     depth=0,
                     workspace_root=workspace_root,
+                    provider_factory=provider_factory,
+                    evidence=evidence,
+                    evidence_factory=evidence_factory,
+                    global_context=global_context,
+                    project_context=project_context,
+                    root_goal=root_goal,
                 )
             )
             registry.register(AgentResultTool(self._task_registry))
@@ -156,10 +195,14 @@ class AgentRunner:
         workspace_root: Path | None = None,
     ) -> RunOutcome:
         run_id = run_id or new_run_id()
+        state_store: SessionStateStore | None = None
+        session_state_text = ""
         if session is not None and store is not None:
             run_path = store.runs_dir(session.id) / run_id
             history = store.read_messages(session.id)
             notes = store.read_notes(session.id)
+            state_store = SessionStateStore(store._root)
+            session_state_text = state_store.render_prompt(session.id)
         else:
             run_path = self._runs_dir / run_id
             history = [{"role": "user", "content": goal}]
@@ -169,6 +212,10 @@ class AgentRunner:
         global_ctx = load_context_file(Path("~/.kama/context.md").expanduser())
         project_ctx = load_context_file(
             resolve_workspace_path(Path(".kama/context.md"), workspace_root)
+        )
+        core_memory_text = (
+            self._knowledge.core_context(session)
+            if self._knowledge is not None and session is not None else ""
         )
 
         task_manager = TaskManager(run_path / ".tasks")
@@ -181,6 +228,8 @@ class AgentRunner:
             max_steps=self._config.agent.max_steps,
             prefill_messages=history,
             session_notes=notes,
+            session_state_text=session_state_text,
+            core_memory_text=core_memory_text,
             global_context=global_ctx,
             project_context=project_ctx,
             system_prompt_override=system_prompt_override,
@@ -229,22 +278,57 @@ class AgentRunner:
                     if session is not None and store is not None
                     else self._runs_dir
                 )
+                provider_factory: Callable[[str], LLMProvider] | None = None
+                if self._provider is None and evidence is None:
+                    # 按子 Agent 角色配置构建独立模型客户端并接入 Trace
+                    def _make_child_provider(model_name: str) -> LLMProvider:
+                        child_p: LLMProvider = AnthropicProvider(model_name)
+                        if self._trace is not None:
+                            child_p = TracingProvider(
+                                child_p,
+                                self._trace,
+                                include_payload=self._config.trace.include_llm_payload,
+                            )
+                        return child_p
+
+                    provider_factory = _make_child_provider
+                evidence_factory: Callable[[], EvidenceRun | None] | None = None
+                if evidence is not None and self._knowledge is not None and session is not None:
+                    knowledge_svc = self._knowledge
+                    active_session = session
+
+                    # 为只读知识子 Agent 创建独立 EvidenceRun，避免污染主会话引用状态
+                    def _make_child_evidence() -> EvidenceRun | None:
+                        return knowledge_svc.evidence(active_session)
+
+                    evidence_factory = _make_child_evidence
                 registry = self._build_registry(
                     task_manager,
                     session=session,
                     store=store,
+                    state_store=state_store,
                     run_id=run_id,
+                    run_path=run_path,
                     provider=provider,
                     bus=bus,
                     child_runs_dir=child_runs_dir,
                     session_id=session_id_str,
                     tool_whitelist=tool_whitelist,
                     workspace_root=workspace_root,
-                    allow_subagents=evidence is None,
+                    allow_subagents=True,
+                    provider_factory=provider_factory,
+                    evidence=evidence,
+                    evidence_factory=evidence_factory,
+                    global_context=global_ctx,
+                    project_context=project_ctx,
+                    root_goal=goal,
                 )
                 if evidence:
                     registry.register(MemorySearchTool(evidence))
+                    registry.register(EpisodeSearchTool(evidence))
+                    registry.register(MemoryRememberTool(evidence))
                     registry.register(KnowledgeSearchTool(evidence))
+                    registry.register(DocumentReadSectionTool(evidence))
                 session_dir = (
                     store.session_dir(session.id)
                     if session is not None and store is not None

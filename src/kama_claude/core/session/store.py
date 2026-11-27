@@ -157,11 +157,52 @@ class SessionStore:
             messages.append(row)
         return messages
 
-    # 读取 thread 并清理模型无法接受的工具记录
+    # 读取 thread 并结合非破坏性压缩检查点清理孤儿与超长工具记录
     def read_messages(self, sid: str) -> list[dict[str, Any]]:
         from kama_claude.core.compact.budget import truncate_tool_results
-        messages = self._trim_orphan_tool_use(self.read_history(sid))
+
+        raw = self.read_history(sid)
+        checkpoint = self._read_checkpoint(sid)
+        if checkpoint is not None:
+            offset, summary_msgs = checkpoint
+            if 0 <= offset <= len(raw):
+                raw = [*summary_msgs, *raw[offset:]]
+        messages = self._trim_orphan_tool_use(raw)
         return truncate_tool_results(messages)
+
+    # 读取非破坏性压缩检查点（消息偏移量和摘要消息对）
+    def _read_checkpoint(self, sid: str) -> tuple[int, list[dict[str, Any]]] | None:
+        path = self.session_dir(sid) / "compaction_checkpoint.json"
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            offset = int(data["source_message_count"])
+            msgs = data["messages"]
+            if not isinstance(msgs, list):
+                return None
+            return offset, msgs
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    # 写入非破坏性压缩检查点，保留原始 thread.jsonl 供情景回溯
+    def write_compaction_checkpoint(
+        self, sid: str, messages: list[dict[str, Any]], source_message_count: int,
+    ) -> None:
+        directory = self.session_dir(sid)
+        directory.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "ts": _now(),
+            "source_message_count": source_message_count,
+            "messages": messages,
+        }
+        with TemporaryDirectory(dir=directory) as pending:
+            staged = Path(pending) / "compaction_checkpoint.json"
+            staged.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            staged.replace(directory / "compaction_checkpoint.json")
 
     # 移除未配对的工具调用，保留同一消息中的文本和之后的消息
     def _trim_orphan_tool_use(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

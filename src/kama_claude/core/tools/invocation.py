@@ -19,6 +19,11 @@ from kama_claude.core.events.bus import EventBus
 from kama_claude.core.llm.types import ToolCallBlock
 from kama_claude.core.tools.base import ToolResult
 from kama_claude.core.tools.errors import RateLimitedError
+from kama_claude.core.tools.guard import (
+    ToolRuntimeGuard,
+    diagnostic_hint,
+    is_deterministic_error,
+)
 from kama_claude.core.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
@@ -44,6 +49,7 @@ async def _fail(
     elapsed_ms: int,
     *,
     attempt: int = 1,
+    status: str = "error",
 ) -> ToolResult:
     await bus.publish(
         ToolCallFailedEvent(
@@ -57,10 +63,12 @@ async def _fail(
             ts=_now(),
         )
     )
-    return ToolResult(content=error_message, is_error=True, error_type=error_class)
+    return ToolResult(
+        content=error_message, is_error=True, error_type=error_class, status=status,
+    )
 
 
-# 校验参数、检查权限、限时调用工具、发布进度事件，失败时指数退避重试，返回 ToolResult（不抛异常）
+# 校验参数、检查守卫与权限、限时调用工具并发布进度事件，仅对瞬时错误重试
 async def invoke_tool(
     registry: ToolRegistry,
     tool_call: ToolCallBlock,
@@ -72,6 +80,7 @@ async def invoke_tool(
     session_id: str = "",
     private: bool = False,
     hide_parameters: bool = False,
+    guard: ToolRuntimeGuard | None = None,
 ) -> ToolResult:
     t0 = time.monotonic()
 
@@ -102,7 +111,16 @@ async def invoke_tool(
             return await _fail(
                 bus, run_id, tool_call,
                 "schema_error",
-                "工具参数格式无效" if private or hide_parameters else str(exc), elapsed(),
+                diagnostic_hint("schema_error") if private or hide_parameters else str(exc),
+                elapsed(),
+            )
+
+    if guard is not None:
+        blocked = guard.before_call(tool_call.name, dict(tool_call.input))
+        if blocked is not None:
+            return await _fail(
+                bus, run_id, tool_call,
+                blocked.error_type or "loop_detected", blocked.content, elapsed(),
             )
 
     if permission_manager is not None:
@@ -140,13 +158,16 @@ async def invoke_tool(
                         ts=_now(),
                     )
                 )
-            return await _fail(
+            res = await _fail(
                 bus, run_id, tool_call,
                 "permission_denied",
                 "Permission denied by user. You may not execute this command. "
                 "Try an alternative approach or ask the user what to do.",
                 elapsed(),
             )
+            if guard is not None:
+                guard.after_call(tool_call.name, dict(tool_call.input), res)
+            return res
 
     for attempt in range(1, _MAX_RETRIES + 2):
         error_class: str | None = None
@@ -160,8 +181,12 @@ async def invoke_tool(
 
             if result.is_error:
                 error_class = result.error_type or "runtime_error"
-                error_message = "工具执行失败" if private else result.content
+                error_message = (
+                    diagnostic_hint(error_class) if private else result.content
+                )
             else:
+                if guard is not None:
+                    guard.after_call(tool_call.name, dict(tool_call.input), result)
                 await bus.publish(
                     ToolCallFinishedEvent(
                         run_id=run_id,
@@ -178,19 +203,50 @@ async def invoke_tool(
             error_class = "rate_limited"
             error_message = type(exc).__name__ if private or hide_parameters else str(exc)
         except TimeoutError:
-            return await _fail(
+            res = await _fail(
                 bus, run_id, tool_call,
                 "timeout", f"tool timed out after {timeout}s", elapsed(),
                 attempt=attempt,
             )
+            if guard is not None:
+                guard.after_call(tool_call.name, dict(tool_call.input), res)
+            return res
+        except FileNotFoundError as exc:
+            error_class = "not_found"
+            error_message = (
+                diagnostic_hint("not_found")
+                if private or hide_parameters
+                else diagnostic_hint("not_found", str(exc))
+            )
+        except PermissionError as exc:
+            error_class = "permission_denied"
+            error_message = (
+                diagnostic_hint("permission_denied")
+                if private or hide_parameters
+                else diagnostic_hint("permission_denied", str(exc))
+            )
+        except ValueError as exc:
+            error_class = "deterministic_error"
+            error_message = (
+                diagnostic_hint("deterministic_error")
+                if private or hide_parameters
+                else diagnostic_hint("deterministic_error", str(exc))
+            )
         except Exception as exc:
             error_class = "runtime_error"
-            error_message = type(exc).__name__ if private or hide_parameters else str(exc)
+            error_message = (
+                diagnostic_hint("runtime_error", type(exc).__name__)
+                if private or hide_parameters else str(exc)
+            )
 
         assert error_class is not None and error_message is not None
         ms = elapsed()
 
-        if error_class in _RETRYABLE and attempt <= _MAX_RETRIES:
+        if (
+            error_class in _RETRYABLE
+            and not is_deterministic_error(error_class)
+            and attempt <= _MAX_RETRIES
+        ):
             await bus.publish(
                 ToolCallFailedEvent(
                     run_id=run_id,
@@ -206,11 +262,14 @@ async def invoke_tool(
             await asyncio.sleep(_RETRY_BASE_S * (2 ** (attempt - 1)))
             continue
 
-        return await _fail(
+        res = await _fail(
             bus, run_id, tool_call,
             error_class, error_message, ms,
             attempt=attempt,
         )
+        if guard is not None:
+            guard.after_call(tool_call.name, dict(tool_call.input), res)
+        return res
 
     # unreachable, but keeps mypy happy
     return ToolResult(content="internal error", is_error=True, error_type="runtime_error")

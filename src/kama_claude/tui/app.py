@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import os
 import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
-from rich.markdown import Markdown
 from rich.markup import escape
 from rich.text import Text
 from textual import events
@@ -19,40 +18,86 @@ from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, Footer, Input, Label, OptionList, Static, TextArea
+from textual.widgets import Button, Input, Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+import kama_claude
 from kama_claude.core.bus.commands import (
+    KnowledgeManageResult,
+    McpListResult,
     SessionGetHistoryResult,
+    SessionListItem,
     SessionListResult,
     WorkspaceListResult,
     WorkspaceRegisterResult,
 )
 from kama_claude.core.config import KamaConfig
-from kama_claude.core.session.manager import SESSION_BUSY, SESSION_CLOSED
+from kama_claude.core.session.manager import SESSION_BUSY, SESSION_CLOSED, SESSION_READ_ONLY
 from kama_claude.core.session.model import SessionMode, SessionStatus
 from kama_claude.core.skills.loader import SkillLoader
 from kama_claude.core.transport.socket_client import IpcError, SocketClient
 from kama_claude.core.workspace import WorkspaceInfo
+from kama_claude.tui import clipboard
+from kama_claude.tui.branding import ShoreKeeperBranding, Wordmark, render_portrait
 from kama_claude.tui.knowledge import CitationList, KnowledgeScreen
+from kama_claude.tui.ledger import RULE, RULE_NESTED, SYM, LedgerFrame, LedgerRow
+from kama_claude.tui.panels import (
+    ApprovalPane,
+    ChangesPanel,
+    McpPanel,
+    MemoryProgressPanel,
+    SessionsPanel,
+    SkillsPanel,
+    StatusPanel,
+    TasksPanel,
+)
+from kama_claude.tui.theme import (
+    APP_CSS,
+    COL_LEFT,
+    COL_MAIN,
+    COL_RIGHT,
+    S_ADD,
+    S_DIM,
+    S_ERROR,
+    S_LABEL,
+    S_MOTION,
+    S_STRUCT,
+    S_WARN,
+    SHOREKEEPER_THEME,
+)
+from kama_claude.tui.widgets import (
+    AnswerBlock,
+    EventRow,
+    SubagentBlock,
+    ToolCall,
+    ToolGroup,
+    ToolRow,
+    is_readonly,
+)
 
 log = logging.getLogger(__name__)
 
+LLMStreamBlock = AnswerBlock
+ToolCallBlock = ToolRow
+
+_WIDE_COLUMNS = 100
 _STATUS_LABELS = {"active": "可继续", "waiting_for_input": "等待输入", "closed": "已结束"}
-_PROMPT_TITLE = "输入消息 · Enter 发送 · ⌘/⇧/⌥+Enter 换行"
+_HINTS_WIDE = (
+    "^↑/^↓ 选会话 · ^p 项目 · ^o 会话 · ^k 知识库 · ^u/^d 滚动 · ^y 复制 · / 命令 · ^q 退出"
+)
+_HINTS_NARROW = "^p 项目 · ^o 会话 · ^k 知识 · / 命令 · ^q 退出"
+_IGNORE_DIRS = {
+    ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".ruff_cache",
+}
+_MAX_FILE_CANDIDATES = 200
 
 
-def _preview(s: str, n: int) -> str:
-    return s[:n] + "…" if len(s) > n else s
+# 按最大字符数截断字符串并追加省略号
+def _preview(text: str, limit: int) -> str:
+    return text[:limit] + "…" if len(text) > limit else text
 
 
-
-
-def _params_str(params: dict[str, Any]) -> str:
-    return json.dumps(params, ensure_ascii=False, indent=2)
-
-
-# 从工具参数中提取最适合摘要展示的关键字段
+# 提取工具最适合展示的关键参数摘要
 def _param_summary(tool_name: str, params: dict[str, Any], max_len: int = 72) -> str:
     keys_by_tool = {
         "read_file": ("path",),
@@ -68,381 +113,150 @@ def _param_summary(tool_name: str, params: dict[str, Any], max_len: int = 72) ->
     return _preview(", ".join(parts), max_len)
 
 
-class LLMStreamBlock(Static):
-    """在同一个 Static widget 中累积 LLM 流式 token。"""
-
-    DEFAULT_CSS = "LLMStreamBlock { padding: 0 2; color: $text; }"
-
-    # 初始化为空文本块
-    def __init__(self) -> None:
-        super().__init__("", markup=False)
-        self._text = ""
-        self._finalized = False
-
-    # 追加一个 token 并刷新显示
-    def append_token(self, token: str) -> None:
-        if self._finalized:
-            return
-        self._text += token
-        self.update(self._text)
-
-    # 将累积文本渲染为 Markdown，供流式块结束后显示
-    def finalize_markdown(self) -> None:
-        if self._finalized:
-            return
-        self._finalized = True
-        if self._text.strip():
-            self.update(Markdown(self._text, code_theme="monokai"))
-
-
-class ToolCallBlock(Widget):
-    """可折叠的工具调用块：折叠时显示摘要，点击后展开完整 params 和 output。"""
-
-    DEFAULT_CSS = """
-    ToolCallBlock { height: auto; padding: 0 2; color: $text-muted; }
-    ToolCallBlock > .summary { color: $text-muted; }
-    ToolCallBlock > .detail { display: none; padding: 0 2 0 4; color: $text-muted; }
-    ToolCallBlock.expanded > .detail { display: block; }
-    """
-
-    # 初始化工具调用信息
-    def __init__(self, tool_name: str, params: dict[str, Any]) -> None:
-        super().__init__()
-        self._tool_name = tool_name
-        self._params = params
-        self._params_full = _params_str(params)
-        self._output = ""
-        self._elapsed_ms = 0
-        self._is_error = False
-        self._finished = False
-
-    def compose(self) -> ComposeResult:
-        yield Static(self._summary(), classes="summary")
-        yield Static("", classes="detail")
-
-    # 生成摘要行文本
-    def _summary(self) -> str:
-        if self._tool_name == "note_save" and self._finished and not self._is_error:
-            return f"  [green]remembered[/green]  [dim]{self._elapsed_ms}ms[/dim]"
-
-        params_pre = _param_summary(self._tool_name, self._params)
-        line = f"  [dim]tool[/dim] [bold]{self._tool_name}[/bold]"
-        if params_pre:
-            line += f"  [dim]{params_pre}[/dim]"
-        if self._finished:
-            color = "red" if self._is_error else "green"
-            status = "failed" if self._is_error else "done"
-            hint = "  [dim](click to expand)[/dim]" if self._output else ""
-            line += f"  [{color}]{status}[/{color}]  [dim]{self._elapsed_ms}ms[/dim]{hint}"
-        return line
-
-    # 工具调用完成时更新结果并刷新摘要（widget 未挂载时跳过 DOM 更新）
-    def set_result(self, output: str, elapsed_ms: int, *, is_error: bool = False) -> None:
-        self._output = output
-        self._elapsed_ms = elapsed_ms
-        self._is_error = is_error
-        self._finished = True
-        if self.children:
-            self.query_one(".summary", Static).update(self._summary())
-
-    # 点击时切换展开/折叠状态
-    def on_click(self) -> None:
-        if not self._finished:
-            return
-        if "expanded" in self.classes:
-            self.remove_class("expanded")
-        else:
-            detail = self.query_one(".detail", Static)
-            detail.update(
-                f"[dim]params[/dim]\n{self._params_full}\n\n"
-                f"[dim]output[/dim]\n{self._output}\n\n"
-                f"[dim]elapsed:[/dim] {self._elapsed_ms}ms"
-            )
-            self.add_class("expanded")
-
-
-class PermissionSelect(Static):
-    """内联权限选择控件：挂载在日志流中，键盘焦点无需 ModalScreen。"""
-
-    can_focus = True
-
-    DEFAULT_CSS = """
-    PermissionSelect {
-        height: auto;
-        padding: 0 2;
-        margin-bottom: 1;
-    }
-    """
-
-    _CHOICES: tuple[tuple[str, str, str], ...] = (
-        ("allow_once",   "Allow once",   "y / 1"),
-        ("always_allow", "Always allow", "a / 2"),
-        ("deny_once",    "Deny",         "n / 3"),
-        ("always_deny",  "Always deny",  "d / 4"),
-    )
-    _KEY_MAP: dict[str, str] = {
-        "y": "allow_once",  "1": "allow_once",
-        "a": "always_allow","2": "always_allow",
-        "n": "deny_once",   "3": "deny_once",
-        "d": "always_deny", "4": "always_deny",
-    }
-
-    # 用户作出权限决策时发布，携带工具 ID 和决策字符串
-    class Decided(Message):
-        # 初始化决策消息，存储控件引用、工具 ID 和决策
-        def __init__(self, widget: PermissionSelect, tool_use_id: str, decision: str) -> None:
-            self.widget = widget
-            self.tool_use_id = tool_use_id
-            self.decision = decision
-            super().__init__()
-
-    # 初始化控件，存储工具 ID（用于 IPC 回复）
-    def __init__(self, tool_use_id: str) -> None:
-        super().__init__("")
-        self._tool_use_id = tool_use_id
-        self._cursor = 0
-
-    def on_mount(self) -> None:
-        self.update(self._render_ui())
-        self.focus()
-        log.debug(
-            "PermissionSelect.on_mount  can_focus=%s  focused_after=%r",
-            self.can_focus,
-            self.app.focused,
-        )
-        self.app.call_after_refresh(self._log_deferred_focus)
-
-    # 在下一帧记录焦点是否真正转移到本控件
-    def _log_deferred_focus(self) -> None:
-        log.debug(
-            "PermissionSelect.deferred_focus  app.focused=%r  has_focus=%s  focusable=%s",
-            self.app.focused,
-            self.has_focus,
-            self.focusable,
-        )
-
-    # 焦点到达时记录，用于确认 focus() 是否真正生效
-    def on_focus(self, event: events.Focus) -> None:
-        log.debug(
-            "PermissionSelect.on_focus  has_focus=%s  app.focused=%r",
-            self.has_focus,
-            self.app.focused,
-        )
-
-    # 焦点离开时记录，用于追踪是否被其他控件抢走焦点
-    def on_blur(self, event: events.Blur) -> None:
-        log.debug("PermissionSelect.on_blur  app.focused=%r", self.app.focused)
-
-    # 生成带光标高亮的选项列表文本
-    def _render_ui(self) -> str:
-        lines: list[str] = []
-        for i, (_, label, key_hint) in enumerate(self._CHOICES):
-            if i == self._cursor:
-                lines.append(f"  [bold cyan]❯ {label}[/bold cyan]  [dim]{key_hint}[/dim]")
-            else:
-                lines.append(f"    {label}  [dim]{key_hint}[/dim]")
-        lines.append("[dim]  ↑↓ navigate   enter confirm[/dim]")
-        return "\n".join(lines)
-
-    # 方向键导航；快捷键直接选择；enter 确认光标位置
-    def on_key(self, event: events.Key) -> None:
-        log.debug("PermissionSelect.on_key  key=%r  char=%r", event.key, event.character)
-        key = event.key
-        if key in ("up", "k"):
-            event.stop()
-            self._cursor = (self._cursor - 1) % len(self._CHOICES)
-            self.update(self._render_ui())
-        elif key in ("down", "j"):
-            event.stop()
-            self._cursor = (self._cursor + 1) % len(self._CHOICES)
-            self.update(self._render_ui())
-        elif key == "enter":
-            event.stop()
-            self._pick(self._CHOICES[self._cursor][0])
-        else:
-            decision = self._KEY_MAP.get(key)
-            if decision is not None:
-                event.stop()
-                self._pick(decision)
-
-    # 发布决策消息，由宿主 App 负责 IPC 回复和控件清理
-    def _pick(self, decision: str) -> None:
-        log.debug("PermissionSelect._pick  decision=%s", decision)
-        self.post_message(self.Decided(self, self._tool_use_id, decision))
-
-
-class PermissionBlock(Static):
-    """日志里的权限审批摘要"""
-
-    _LABEL_MAP: dict[str, str] = {
-        "allow_once":   "allowed (once)",
-        "always_allow": "always allowed",
-        "deny_once":    "denied",
-        "always_deny":  "always denied",
-        "timeout":      "⏱ timed out",
-    }
-    LABEL_MAP = _LABEL_MAP
-
-    # 子类提交消息：用户作出权限决策时发布
-    class Resolved(Message):
-        def __init__(self, block: PermissionBlock, decision: str) -> None:
-            self.block = block
-            self.decision = decision
-            super().__init__()
-
-    # 初始化审批块，记录工具 ID、名称和参数预览
-    def __init__(self, tool_use_id: str, tool_name: str, param_preview: str) -> None:
-        self._tool_use_id = tool_use_id
-        self._tool_name = tool_name
-        self._param_preview = param_preview
-        self._resolved = False
-        super().__init__(self._pending_text(), classes="log-line")
-
-    def _pending_text(self) -> str:
-        preview = f"  [dim]{self._param_preview}[/dim]" if self._param_preview else ""
-        return f"[bold red]? permission[/bold red]  [bold]{self._tool_name}[/bold]{preview}"
-
-    # 将块收缩为单行摘要并发布 Resolved 消息
-    def _resolve(self, decision: str) -> None:
-        if self._resolved:
-            return
-        self._resolved = True
-        allowed = decision in ("allow_once", "always_allow")
-        icon = "[bold green]✓[/bold green]" if allowed else "[bold red]✗[/bold red]"
-        label = self._LABEL_MAP.get(decision, decision)
-        preview = f"  [dim]{self._param_preview}[/dim]" if self._param_preview else ""
-        self.update(
-            f"{icon} permission  [bold]{self._tool_name}[/bold]{preview}  [dim]{label}[/dim]"
-        )
-        self.post_message(self.Resolved(self, decision))
+# 枚举工作区内的相对路径供 @ 文件补全使用
+def _scan_workspace_files(root: Path) -> list[str]:
+    if not root.exists() or not root.is_dir():
+        return []
+    found: list[str] = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _IGNORE_DIRS and not d.startswith("."))
+        rel_dir = Path(current).relative_to(root)
+        for filename in sorted(files):
+            if filename.startswith("."):
+                continue
+            rel = (rel_dir / filename).as_posix() if rel_dir != Path(".") else filename
+            found.append(rel)
+            if len(found) >= _MAX_FILE_CANDIDATES:
+                return found
+    return found
 
 
 class SlashCompleteWidget(Static):
-    """斜杠命令自动补全弹出框：输入 / 时显示可用 skill 列表并支持键盘筛选与选择。"""
-
     can_focus = False
 
-    DEFAULT_CSS = """
-    SlashCompleteWidget {
-        height: auto;
-        padding: 0 1;
-        margin: 0 2;
-        background: $surface;
-        border: round $surface-lighten-2;
-    }
-    """
-
-    # 用户选中某条命令时发布
     class Selected(Message):
-        # 初始化，携带被选中的 skill 名称
-        def __init__(self, skill_name: str) -> None:
-            self.skill_name = skill_name
+        # 携带补全模式（slash 或 file）与选中值
+        def __init__(self, mode: Literal["slash", "file"], value: str) -> None:
+            self.mode = mode
+            self.value = value
+            self.skill_name = value
             super().__init__()
 
-    # 初始化，接收全量 (name, description) 列表
-    def __init__(self, items: list[tuple[str, str]]) -> None:
+    # 初始化斜杠命令或 @ 文件补全弹窗
+    def __init__(
+        self,
+        items: list[tuple[str, str]],
+        *,
+        mode: Literal["slash", "file"] = "slash",
+    ) -> None:
         super().__init__("")
+        self._mode: Literal["slash", "file"] = mode
         self._all_items = items
         self._filtered: list[tuple[str, str]] = list(items)
         self._cursor = 0
 
-    # 根据查询字符串筛选列表，重置光标并重新渲染
+    # 返回当前弹窗模式
+    @property
+    def mode(self) -> Literal["slash", "file"]:
+        return self._mode
+
+    # 按输入前缀筛选候选并重绘
     def set_query(self, query: str) -> None:
         q = query.lower()
-        self._filtered = [(n, d) for n, d in self._all_items if not q or q in n.lower()]
+        self._filtered = [
+            (name, desc)
+            for name, desc in self._all_items
+            if not q or q in name.lower() or q in desc.lower()
+        ]
         self._cursor = min(self._cursor, max(0, len(self._filtered) - 1))
         if self.is_attached:
             self._redraw()
 
-    # 向上移动光标并重新渲染
+    # 向上移动候选高亮项
     def move_up(self) -> None:
         if self._filtered:
             self._cursor = (self._cursor - 1) % len(self._filtered)
             self._redraw()
 
-    # 向下移动光标并重新渲染
+    # 向下移动候选高亮项
     def move_down(self) -> None:
         if self._filtered:
             self._cursor = (self._cursor + 1) % len(self._filtered)
             self._redraw()
 
-    # 选中当前光标项并发布 Selected 消息
+    # 确认当前高亮项并发布 Selected 消息
     def select_current(self) -> None:
         if self._filtered:
-            self.post_message(self.Selected(self._filtered[self._cursor][0]))
+            self.post_message(self.Selected(self._mode, self._filtered[self._cursor][0]))
 
-    # 返回当前是否有可选项
+    # 检查是否存在可选条目
     def has_selection(self) -> bool:
         return len(self._filtered) > 0
 
+    # 挂载后立即绘制候选列表
     def on_mount(self) -> None:
         self._redraw()
 
-    # 渲染筛选后的命令列表，高亮当前光标项
+    # 绘制最多 5 条可见候选项与快捷键提示
     def _redraw(self) -> None:
         if not self._filtered:
-            self.update("[dim]  no matching commands[/dim]")
+            hint = "无匹配命令" if self._mode == "slash" else "无匹配文件"
+            self.update(f"[dim]  {hint}[/dim]")
             return
+        prefix = "/" if self._mode == "slash" else "@"
         lines: list[str] = []
-        for i, (name, desc) in enumerate(self._filtered):
-            desc_part = f"  [dim]{desc}[/dim]" if desc else ""
-            if i == self._cursor:
-                lines.append(f"  [bold cyan]❯ /{name}[/bold cyan]{desc_part}")
+        start = max(0, self._cursor - 2)
+        for idx, (name, desc) in enumerate(self._filtered[start : start + 5], start=start):
+            desc_part = f"  [dim]{escape(desc)}[/dim]" if desc else ""
+            if idx == self._cursor:
+                lines.append(f"  [bold #8CE8FF]▸ {prefix}{escape(name)}[/]{desc_part}")
             else:
-                lines.append(f"    [cyan]/{name}[/cyan]{desc_part}")
-        lines.append("[dim]  ↑↓ navigate   tab/enter select   esc dismiss[/dim]")
+                lines.append(f"    [#74A3E8]{prefix}{escape(name)}[/]{desc_part}")
+        lines.append("[dim]  ↑↓ 选择 · Tab/Enter 确认 · Esc 关闭[/dim]")
         self.update("\n".join(lines))
 
 
 class ChatTextArea(TextArea):
-    """支持 Enter 提交、Cmd/Shift/Alt+Enter 换行的多行聊天输入框。"""
-
-    DEFAULT_CSS = """
-    ChatTextArea {
-        height: auto;
-        min-height: 3;
-        max-height: 12;
-        border: round $surface-lighten-2;
-        background: $background;
-        padding: 0 1;
-        margin: 1 2;
-        scrollbar-size-vertical: 1;
-    }
-    ChatTextArea:focus {
-        border: round $accent;
-        background: $background;
-    }
-    """
-
     session_id: str | None = None
 
-    # 子类自定义的提交消息，供宿主 App 监听
     class Submitted(Message):
-        # 保存提交时的会话与输入内容
+        # 携带提交时的会话 ID 与文本内容
         def __init__(self, area: ChatTextArea) -> None:
             self.text_area = area
             self.value = area.text
             self.session_id = area.session_id
             super().__init__()
 
-    # 输入内容以 / 开头且无空格时发布，query 为 / 之后的字符串（可为空串）；None 表示收起弹窗
     class SlashChanged(Message):
+        # 通知宿主更新或关闭 / 命令补全
         def __init__(self, query: str | None) -> None:
             self.query = query
             super().__init__()
 
-    # 文本变化时检测 / 前缀，通知宿主 App 更新自动补全弹窗
+    class MentionChanged(Message):
+        # 通知宿主更新或关闭 @ 文件补全
+        def __init__(self, query: str | None) -> None:
+            self.query = query
+            super().__init__()
+
+    # 检测输入开头的 / 命令与末尾的 @ 文件引用
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         text = self.text
-        if text.startswith("/") and " " not in text:
+        if text.startswith("/") and " " not in text and "\n" not in text:
             self.post_message(ChatTextArea.SlashChanged(query=text[1:]))
-        else:
-            self.post_message(ChatTextArea.SlashChanged(query=None))
+            return
+        self.post_message(ChatTextArea.SlashChanged(query=None))
 
-    # Enter 提交；↑↓/Tab/Esc 路由到自动补全弹窗；Cmd/Shift/Alt+Enter 插入换行；其余键交回 TextArea
+        if "\n" not in text:
+            token = text.rsplit(" ", 1)[-1]
+            if token.startswith("@") and len(token) >= 1:
+                self.post_message(ChatTextArea.MentionChanged(query=token[1:]))
+                return
+        self.post_message(ChatTextArea.MentionChanged(query=None))
+
+    # Enter 发送消息或确认补全；Shift/Alt/Super+Enter 与 Ctrl+J 换行
     async def _on_key(self, event: events.Key) -> None:
         key = event.key
-
         popup: SlashCompleteWidget | None = None
         try:
             popup = self.app.query_one(SlashCompleteWidget)
@@ -455,8 +269,11 @@ class ChatTextArea(TextArea):
             if popup is not None and popup.has_selection():
                 popup.select_current()
                 return
-            if not self.disabled and not self.read_only and self.text.strip():
-                self.post_message(self.Submitted(self))
+            if not self.disabled and not self.read_only:
+                if self.text.strip():
+                    self.post_message(self.Submitted(self))
+                else:
+                    self.post_message(self.Submitted(self))
             return
         if key in ("alt+enter", "shift+enter", "ctrl+j", "super+enter"):
             event.stop()
@@ -470,20 +287,21 @@ class ChatTextArea(TextArea):
                 event.prevent_default()
                 popup.move_up()
                 return
-            elif key == "down":
+            if key == "down":
                 event.stop()
                 event.prevent_default()
                 popup.move_down()
                 return
-            elif key == "tab":
+            if key == "tab":
                 event.stop()
                 event.prevent_default()
                 popup.select_current()
                 return
-            elif key == "escape":
+            if key == "escape":
                 event.stop()
                 event.prevent_default()
                 self.post_message(ChatTextArea.SlashChanged(query=None))
+                self.post_message(ChatTextArea.MentionChanged(query=None))
                 return
         await super()._on_key(event)
 
@@ -497,21 +315,21 @@ class WorkspaceRegisterScreen(ModalScreen[WorkspaceInfo | None]):
         max-width: 72;
         height: auto;
         padding: 1 2;
-        border: round $accent;
-        background: $surface;
+        border: round #6CC4DC;
+        background: #0B1018;
     }
     #workspace-form Input { margin: 1 0 0 0; }
     #workspace-form Horizontal { height: auto; margin: 1 0 0 0; }
     #workspace-form Button { margin-right: 1; }
-    #workspace-feedback { height: auto; color: $error; }
+    #workspace-feedback { height: auto; color: #E88294; }
     """
 
-    # 保存本次登记使用的后台连接
+    # 保存登记项目使用的后台连接
     def __init__(self, client: SocketClient) -> None:
         super().__init__()
         self._client = client
 
-    # 显示项目名称、已有目录和表单操作
+    # 挂载项目名称与目录路径输入表单
     def compose(self) -> ComposeResult:
         with Vertical(id="workspace-form"):
             yield Label("登记项目")
@@ -522,29 +340,29 @@ class WorkspaceRegisterScreen(ModalScreen[WorkspaceInfo | None]):
                 yield Button("登记", variant="primary", id="workspace-submit")
                 yield Button("取消", id="workspace-cancel")
 
-    # 将键盘焦点放到项目名称
+    # 挂载后聚焦项目名称输入框
     def on_mount(self) -> None:
         self.query_one("#workspace-name", Input).focus()
 
-    # 关闭登记表单
+    # 按 Esc 或取消关闭弹层
     def action_cancel(self) -> None:
         self.dismiss(None)
 
-    # 在名称中按 Enter 移到目录，在目录中按 Enter 提交
+    # 在名称栏按回车跳到路径栏，在路径栏按回车提交
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "workspace-name":
             self.query_one("#workspace-root", Input).focus()
         else:
             await self._register()
 
-    # 处理登记和取消按钮
+    # 响应登记与取消按钮
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "workspace-submit":
             await self._register()
         else:
             self.action_cancel()
 
-    # 由后台校验目录并登记项目
+    # 提交工作区登记请求并返回新项目信息
     async def _register(self) -> None:
         name = self.query_one("#workspace-name", Input).value.strip()
         root = self.query_one("#workspace-root", Input).value.strip()
@@ -565,388 +383,848 @@ class WorkspaceRegisterScreen(ModalScreen[WorkspaceInfo | None]):
             self.dismiss(result.workspace)
 
 
-class KamaTuiApp(App[None]):
-    """KamaClaude TUI：终端滚屏风格，实时展示 agent 执行过程。"""
+class WorkspacePickerScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "cancel", "关闭")]
+    DEFAULT_CSS = """
+    WorkspacePickerScreen { align: center middle; }
+    #picker-dialog {
+        width: 88%;
+        max-width: 78;
+        height: 75%;
+        max-height: 24;
+        padding: 1 2;
+        border: round #7F92D6;
+        background: #0B1018;
+    }
+    #picker-title { height: 1; text-style: bold; color: #E6F1FA; margin-bottom: 1; }
+    #session-list { height: 1fr; }
+    #session-status { height: auto; color: #6F87A6; margin-top: 1; }
+    """
 
-    TITLE = "KamaClaude"
+    # 初始化项目选择弹层，支持普通切换或绑定未归属会话
+    def __init__(
+        self,
+        workspaces: list[WorkspaceInfo],
+        *,
+        binding_session: bool = False,
+        error: str | None = None,
+    ) -> None:
+        super().__init__()
+        self._workspaces = workspaces
+        self._binding_session = binding_session
+        self._error = error
+
+    # 挂载项目列表与键盘操作提示
+    def compose(self) -> ComposeResult:
+        title = "将当前会话归入项目" if self._binding_session else "选择或登记项目"
+        hint = (
+            self._error
+            if self._error
+            else "↑↓ 选择 · Enter 确认 · Esc 关闭"
+        )
+        with Vertical(id="picker-dialog"):
+            yield Static(title, id="picker-title", markup=False)
+            yield OptionList(id="session-list")
+            yield Static(hint, id="session-status", markup=False)
+
+    # 填充项目选项并将焦点交给列表
+    def on_mount(self) -> None:
+        picker = self.query_one("#session-list", OptionList)
+        picker.add_option(Option("＋ 登记项目", id="workspace-register"))
+        if not self._binding_session:
+            picker.add_option(Option("未归属会话", id="workspace-legacy"))
+        for workspace in self._workspaces:
+            label = Text(f"{workspace.name}\n{workspace.root}")
+            picker.add_option(Option(label, id=workspace.workspace_id))
+        picker.highlighted = 0
+        picker.focus()
+
+    # 按 Esc 取消选择
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    # 选中任一项时返回其 ID
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(event.option_id)
+
+
+class SessionPickerScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "cancel", "关闭")]
+    DEFAULT_CSS = """
+    SessionPickerScreen { align: center middle; }
+    #picker-dialog {
+        width: 88%;
+        max-width: 82;
+        height: 78%;
+        max-height: 26;
+        padding: 1 2;
+        border: round #6CC4DC;
+        background: #0B1018;
+    }
+    #picker-title { height: 1; text-style: bold; color: #E6F1FA; margin-bottom: 1; }
+    #session-list { height: 1fr; }
+    #session-status { height: auto; color: #6F87A6; margin-top: 1; }
+    """
+
+    # 初始化会话选择弹层，展示当前工作区下的历史会话
+    def __init__(
+        self,
+        sessions: list[SessionListItem],
+        *,
+        scope_label: str,
+        error: str | None = None,
+    ) -> None:
+        super().__init__()
+        self._sessions = sessions
+        self._scope_label = scope_label
+        self._error = error
+
+    # 挂载会话列表与提示语
+    def compose(self) -> ComposeResult:
+        hint = self._error or f"{self._scope_label} · ↑↓ 选择会话 · Enter 打开 · Esc 关闭"
+        with Vertical(id="picker-dialog"):
+            yield Static(f"会话列表 · {self._scope_label}", id="picker-title", markup=False)
+            yield OptionList(id="session-list")
+            yield Static(hint, id="session-status", markup=False)
+
+    # 填充新建会话与历史会话条目
+    def on_mount(self) -> None:
+        picker = self.query_one("#session-list", OptionList)
+        picker.add_option(Option("＋ 新建会话", id="new"))
+        for session in self._sessions:
+            title = " ".join(session.title.split()) or session.session_id
+            state = "运行中" if session.busy else _STATUS_LABELS[session.status]
+            if session.mode == "one_shot":
+                state = f"一次性运行 · {state}"
+            label = Text(f"{title}\n{session.updated_at} · {state}")
+            picker.add_option(Option(label, id=session.session_id))
+        picker.highlighted = 0
+        picker.focus()
+
+    # 关闭会话选择弹层
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    # 返回用户选择的会话 ID 或 new
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(event.option_id)
+
+
+class KamaTuiApp(App[None]):
+    TITLE = "ShoreKeeper"
+    CSS = APP_CSS
+    ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
+        Binding("ctrl+q", "quit", "退出", priority=True),
         Binding("ctrl+p", "show_workspaces", "项目", priority=True),
         Binding("ctrl+o", "show_sessions", "会话列表", priority=True),
         Binding("ctrl+b", "bind_workspace", "归入项目", priority=True),
         Binding("ctrl+k", "show_knowledge", "记忆与知识库", priority=True),
         Binding("ctrl+e", "close_session", "结束会话", priority=True),
         Binding("ctrl+r", "reopen_session", "继续此会话", priority=True),
-        Binding("ctrl+q", "quit", "退出", priority=True),
+        Binding("ctrl+y", "copy_answer", "复制回答", priority=True),
+        Binding("ctrl+up", "session_prev", "上一会话", priority=True),
+        Binding("ctrl+down", "session_next", "下一会话", priority=True),
+        Binding("ctrl+u", "scroll_up", "上滚内容", priority=True),
+        Binding("ctrl+d", "scroll_down", "下滚内容", priority=True),
+        Binding("f4", "focus_approval", "审批", priority=True),
+        Binding("f6", "toggle_brand_animation", "字标流光", show=False),
     ]
-    CSS = """
-    Screen { background: $background; }
-    #header {
-        height: 1;
-        background: $surface;
-        color: $text;
-        padding: 0 1;
-    }
-    #log-view {
-        height: 1fr;
-        scrollbar-size-vertical: 1;
-        scrollbar-size-horizontal: 1;
-    }
-    #session-list { height: 1fr; margin: 1 2; }
-    #session-status { height: auto; padding: 0 2 1 2; }
-    #banner { padding: 1 2 0 2; }
-    Static.user-turn { color: $text; padding: 1 2 0 2; }
-    Static.run-header { color: $text-muted; padding: 1 2 0 2; }
-    Static.step-divider { color: $text-muted; padding: 0 2; }
-    Static.run-ok { color: green; padding: 0 2 1 2; }
-    Static.run-err { color: red; padding: 0 2 1 2; }
-    Static.usage { padding: 0 2; }
-    Static.log-line { padding: 0 2; }
-    """
 
-    _BANNER = (
-        "[bold cyan]"
-        "██╗  ██╗ █████╗ ███╗   ███╗ █████╗  ██████╗██╗      █████╗ ██╗   ██╗██████╗ ███████╗\n"
-        "██║ ██╔╝██╔══██╗████╗ ████║██╔══██╗██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██╔════╝\n"
-        "█████╔╝ ███████║██╔████╔██║███████║██║     ██║     ███████║██║   ██║██║  ██║█████╗  \n"
-        "██╔═██╗ ██╔══██║██║╚██╔╝██║██╔══██║██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝  \n"
-        "██║  ██╗██║  ██║██║ ╚═╝ ██║██║  ██║╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗\n"
-        "╚═╝  ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝╚═╝  ╚═╝ ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝\n"
-        "[/bold cyan]"
-        "[dim]  输入消息开始对话  ·  键入 / 查看命令[/dim]"
+    _COLUMNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+        (COL_LEFT, ("#p-status", "#p-sessions", "#p-memory")),
+        (COL_MAIN, ("#content", "#input-panel")),
+        (COL_RIGHT, ("#p-tasks", "#p-changes", "#p-mcp", "#p-skills")),
     )
 
-    # 初始化连接参数和 TUI 内部状态
-    def __init__(self, host: str, port: int, replay_run_id: str | None = None) -> None:
+    # 初始化终端工作台状态、侧栏面板与对话追踪表
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        replay_run_id: str | None = None,
+        *,
+        static_art: bool = False,
+    ) -> None:
         super().__init__()
         self._host = host
         self._port = port
         self._replay_run_id = replay_run_id
+        self._static_art = static_art
+
+        self.p_status = StatusPanel()
+        self.p_sessions = SessionsPanel()
+        self.p_memory = MemoryProgressPanel()
+        self.p_tasks = TasksPanel()
+        self.p_changes = ChangesPanel()
+        self.p_mcp = McpPanel()
+        self.p_skills = SkillsPanel()
+        self.approval = ApprovalPane()
+
         self._client: SocketClient | None = None
-        self._current_llm: LLMStreamBlock | None = None
-        self._pending_tool_blocks: dict[str, ToolCallBlock] = {}
-        self._pending_permission_blocks: dict[str, PermissionBlock] = {}
-        self._permission_selects: dict[str, PermissionSelect] = {}
-        self._run_sessions: dict[str, str] = {}
+        self._state = "connecting"
+        self._model = ""
+        self._run_start: float | None = None
+        self._flash_msg: str | None = None
+
+        self._workspace: WorkspaceInfo | None = None
+        self._workspaces: list[WorkspaceInfo] = []
         self._session_id: str | None = None
         self._session_mode: SessionMode | None = None
         self._session_status: SessionStatus | None = None
-        self._workspace: WorkspaceInfo | None = None
-        self._workspace_choices: dict[str, WorkspaceInfo] = {}
-        self._showing_workspaces = False
-        self._session_to_bind: str | None = None
-        self._connected_before = False
+        self._session_rows: list[SessionListItem] = []
+        self._drafts: dict[str, str] = {}
+        self._run_sessions: dict[str, str] = {}
         self._opening_events: list[dict[str, Any]] | None = None
         self._receiving_replay = False
         self._busy = False
-        self._last_context_pct: float = 0.0
+        self._last_context_pct = 0.0
+
+        self._current_llm: AnswerBlock | None = None
+        self._tool_group: ToolGroup | None = None
+        self._tool_group_started = 0.0
+        self._pending_tools: dict[str, tuple[ToolCall, ToolGroup | ToolRow]] = {}
+        self._pending_tool_blocks: dict[str, ToolRow] = {}
+        self._pending_permissions: dict[str, dict[str, Any]] = {}
+        self._subagent_blocks: dict[str, SubagentBlock] = {}
+        self._subagent_start_times: dict[str, float] = {}
+        self._last_answer = ""
+        self._transcript: list[str] = []
         self._slash_items: list[tuple[str, str]] = []
-        self._subagent_run_ids: dict[str, str] = {}  # child run_id -> description
-        self._subagent_start_times: dict[str, float] = {}  # child run_id -> start time
+        self._file_items: list[tuple[str, str]] = []
 
-    # 创建会话列表、聊天区域与快捷键提示
+    # 挂载三栏工作台、审批区、常驻输入框与自定义底栏
     def compose(self) -> ComposeResult:
-        yield Label("[bold]KamaClaude[/bold]  [dim]connecting...[/dim]", id="header")
-        yield OptionList(id="session-list", disabled=True)
-        yield Static("正在连接后台…", id="session-status", markup=False)
-        yield VerticalScroll(id="log-view")
-        yield ChatTextArea(id="prompt", show_line_numbers=False)
-        yield Footer()
+        with Horizontal(id="body", classes="compact"):
+            with Vertical(id="side"):
+                yield self.p_status
+                yield self.p_sessions
+                yield self.p_memory
+            with Vertical(id="main"):
+                yield Static("ShoreKeeper · 连接中", id="compact-bar", markup=False)
+                with Vertical(id="content", classes="panel"):
+                    yield VerticalScroll(id="log-view")
+                    yield self.approval
+                with Vertical(id="input-panel", classes="panel"):
+                    yield ChatTextArea(
+                        id="prompt",
+                        show_line_numbers=False,
+                        placeholder="输入任务回车发送 · / 命令 · @ 引用文件 · Shift+Enter 换行",
+                    )
+            with Vertical(id="aside"):
+                yield self.p_tasks
+                yield self.p_changes
+                yield self.p_mcp
+                yield self.p_skills
+        yield Static("", id="hints")
 
-    # 启动连接任务并显示会话选择界面
+    # 注册守岸人主题、着色三栏边框、挂载欢迎页并启动连接协程
     def on_mount(self) -> None:
+        self.register_theme(SHOREKEEPER_THEME)
+        self.theme = "shorekeeper"
+        content = self.query_one("#content", Vertical)
+        content.border_title = "内容"
+        content.border_subtitle = f"v{kama_claude.__version__}"
+        self.query_one("#input-panel", Vertical).border_title = "›"
+        self._paint_borders()
+        self._apply_width(self.size.width)
+
+        self.p_tasks.refresh_view()
+        self.p_changes.refresh_view()
+        self.p_mcp.refresh_view()
+        self.p_skills.refresh_view()
+        self.p_sessions.refresh_view()
+        self.p_memory.refresh_view()
         self._slash_items = self._build_slash_items()
-        self._display_sessions(True)
-        self.run_worker(self._socket_loop(), exclusive=True, name="socket")
+        self._refresh_file_items()
+        self._mount_splash()
+
         prompt = self.query_one("#prompt", ChatTextArea)
         prompt.disabled = True
+        self._refresh_chrome()
+        self.run_worker(self._socket_loop(), exclusive=True, name="socket")
+        self.set_interval(1.0, self._tick)
 
-    # 构建斜杠命令候选列表：内建命令 + 所有已注册 skill
+    # 按左中右三栏为边框和标题赋予语义色
+    def _paint_borders(self) -> None:
+        for color, selectors in self._COLUMNS:
+            for selector in selectors:
+                node = self.query_one(selector)
+                node.styles.border = ("round", color)
+                node.styles.border_title_color = color
+                node.styles.border_subtitle_color = color
+
+    # 宽屏展示三栏，窄屏折叠两侧栏并显示顶部紧凑状态条
+    def _apply_width(self, width: int) -> None:
+        self.query_one("#body", Horizontal).set_class(width < _WIDE_COLUMNS, "compact")
+        self._refresh_hints(width)
+
+    # 终端缩放时同步切换布局与底部提示栏
+    def on_resize(self, event: events.Resize) -> None:
+        self._apply_width(event.size.width)
+
+    # 每秒刷新运行中计时器
+    def _tick(self) -> None:
+        if self._state == "running" and self._run_start is not None:
+            self._refresh_chrome()
+
+    # 刷新左侧状态面板、顶部紧凑条和底部快捷键契约栏
+    def _refresh_chrome(self) -> None:
+        workspace_name = self._workspace.name if self._workspace is not None else "未归属会话"
+        elapsed = (
+            int(time.monotonic() - self._run_start)
+            if self._state == "running" and self._run_start is not None
+            else None
+        )
+        if self.p_status.is_mounted:
+            self.p_status.render_status(
+                workspace=workspace_name,
+                model=self._model,
+                state=self._state,
+                elapsed_s=elapsed,
+                flash=self._flash_msg,
+            )
+        try:
+            compact = self.query_one("#compact-bar", Static)
+        except NoMatches:
+            return
+        state_text = f"运行中 {elapsed}s" if elapsed is not None else self._state_label()
+        session_part = f" · {self._session_id[:8]}" if self._session_id else ""
+        pct_part = f" · ctx {self._last_context_pct * 100:.0f}%"
+        compact.update(f"ShoreKeeper · {workspace_name} · {state_text}{session_part}{pct_part}")
+        self._refresh_hints()
+
+    # 返回当前状态的中文标签
+    def _state_label(self) -> str:
+        return {
+            "connecting": "连接中",
+            "disconnected": "连接断开",
+            "ready": "就绪",
+            "running": "运行中",
+            "approval": "等待审批",
+            "closed": "已结束",
+            "read only": "只读历史",
+            "replay": "回放",
+            "failed": "执行失败",
+        }.get(self._state, self._state)
+
+    # 更新底部单行快捷键与上下文占比条
+    def _refresh_hints(self, width: int | None = None) -> None:
+        try:
+            hints = self.query_one("#hints", Static)
+        except NoMatches:
+            return
+        narrow = (width if width is not None else self.size.width) < _WIDE_COLUMNS
+        base = _HINTS_NARROW if narrow else _HINTS_WIDE
+        pct = self._last_context_pct
+        bar = "▓" if pct >= 0.85 else ("▒" if pct >= 0.60 else "░")
+        line = Text(base, style=S_STRUCT, no_wrap=True, overflow="ellipsis")
+        line.append(
+            f"   {bar} {pct * 100:.0f}%",
+            style=S_WARN if pct >= 0.6 else S_STRUCT,
+        )
+        hints.update(line)
+
+    # 在状态面板短暂闪现操作反馈
+    def _flash(self, message: str) -> None:
+        self._flash_msg = message
+        self._refresh_chrome()
+        self.set_timer(2.5, self._clear_flash)
+
+    # 清除临时状态闪现
+    def _clear_flash(self) -> None:
+        self._flash_msg = None
+        self._refresh_chrome()
+
+    # 在空会话的内容区挂载高清守岸人欢迎页
+    def _mount_splash(self) -> None:
+        view = self.query_one("#log-view", VerticalScroll)
+        if not view.query(ShoreKeeperBranding):
+            view.mount(ShoreKeeperBranding(static_art=self._static_art, id="start-brand"))
+
+    # 有真实内容进入对话流时移除欢迎页
+    def _clear_splash(self) -> None:
+        for brand in self.query_one("#log-view", VerticalScroll).query(ShoreKeeperBranding):
+            brand.remove()
+
+    # 按 F6 切换当前可见欢迎页的字标流光动效
+    def action_toggle_brand_animation(self) -> None:
+        for brand in self.query(ShoreKeeperBranding):
+            if brand.display and brand.visible:
+                brand.toggle_animation()
+                return
+
+    # 按 F4 将焦点切回审批面板
+    def action_focus_approval(self) -> None:
+        if self.approval.has_class("-open"):
+            self.approval.focus()
+
+    # 构建 / 斜杠命令候选清单（内建命令 + Skills）
     def _build_slash_items(self) -> list[tuple[str, str]]:
-        items = [("compact", "compress context window"), ("knowledge", "打开记忆与知识库")]
+        items: list[tuple[str, str]] = [
+            ("workspace", "切换或登记项目 (^p)"),
+            ("resume", "选择历史会话 (^o)"),
+            ("new", "开启新会话"),
+            ("clear", "清空并开启新会话"),
+            ("knowledge", "打开记忆与知识库 (^k)"),
+            ("compact", "压缩当前上下文"),
+            ("about", "查看角色、模型与会话信息"),
+            ("mcp", "查看已连接的 MCP 服务"),
+            ("help", "列出所有可用命令"),
+        ]
         if self._workspace is not None and self._session_id is not None:
-            items.append(("notes", "查看当前会话笔记"))
+            items.insert(5, ("notes", "查看当前会话笔记"))
         workspace_root = Path(self._workspace.root) if self._workspace is not None else None
         try:
             loader = SkillLoader(workspace_root=workspace_root)
             for skill in loader.list_all_skills():
                 desc = skill.description.splitlines()[0] if skill.description else ""
-                if len(desc) > 60:
-                    desc = desc[:57] + "..."
-                items.append((skill.name, desc))
+                items.append((skill.name, _preview(desc, 56)))
         except Exception:
             pass
         return items
 
-    # 根据 / 前缀查询字符串挂载、更新或移除自动补全弹窗
-    def on_chat_text_area_slash_changed(self, event: ChatTextArea.SlashChanged) -> None:
-        query = event.query
-        if query is None or not self._can_send():
-            try:
-                self.query_one(SlashCompleteWidget).remove()
-            except NoMatches:
-                pass
-            return
-        try:
-            popup = self.query_one(SlashCompleteWidget)
-            popup.set_query(query)
-        except NoMatches:
-            popup = SlashCompleteWidget(self._slash_items)
-            self.mount(popup, before="#prompt")
-            popup.set_query(query)
+    # 刷新当前工作区可供 @ 引用的文件路径列表
+    def _refresh_file_items(self) -> None:
+        root = Path(self._workspace.root) if self._workspace is not None else Path.cwd()
+        self._file_items = [(rel, "文件") for rel in _scan_workspace_files(root)]
 
-    # 用户选中自动补全项后将 /{name} 填入输入框并移除弹窗
-    def on_slash_complete_widget_selected(self, event: SlashCompleteWidget.Selected) -> None:
+    # 判断当前输入框是否可发送消息（包括未建会话时自动建会话）
+    def _can_send(self) -> bool:
+        if (
+            self._client is None
+            or self._receiving_replay
+            or self._busy
+            or self._pending_permissions
+        ):
+            return False
+        if self._session_id is None:
+            return True
+        return self._session_mode == "chat" and self._session_status != "closed"
+
+    # 根据当前状态同步输入框可用性、边框标题和状态栏
+    def _refresh_chat(self) -> None:
         prompt = self._prompt()
-        if prompt is not None and self._can_send():
-            prompt.text = f"/{event.skill_name} "
-            prompt.move_cursor(prompt.document.end)
+        if prompt is None:
+            return
+        can_send = self._can_send()
+        prompt.session_id = self._session_id
+        prompt.disabled = not can_send
+        prompt.read_only = not can_send
+        if not can_send:
+            self._remove_popup()
+
+        input_panel = self.query_one("#input-panel", Vertical)
+        if self._client is None:
+            self._state = "disconnected"
+            input_panel.border_title = "› 后台未连接"
+        elif self._receiving_replay:
+            self._state = "replay"
+            input_panel.border_title = "› 回放模式"
+        elif self._session_mode == "one_shot":
+            self._state = "read only"
+            input_panel.border_title = "› 一次性运行 · 只读历史"
+        elif self._session_status == "closed":
+            self._state = "closed"
+            input_panel.border_title = "› 会话已结束 · Ctrl+R 继续"
+        elif self._pending_permissions:
+            self._state = "approval"
+            input_panel.border_title = "› 等待审批 · 草稿已保留"
+        elif self._busy:
+            self._state = "running"
+            input_panel.border_title = "› 运行中…"
+        else:
+            self._state = "ready"
+            input_panel.border_title = "›"
+
+        self._refresh_chrome()
+        if (
+            can_send
+            and self.screen is self.screen_stack[0]
+            and not isinstance(self.focused, CitationList)
+        ):
+            prompt.focus()
+
+    # 移除当前挂载的命令或文件补全弹窗
+    def _remove_popup(self) -> None:
         try:
             self.query_one(SlashCompleteWidget).remove()
         except NoMatches:
             pass
 
-    # 根据连接、会话和审批状态判断输入框能否提交
-    def _can_send(self) -> bool:
-        return (
-            self._client is not None
-            and self._session_id is not None
-            and self._session_mode == "chat"
-            and self._session_status != "closed"
-            and not self._busy
-            and not self._permission_selects
-        )
+    # 响应 / 输入前缀变化，展示或隐藏命令补全弹窗
+    def on_chat_text_area_slash_changed(self, event: ChatTextArea.SlashChanged) -> None:
+        if event.query is None or not self._can_send():
+            try:
+                popup = self.query_one(SlashCompleteWidget)
+                if popup.mode == "slash":
+                    popup.remove()
+            except NoMatches:
+                pass
+            return
+        self._show_popup("slash", self._slash_items, event.query)
 
-    # 根据当前界面和会话状态显示可执行的快捷键
-    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if isinstance(self.screen, KnowledgeScreen) and action in {
-            "show_workspaces", "show_sessions", "bind_workspace", "show_knowledge",
-            "close_session", "reopen_session",
-        }:
-            return False
-        if action == "show_knowledge":
-            return (
-                self._client is not None
-                and not self._showing_workspaces
-                and not isinstance(self.screen, WorkspaceRegisterScreen)
-            )
-        if action in {"show_sessions", "show_workspaces"}:
-            return self._client is not None and not isinstance(self.screen, WorkspaceRegisterScreen)
-        if action == "bind_workspace":
-            return (
-                self._client is not None
-                and self._workspace is None
-                and self._session_id is not None
-                and not self._busy
-            )
-        if action == "close_session":
-            return self._can_send()
-        if action == "reopen_session":
-            return self._session_id is not None and self._session_mode == "chat" and (
-                self._session_status == "closed"
-            )
-        return super().check_action(action, parameters)
+    # 响应 @ 输入前缀变化，展示或隐藏工作区文件补全弹窗
+    def on_chat_text_area_mention_changed(self, event: ChatTextArea.MentionChanged) -> None:
+        if event.query is None or not self._can_send() or not self._file_items:
+            try:
+                popup = self.query_one(SlashCompleteWidget)
+                if popup.mode == "file":
+                    popup.remove()
+            except NoMatches:
+                pass
+            return
+        self._show_popup("file", self._file_items, event.query)
 
-    # 切换会话选择与聊天日志的显示区域
-    def _display_sessions(self, show: bool) -> None:
-        self.query_one("#session-list").display = show
-        self.query_one("#session-status").display = show
-        self.query_one("#log-view").display = not show
-        self.query_one("#prompt").display = not show
-        self.refresh_bindings()
-
-    # 移除旧会话的日志、输入及审批控件
-    async def _clear_chat(self) -> None:
-        self._session_id = None
-        self._session_mode = None
-        self._session_status = None
-        self._busy = False
-        self._last_context_pct = 0.0
-        self._current_llm = None
-        self._pending_tool_blocks.clear()
-        self._pending_permission_blocks.clear()
-        self._permission_selects.clear()
-        self._subagent_run_ids.clear()
-        self._subagent_start_times.clear()
-        prompt = self.query_one("#prompt", ChatTextArea)
-        prompt.session_id = None
-        prompt.text = ""
-        prompt.disabled = True
-        await self.query(PermissionSelect).remove()
-        await self.query(SlashCompleteWidget).remove()
-        await self.query_one("#log-view", VerticalScroll).remove_children()
-
-    # 打开项目列表供用户选择或登记
-    async def action_show_workspaces(self) -> None:
-        await self._show_workspaces()
-
-    # 打开与当前项目和会话关联的知识库管理界面
-    def action_show_knowledge(self) -> None:
-        self._show_knowledge()
-
-    # 打开知识库、当前会话笔记或答复中的引用
-    def _show_knowledge(
-        self, citation: dict[str, Any] | None = None,
-        *, initial_view: Literal["memories", "notes"] = "memories",
+    # 挂载或刷新补全弹窗到输入面板上方
+    def _show_popup(
+        self,
+        mode: Literal["slash", "file"],
+        items: list[tuple[str, str]],
+        query: str,
     ) -> None:
-        if self._client is not None:
-            self.push_screen(KnowledgeScreen(
-                self._client, self._workspace, self._session_id,
-                citation=citation, initial_view=initial_view,
-            ))
+        try:
+            popup = self.query_one(SlashCompleteWidget)
+            if popup.mode != mode:
+                popup.remove()
+                raise NoMatches
+            popup.set_query(query)
+        except NoMatches:
+            popup = SlashCompleteWidget(items, mode=mode)
+            self.query_one("#main", Vertical).mount(popup, before="#input-panel")
+            popup.set_query(query)
 
-    # 为当前未归属的会话打开项目选择
+    # 将选中的命令或文件路径填回输入框
+    def on_slash_complete_widget_selected(self, event: SlashCompleteWidget.Selected) -> None:
+        prompt = self._prompt()
+        if prompt is not None and self._can_send():
+            if event.mode == "slash":
+                prompt.text = f"/{event.value} "
+            else:
+                head, sep, _ = prompt.text.rpartition(" ")
+                prefix = f"{head} " if sep else ""
+                prompt.text = f"{prefix}@{event.value} "
+            prompt.move_cursor(prompt.document.end)
+        self._remove_popup()
+
+    # 拦截审批按键及左栏会话快速选择取消键
+    async def on_key(self, event: events.Key) -> None:
+        if self.screen is not self.screen_stack[0]:
+            return
+        if self.approval.has_class("-open"):
+            if event.key == "pageup":
+                self.query_one("#approval-preview", VerticalScroll).scroll_page_up(animate=False)
+                event.stop()
+                return
+            if event.key == "pagedown":
+                self.query_one("#approval-preview", VerticalScroll).scroll_page_down(animate=False)
+                event.stop()
+                return
+            if not isinstance(self.focused, (ToolRow, ToolGroup, SubagentBlock)):
+                if self.approval.process_key(event.key):
+                    event.stop()
+                    return
+        if event.key == "escape" and self.p_sessions.picking:
+            self.p_sessions.set_picking(False)
+            event.stop()
+
+    # 打开项目切换与登记弹层
+    async def action_show_workspaces(self) -> None:
+        await self._open_workspace_picker(binding_session=False)
+
+    # 将当前未归属会话归入已登记项目
     async def action_bind_workspace(self) -> None:
         if self._workspace is None and self._session_id is not None and not self._busy:
-            await self._show_workspaces(self._session_id)
+            await self._open_workspace_picker(binding_session=True)
 
-    # 以项目列表替换会话选择界面
-    async def _show_workspaces(
-        self, session_to_bind: str | None = None, *, legacy_if_empty: bool = False,
-    ) -> None:
+    # 拉取最新项目列表并弹出项目选择器
+    async def _open_workspace_picker(self, *, binding_session: bool) -> None:
         client = self._client
-        if client is None:
+        if client is None or self.screen is not self.screen_stack[0]:
             return
-        self._showing_workspaces = True
-        self._session_to_bind = session_to_bind
-        picker = self.query_one("#session-list", OptionList)
-        status = self.query_one("#session-status", Static)
-        picker.disabled = True
-        self._display_sessions(True)
-        await self._clear_chat()
-        self._update_header("projects")
-        status.update("正在读取项目…")
-        picker.clear_options()
-        picker.add_option(Option("登记项目", id="workspace-register"))
-        picker.add_option(Option("未归属会话", id="workspace-legacy"))
-        self._workspace_choices.clear()
+        error: str | None = None
         try:
             result = WorkspaceListResult.model_validate(
                 await client.send_command("workspace.list", {})
             )
+            self._workspaces = result.workspaces
         except (IpcError, OSError, ValueError) as exc:
-            status.update(f"读取项目列表失败。{exc}")
-        else:
-            if legacy_if_empty and not result.workspaces:
-                await self.action_show_sessions()
-                return
-            for workspace in result.workspaces:
-                self._workspace_choices[workspace.workspace_id] = workspace
-                label = Text(f"{workspace.name}\n{workspace.root}")
-                picker.add_option(Option(label, id=workspace.workspace_id))
-            if session_to_bind is None:
-                status.update("↑↓ 选择项目 · Enter 打开")
-            else:
-                status.update("↑↓ 选择目标项目 · Enter 将会话归入该项目")
-        picker.disabled = False
-        picker.highlighted = 0
-        picker.focus()
+            error = f"读取项目列表失败。{exc}"
+        # 接收项目弹层结果并启动后台切换任务
+        def on_choice(choice: str | None) -> None:
+            self.run_worker(
+                self._handle_workspace_choice(choice, binding_session=binding_session),
+                name="workspace_choice",
+            )
 
-    # 更新项目列表以显示刚登记的目录
-    async def _workspace_registered(self, workspace: WorkspaceInfo | None) -> None:
-        if workspace is not None:
-            await self._show_workspaces(self._session_to_bind)
-            picker = self.query_one("#session-list", OptionList)
-            if workspace.workspace_id in self._workspace_choices:
-                picker.highlighted = picker.get_option_index(workspace.workspace_id)
+        self.push_screen(
+            WorkspacePickerScreen(
+                self._workspaces, binding_session=binding_session, error=error,
+            ),
+            on_choice,
+        )
 
-    # 解释项目选择并提交用户明确选择的会话归属
-    async def _select_workspace(self, client: SocketClient, option_id: str) -> None:
-        if option_id == "workspace-register":
-            self.push_screen(WorkspaceRegisterScreen(client), self._workspace_registered)
+    # 处理项目选择器返回的结果
+    async def _handle_workspace_choice(
+        self,
+        choice: str | None,
+        *,
+        binding_session: bool,
+    ) -> None:
+        client = self._client
+        if choice is None or client is None:
             return
-        if option_id == "workspace-legacy":
+        if choice == "workspace-register":
+            # 接收新登记的项目并在后台切换或绑定
+            def on_registered(ws: WorkspaceInfo | None) -> None:
+                self.run_worker(
+                    self._after_workspace_registered(ws, binding_session=binding_session),
+                    name="workspace_registered",
+                )
+
+            self.push_screen(WorkspaceRegisterScreen(client), on_registered)
+            return
+        if choice == "workspace-legacy":
             self._workspace = None
-        else:
-            workspace = self._workspace_choices[option_id]
-            if self._session_to_bind is not None:
+            await self._reset_to_home()
+            await self._refresh_sessions()
+            self._refresh_file_items()
+            self._slash_items = self._build_slash_items()
+            self._refresh_chat()
+            return
+        target = next((ws for ws in self._workspaces if ws.workspace_id == choice), None)
+        if target is None:
+            return
+        if binding_session and self._session_id is not None:
+            session_id = self._session_id
+            try:
                 await client.send_command(
                     "session.bind_workspace",
-                    {"session_id": self._session_to_bind, "workspace_id": workspace.workspace_id},
+                    {"session_id": session_id, "workspace_id": target.workspace_id},
                 )
-            self._workspace = workspace
-        await self.action_show_sessions()
+            except (IpcError, OSError) as exc:
+                self._append_event(SYM["error"], Text(f"归入项目失败。{exc}", style=S_ERROR))
+                return
+            self._workspace = target
+            self._refresh_file_items()
+            self._slash_items = self._build_slash_items()
+            await self._refresh_sessions()
+            await self._refresh_memory_summary()
+            self._refresh_chat()
+            self._flash(f"已归入 {target.name}")
+            return
 
-    # 拉取会话列表并把键盘焦点交给列表
+        self._workspace = target
+        await self._reset_to_home()
+        await self._refresh_sessions()
+        self._refresh_file_items()
+        self._slash_items = self._build_slash_items()
+        await self._refresh_memory_summary()
+        self._refresh_chat()
+
+    # 新项目登记成功后自动切入或绑定该项目
+    async def _after_workspace_registered(
+        self,
+        workspace: WorkspaceInfo | None,
+        *,
+        binding_session: bool,
+    ) -> None:
+        if workspace is None:
+            return
+        self._workspaces.append(workspace)
+        await self._handle_workspace_choice(workspace.workspace_id, binding_session=binding_session)
+
+    # 打开会话选择弹层
     async def action_show_sessions(self) -> None:
         client = self._client
-        if client is None:
+        if client is None or self.screen is not self.screen_stack[0]:
             return
-        self._showing_workspaces = False
-        self._session_to_bind = None
-        picker = self.query_one("#session-list", OptionList)
-        status = self.query_one("#session-status", Static)
-        picker.disabled = True
-        self._display_sessions(True)
-        await self._clear_chat()
-        self._update_header("sessions")
-        status.update("正在读取会话…")
-        picker.clear_options()
-        scope = self._workspace.name if self._workspace else "未归属会话"
-        picker.add_option(Option("新建会话", id="new"))
-        workspace_id = self._workspace.workspace_id if self._workspace else None
-        try:
-            result = SessionListResult.model_validate(
-                await client.send_command("session.list", {"workspace_id": workspace_id})
-            )
-        except (IpcError, OSError, ValueError) as exc:
-            status.update(f"读取会话列表失败。{exc}")
-        else:
-            for session in result.sessions:
-                title = " ".join(session.title.split()) or session.session_id
-                state = "运行中" if session.busy else _STATUS_LABELS[session.status]
-                if session.mode == "one_shot":
-                    state = f"一次性运行 · {state}"
-                label = Text(f"{title}\n{session.updated_at} · {state}")
-                picker.add_option(Option(label, id=session.session_id))
-            status.update(f"{scope} · ↑↓ 选择会话 · Enter 打开 · Ctrl+P 项目")
-        picker.disabled = False
-        picker.highlighted = 0
-        picker.focus()
+        error = await self._refresh_sessions()
+        scope_label = self._workspace.name if self._workspace is not None else "未归属会话"
+        # 接收会话弹层选择并在后台打开对应会话
+        def on_session(choice: str | None) -> None:
+            self.run_worker(self._handle_session_choice(choice), name="session_choice")
 
-    # 打开选中的旧会话，或按显式选择建立新聊天
+        self.push_screen(
+            SessionPickerScreen(self._session_rows, scope_label=scope_label, error=error),
+            on_session,
+        )
+
+    # 处理会话选择器或左侧栏选中的会话
+    async def _handle_session_choice(self, session_id: str | None) -> None:
+        client = self._client
+        if session_id is None or client is None:
+            return
+        if session_id == "new":
+            await self._start_new_session(client)
+            return
+        try:
+            await self._open_session(client, session_id)
+        except (IpcError, OSError, ValueError) as exc:
+            self._append_event(SYM["error"], Text(f"打开会话失败。{exc}", style=S_ERROR))
+            self._refresh_chat()
+
+    # 响应左栏会话列表鼠标点击
+    async def on_sessions_panel_session_selected(
+        self, event: SessionsPanel.SessionSelected,
+    ) -> None:
+        if not self._receiving_replay and event.session_id != self._session_id:
+            self.p_sessions.set_picking(False)
+            await self._handle_session_choice(event.session_id)
+
+    # 快捷键向上选择左栏历史会话
+    def action_session_prev(self) -> None:
+        if self.screen is self.screen_stack[0] and self.p_sessions.rows:
+            self.p_sessions.set_picking(True)
+            self.p_sessions.move(-1)
+
+    # 快捷键向下选择左栏历史会话
+    def action_session_next(self) -> None:
+        if self.screen is self.screen_stack[0] and self.p_sessions.rows:
+            self.p_sessions.set_picking(True)
+            self.p_sessions.move(1)
+
+    # 向上翻页滚动内容区
+    def action_scroll_up(self) -> None:
+        if self.screen is self.screen_stack[0]:
+            self.query_one("#log-view", VerticalScroll).scroll_page_up(animate=False)
+
+    # 向下翻页滚动内容区
+    def action_scroll_down(self) -> None:
+        if self.screen is self.screen_stack[0]:
+            self.query_one("#log-view", VerticalScroll).scroll_page_down(animate=False)
+
+    # 复制最后一条助手回答到系统剪贴板或通过 OSC 52 发送
+    def action_copy_answer(self) -> None:
+        if not self._last_answer:
+            self._flash("没有可复制的回答")
+            return
+        self._copy_to_clipboard(self._last_answer, f"已复制 {len(self._last_answer)} 字")
+
+    # 执行系统剪贴板写入并在不可用时回退 OSC 52
+    def _copy_to_clipboard(self, text: str, ok_msg: str) -> None:
+        try:
+            used = clipboard.copy_text(text)
+        except Exception as exc:
+            self._flash(f"复制失败: {exc}")
+            return
+        if used is None:
+            self.copy_to_clipboard(text)
+            self._flash("已发送 OSC 52")
+        else:
+            self._flash(ok_msg)
+
+    # 打开记忆与知识库管理弹窗
+    def action_show_knowledge(self) -> None:
+        self._show_knowledge()
+
+    # 按指定初始视图或来源引用打开知识库弹窗
+    def _show_knowledge(
+        self,
+        citation: dict[str, Any] | None = None,
+        *,
+        initial_view: Literal["memories", "notes"] = "memories",
+    ) -> None:
+        if self._client is not None and self.screen is self.screen_stack[0]:
+            # 关闭知识库后刷新侧栏记忆授权摘要
+            def on_closed(_: None) -> None:
+                self.run_worker(self._refresh_memory_summary(), name="memory_summary")
+
+            self.push_screen(
+                KnowledgeScreen(
+                    self._client,
+                    self._workspace,
+                    self._session_id,
+                    citation=citation,
+                    initial_view=initial_view,
+                ),
+                on_closed,
+            )
+
+    # 点击回复中的引用条目时打开对应出处
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if isinstance(event.option_list, CitationList):
             self._show_knowledge(event.option_list.citations[event.option_index])
-            return
-        client = self._client
-        session_id = event.option_id
-        if client is None or session_id is None or event.option_list.disabled:
-            return
-        picker = event.option_list
-        picker.disabled = True
-        status = self.query_one("#session-status", Static)
-        if self._showing_workspaces:
-            try:
-                await self._select_workspace(client, session_id)
-            except (IpcError, OSError, ValueError) as exc:
-                status.update(f"打开项目失败。{exc}")
-            finally:
-                picker.disabled = False
-            return
-        status.update("正在打开会话…")
-        try:
-            if session_id == "new":
-                params = {"mode": "chat"}
-                if self._workspace is not None:
-                    params["workspace_id"] = self._workspace.workspace_id
-                created = await client.send_command("session.create", params)
-                session_id = str(created["session_id"])
-            await self._open_session(client, session_id)
-        except (IpcError, OSError, ValueError) as exc:
-            status.update(f"打开会话失败。{exc}")
-        finally:
-            picker.disabled = False
-            if picker.display:
-                picker.focus()
 
-    # 读取历史快照，在同一视图继续接收该会话的事件
+    # 结束当前聊天会话
+    async def action_close_session(self) -> None:
+        if self._session_id is not None and self._can_send():
+            await self._change_session_status("session.close")
+
+    # 重新打开已结束的聊天会话
+    async def action_reopen_session(self) -> None:
+        if self._session_mode == "chat" and self._session_status == "closed":
+            await self._change_session_status("session.reopen")
+
+    # 调用会话状态切换命令并在出错时记录台账提示
+    async def _change_session_status(self, method: str) -> None:
+        if self._client is None or self._session_id is None:
+            return
+        try:
+            await self._client.send_command(method, {"session_id": self._session_id})
+        except (IpcError, OSError) as exc:
+            self._append_event(SYM["error"], Text(f"更新会话状态失败。{exc}", style=S_ERROR))
+
+    # 创建新聊天会话并切换到清爽的像素欢迎页
+    async def _start_new_session(self, client: SocketClient) -> str:
+        params: dict[str, Any] = {"mode": "chat"}
+        if self._workspace is not None:
+            params["workspace_id"] = self._workspace.workspace_id
+        created = await client.send_command("session.create", params)
+        session_id = str(created["session_id"])
+        await self._open_session(client, session_id)
+        return session_id
+
+    # 清空当前会话并回到无活动会话的欢迎页状态
+    async def _reset_to_home(self) -> None:
+        await self._clear_chat()
+        self._mount_splash()
+
+    # 清理当前会话日志、暂存草稿并重置各运行面板
+    async def _clear_chat(self) -> None:
+        prompt = self._prompt()
+        if prompt is not None and self._session_id is not None:
+            if prompt.text:
+                self._drafts[self._session_id] = prompt.text
+            else:
+                self._drafts.pop(self._session_id, None)
+        self._session_id = None
+        self._session_mode = None
+        self._session_status = None
+        self._busy = False
+        self._run_start = None
+        self._last_context_pct = 0.0
+        self._current_llm = None
+        self._tool_group = None
+        self._pending_tools.clear()
+        self._pending_tool_blocks.clear()
+        self._pending_permissions.clear()
+        self._subagent_blocks.clear()
+        self._subagent_start_times.clear()
+        self._last_answer = ""
+        self._transcript.clear()
+        self.approval.close_request()
+        self.p_memory.reset_run()
+        self.p_tasks.clear()
+        self.p_changes.clear()
+        self.p_skills.clear()
+        self.p_sessions.load(self._session_rows, None)
+        if prompt is not None:
+            prompt.session_id = None
+            prompt.text = ""
+        self._remove_popup()
+        await self.query_one("#log-view", VerticalScroll).remove_children()
+
+    # 拉取会话历史快照并恢复该会话的对话、草稿及待审批状态
     async def _open_session(self, client: SocketClient, session_id: str) -> None:
         buffered: list[dict[str, Any]] = []
         self._opening_events = buffered
         try:
-            result = SessionGetHistoryResult.model_validate(await client.send_command(
-                "session.get_history", {"session_id": session_id},
-            ))
+            result = SessionGetHistoryResult.model_validate(
+                await client.send_command("session.get_history", {"session_id": session_id})
+            )
             session = result.session
             if session is None:
                 raise ValueError("后台未返回会话状态")
@@ -956,14 +1234,28 @@ class KamaTuiApp(App[None]):
             raise
         finally:
             self._opening_events = None
+
+        await self._clear_chat()
         self._session_id = session.session_id
         self._session_mode = session.mode
         self._session_status = session.status
         self._busy = session.busy
         self._slash_items = self._build_slash_items()
+        self._session_rows = [
+            session,
+            *(row for row in self._session_rows if row.session_id != session.session_id),
+        ]
+        self.p_sessions.load(self._session_rows, session.session_id)
         self._run_sessions.update(dict.fromkeys(session.run_ids, session.session_id))
-        self._display_sessions(False)
-        self._append(Static(self._BANNER, id="banner"))
+        if session.busy and session.run_ids:
+            self.p_memory.start_run(session.run_ids[-1])
+            self._run_start = time.monotonic()
+
+        prompt = self._prompt()
+        if prompt is not None:
+            prompt.text = self._drafts.get(session_id, "")
+        if not result.messages and not result.pending_permissions:
+            self._mount_splash()
         for message in result.messages:
             self._append_history(message)
         for approval in result.pending_permissions:
@@ -975,234 +1267,403 @@ class KamaTuiApp(App[None]):
             ):
                 continue
             self._route_event(event)
+        await self._refresh_memory_summary()
         self._refresh_chat()
 
-    # 渲染历史中的用户文字和助手回复
+    # 渲染持久化历史中的用户提问与助手回复
     def _append_history(self, message: dict[str, Any]) -> None:
         content = message["content"]
         if isinstance(content, list):
-            content = "\n\n".join(block["text"] for block in content if block["type"] == "text")
+            content = "\n\n".join(
+                block["text"] for block in content if block.get("type") == "text"
+            )
         if not content:
             return
         if message["role"] == "user":
-            self._append(Static(f"[bold]>[/bold] {escape(content)}", classes="user-turn"))
+            self._echo_user(content)
         else:
-            block = LLMStreamBlock()
-            block.append_token(content)
-            block.finalize_markdown()
+            block = AnswerBlock()
             self._append(block)
+            block.append_token(content)
+            block.finalize()
+            self._last_answer = content
+            self._transcript.append(content)
 
-    # 更新聊天输入框状态及当前可执行的操作
-    def _refresh_chat(self) -> None:
-        prompt = self._prompt()
-        if prompt is None:
-            return
-        can_send = self._can_send()
-        prompt.session_id = self._session_id
-        prompt.disabled = not can_send
-        prompt.read_only = not can_send
-        if self._session_mode == "one_shot":
-            state, title = "read only", "一次性运行 · 只读历史"
-        elif self._session_status == "closed":
-            state, title = "closed", "已结束 · Ctrl+R 继续此会话"
-        elif self._permission_selects:
-            state, title = "running", "等待审批"
-        elif self._busy:
-            state, title = "running", "正在运行…"
-        else:
-            state, title = "ready", _PROMPT_TITLE
-        prompt.border_title = title
-        self._update_header(state)
-        self.refresh_bindings()
-        if can_send and not isinstance(self.focused, CitationList):
-            prompt.focus()
+    # 在对话流中以台账格式回显用户消息
+    def _echo_user(self, content: str) -> None:
+        self._transcript.append(f"› {content}")
+        self._append(Static(LedgerRow("", ""), classes="gap"))
+        self._append(
+            Static(
+                LedgerFrame(Text(content), gutter="›", gutter_style=S_MOTION),
+                classes="user-turn",
+            )
+        )
 
-    # 结束当前聊天并保留只读历史
-    async def action_close_session(self) -> None:
-        if self._can_send():
-            await self._change_session_status("session.close")
-
-    # 明确重新打开已结束的旧聊天
-    async def action_reopen_session(self) -> None:
-        if self._session_mode == "chat" and self._session_status == "closed":
-            await self._change_session_status("session.reopen")
-
-    # 执行会话状态命令并提示失败原因
-    async def _change_session_status(self, method: str) -> None:
-        if self._client is None or self._session_id is None:
-            return
-        try:
-            await self._client.send_command(method, {"session_id": self._session_id})
-        except (IpcError, OSError) as exc:
-            self._append(Static(f"更新会话状态失败。{exc}", classes="log-line", markup=False))
-
-    # 将输入框提交内容发送给当前 chat session；用 worker 发送，避免 await 阻塞 App 消息泵
+    # 响应输入框提交：确认左栏选会话、执行斜杠命令或发送任务
     def on_chat_text_area_submitted(self, event: ChatTextArea.Submitted) -> None:
         content = event.value.strip()
-        client, session_id = self._client, self._session_id
-        if (
-            not content
-            or client is None
-            or session_id is None
-            or session_id != event.session_id
-            or not self._can_send()
-        ):
+        if self.p_sessions.picking and not content:
+            target = self.p_sessions.current
+            self.p_sessions.set_picking(False)
+            if target is not None:
+                self.run_worker(self._handle_session_choice(target.session_id), name="pick_session")
             return
+        client = self._client
+        if not content or client is None or not self._can_send():
+            return
+        if self._session_id is not None and event.session_id not in (None, self._session_id):
+            return
+
         event.text_area.text = ""
-        if content == "/knowledge":
+        self._remove_popup()
+
+        if content.startswith("/"):
+            cmd = content.split()[0]
+            if cmd in {
+                "/workspace",
+                "/resume",
+                "/new",
+                "/clear",
+                "/knowledge",
+                "/notes",
+                "/compact",
+                "/about",
+                "/mcp",
+                "/help",
+            }:
+                self.run_worker(self._run_builtin_command(client, cmd), name="builtin_cmd")
+                return
+
+        self._busy = True
+        self._run_start = time.monotonic()
+        self._refresh_chat()
+        self.run_worker(self._submit_user_message(client, content), name="send_message")
+
+    # 执行内建斜杠命令
+    async def _run_builtin_command(self, client: SocketClient, cmd: str) -> None:
+        if cmd == "/workspace":
+            await self.action_show_workspaces()
+            return
+        if cmd == "/resume":
+            await self.action_show_sessions()
+            return
+        if cmd in {"/new", "/clear"}:
+            await self._start_new_session(client)
+            return
+        if cmd == "/knowledge":
             self._show_knowledge()
             return
-        if content == "/notes":
-            if self._workspace is not None:
+        if cmd == "/notes":
+            if self._workspace is not None and self._session_id is not None:
                 self._show_knowledge(initial_view="notes")
             else:
-                self._append(Static("按 Ctrl+B 将会话归入项目后打开会话笔记。",
-                                    classes="log-line", markup=False))
+                self._append_event(
+                    SYM["ask"],
+                    Text(
+                        "请先选择项目并打开会话，或按 Ctrl+B 归入项目后查看笔记。",
+                        style=S_DIM,
+                    ),
+                )
             return
-        self._busy = True
-        self._refresh_chat()
-        if content == "/compact":
-            self.run_worker(self._do_compact(client, session_id), name="compact")
-        else:
-            self.run_worker(self._do_send_message(client, session_id, content), name="send_message")
+        if cmd == "/about":
+            self._show_about()
+            return
+        if cmd == "/mcp":
+            await self._show_mcp_detail(client)
+            return
+        if cmd == "/help":
+            summary = "  ".join(f"/{name}" for name, _ in self._slash_items[:9])
+            self._append_event(SYM["idle"], Text(f"可用命令: {summary}", style=S_DIM))
+            return
+        if cmd == "/compact":
+            if self._session_id is None:
+                self._append_event(SYM["idle"], Text("当前没有活动会话可压缩。", style=S_DIM))
+                return
+            self._busy = True
+            self._refresh_chat()
+            await self._do_compact(client, self._session_id)
 
-    # 在 worker 中执行手动压缩命令，完成后显示结果横幅
+    # 在对话流中横排展示高清守岸人形象与当前运行概况
+    def _show_about(self) -> None:
+        self._clear_splash()
+        view = self.query_one("#log-view", VerticalScroll)
+        workspace_name = self._workspace.name if self._workspace is not None else "未归属会话"
+        info = Text()
+        for line, style in (
+            (f"ShoreKeeperCode  v{kama_claude.__version__}", "bold"),
+            ("本地 Coding Agent · 四层记忆 · RAG · Dreaming", S_DIM),
+            ("", ""),
+            (f"workspace  {workspace_name}", S_LABEL),
+            (f"model      {self._model or '默认模型'}", S_DIM),
+            (f"session    {(self._session_id or '尚未创建')[:12]}", S_DIM),
+            (f"context    {self._last_context_pct * 100:.0f}%", S_DIM),
+        ):
+            info.append(line + "\n", style=style)
+
+        if view.size.width >= 76 and not self._static_art:
+            row = Horizontal(classes="about-row")
+            view.mount(row)
+            sprite_size: Literal["large", "medium"] = "large" if view.size.width >= 96 else "medium"
+            row.mount(Static(render_portrait(sprite_size), classes="about-art"))
+            slot = Vertical(classes="about-slot")
+            row.mount(slot)
+            col = Vertical(classes="about-col")
+            slot.mount(col)
+            col.mount(Static(Wordmark(compact=view.size.width < 104)))
+            col.mount(Static(info, classes="about-info"))
+        else:
+            view.mount(Static(Wordmark(compact=True)))
+            view.mount(Static(info, classes="about-info"))
+        view.scroll_end(animate=False)
+
+    # 在对话流中打印已连接的 MCP 服务清单
+    async def _show_mcp_detail(self, client: SocketClient) -> None:
+        await self._refresh_mcp(client)
+        if not self.p_mcp.servers:
+            self._append_event(SYM["idle"], Text("当前未配置 MCP server。", style=S_DIM))
+            return
+        for srv in self.p_mcp.servers:
+            line = Text()
+            line.append(srv.name.ljust(16), style=S_LABEL)
+            if srv.connected:
+                line.append(f"{srv.tool_count} 个工具", style=S_DIM)
+                self._append_event(SYM["done"], line, gutter_style=S_ADD)
+            else:
+                line.append(srv.error or "连接失败", style=S_ERROR)
+                self._append_event(SYM["error"], line, gutter_style=S_ERROR)
+
+    # 尚未建立会话时自动建会话，再向后台发送用户消息
+    async def _submit_user_message(self, client: SocketClient, content: str) -> None:
+        session_id = self._session_id
+        if session_id is None:
+            try:
+                params: dict[str, Any] = {"mode": "chat"}
+                if self._workspace is not None:
+                    params["workspace_id"] = self._workspace.workspace_id
+                created = await client.send_command("session.create", params)
+                session_id = str(created["session_id"])
+                self._session_id = session_id
+                self._session_mode = "chat"
+                self._session_status = "active"
+                self._slash_items = self._build_slash_items()
+                await self._refresh_sessions()
+            except (IpcError, OSError) as exc:
+                self._busy = False
+                self._run_start = None
+                self._append_event(SYM["error"], Text(f"创建会话失败。{exc}", style=S_ERROR))
+                self._refresh_chat()
+                return
+        self.p_tasks.clear()
+        self.p_changes.clear()
+        self.p_skills.clear()
+        await self._do_send_message(client, session_id, content)
+
+    # 在 worker 中执行手动上下文压缩
     async def _do_compact(self, client: SocketClient, session_id: str) -> None:
         if self._is_current_view(client, session_id):
-            self._append(Static("[dim]⚡ compacting context...[/dim]", classes="log-line"))
+            self._append_event(SYM["compact"], Text("正在压缩上下文…", style=S_DIM))
         try:
             result = await client.send_command(
                 "session.compact", {"session_id": session_id, "focus": ""},
             )
         except (IpcError, OSError) as exc:
             if self._is_current_view(client, session_id):
-                self._append(Static(f"压缩上下文失败。{exc}", classes="log-line", markup=False))
+                self._append_event(SYM["error"], Text(f"压缩上下文失败。{exc}", style=S_ERROR))
         else:
-            if not self._is_current_view(client, session_id):
-                return
-            summary_tokens = result.get("summary_tokens", 0)
-            saved_tokens = result.get("saved_tokens", 0)
-            self._last_context_pct = 0.0
-            self._append(Static(
-                f"[bold cyan]⚡ Context compacted[/bold cyan]"
-                f"  [dim]summary={summary_tokens} tokens  saved≈{saved_tokens} tokens[/dim]",
-                classes="log-line",
-            ))
+            if self._is_current_view(client, session_id):
+                summary_tokens = result.get("summary_tokens", 0)
+                saved_tokens = result.get("saved_tokens", 0)
+                self._last_context_pct = 0.0
+                self._append_event(
+                    SYM["compact"],
+                    Text(
+                        f"上下文已压缩 · 摘要 {summary_tokens} · 节省约 {saved_tokens} tokens",
+                        style=S_LABEL,
+                    ),
+                )
         finally:
             if self._is_current_view(client, session_id):
                 self._busy = False
                 self._refresh_chat()
 
-    # 判定 IPC 返回是否仍属于当前连接和会话
+    # 判断异步响应是否仍对应当前连接和活动会话
     def _is_current_view(self, client: SocketClient, session_id: str) -> bool:
         return client is self._client and session_id == self._session_id
 
-    # 在 worker 中执行 IPC 发送，使 App 消息泵在 agent 运行期间仍能处理键盘/焦点等消息
+    # 发送 session.send_message 并在失败时恢复草稿与状态
     async def _do_send_message(self, client: SocketClient, session_id: str, content: str) -> None:
         try:
             await client.send_command(
                 "session.send_message", {"session_id": session_id, "content": content},
             )
         except (IpcError, OSError) as exc:
-            if not self._is_current_view(client, session_id):
-                return
             code = exc.code if isinstance(exc, IpcError) else None
+            current = self._is_current_view(client, session_id)
+            if code in {SESSION_BUSY, SESSION_CLOSED, SESSION_READ_ONLY}:
+                if current:
+                    prompt = self._prompt()
+                    if prompt is not None and not prompt.text:
+                        prompt.text = content
+                else:
+                    self._drafts.setdefault(session_id, content)
+            if not current:
+                return
             self._busy = False
+            self._run_start = None
             if code == SESSION_CLOSED:
                 self._session_status = "closed"
-            self._append(Static(f"发送消息失败。{exc}", classes="log-line", markup=False))
+            self._append_event(SYM["error"], Text(f"发送消息失败。{exc}", style=S_ERROR))
             if code == SESSION_BUSY:
                 await self._refresh_busy_status(client, session_id)
             if self._is_current_view(client, session_id):
                 self._refresh_chat()
 
-    # 从后台确认繁忙的会话是否正在执行消息
+    # 重新查询繁忙会话的真实后端状态
     async def _refresh_busy_status(self, client: SocketClient, session_id: str) -> None:
         try:
-            result = SessionGetHistoryResult.model_validate(await client.send_command(
-                "session.get_history", {"session_id": session_id},
-            ))
+            result = SessionGetHistoryResult.model_validate(
+                await client.send_command("session.get_history", {"session_id": session_id})
+            )
         except (IpcError, OSError) as exc:
             if self._is_current_view(client, session_id):
-                self._append(Static(f"读取会话状态失败。{exc}", classes="log-line", markup=False))
+                self._append_event(SYM["error"], Text(f"读取会话状态失败。{exc}", style=S_ERROR))
             return
         if self._is_current_view(client, session_id) and result.session is not None:
             self._busy = result.session.busy
             self._session_status = result.session.status
 
-    # 只允许当前界面中的审批控件向后台提交决策
-    async def on_permission_select_decided(self, msg: PermissionSelect.Decided) -> None:
-        tool_use_id = msg.tool_use_id
+    # 提交审批面板的用户决策到后台 permission.respond
+    async def on_approval_pane_decided(self, msg: ApprovalPane.Decided) -> None:
         client = self._client
-        if client is None or self._permission_selects.get(tool_use_id) is not msg.widget:
+        if client is None or msg.tool_use_id not in self._pending_permissions:
             return
-        msg.widget.disabled = True
+        self.approval.set_submitting(True)
         try:
             await client.send_command(
-                "permission.respond", {"tool_use_id": tool_use_id, "decision": msg.decision},
+                "permission.respond",
+                {"tool_use_id": msg.tool_use_id, "decision": msg.decision},
             )
         except (IpcError, OSError) as exc:
-            if self._permission_selects.get(tool_use_id) is msg.widget:
-                msg.widget.disabled = False
-                msg.widget.focus()
-                self._append(Static(f"提交审批失败。{exc}", classes="log-line", markup=False))
+            if msg.tool_use_id in self._pending_permissions:
+                self.approval.set_submitting(False)
+                self.approval.focus()
+                self._append_event(SYM["error"], Text(f"提交审批失败。{exc}", style=S_ERROR))
 
-    # 向日志视图追加一个 widget 并滚动到底部
-    def _append(self, widget: Widget) -> None:
+    # 向当前会话内容区追加控件并执行粘性底部滚动
+    def _append(self, widget: Widget, *, container: Widget | None = None) -> None:
         log_view = self.query_one("#log-view", VerticalScroll)
-        log_view.mount(widget)
-        log_view.scroll_end(animate=False)
+        at_bottom = log_view.scroll_y >= max(log_view.max_scroll_y - 2, 0)
+        self._clear_splash()
+        target = container if container is not None else log_view
+        target.mount(widget)
+        if at_bottom:
+            log_view.scroll_end(animate=False)
 
-    # 结束当前 LLM 流式块（下一个 token 将开启新块）
-    def _break_llm(self) -> None:
+    # 在内容区追加单条台账事件行
+    def _append_event(
+        self,
+        gutter: str,
+        content: str | Text,
+        metric: str = "",
+        *,
+        gutter_style: str = S_STRUCT,
+        rule_char: str = RULE,
+        container: Widget | None = None,
+        classes: str | None = None,
+    ) -> None:
+        self._append(
+            EventRow(
+                gutter,
+                content,
+                metric,
+                gutter_style=gutter_style,
+                rule_char=rule_char,
+                classes=classes,
+            ),
+            container=container,
+        )
+
+    # 结束当前流式回复块并定稿为安静版 Markdown
+    def _break_llm(self, *, demote: bool = False) -> None:
         if self._current_llm is not None:
-            self._current_llm.finalize_markdown()
-        self._current_llm = None
+            text = self._current_llm.answer_text
+            self._current_llm.finalize()
+            if demote:
+                self._current_llm.demote()
+            elif text.strip():
+                self._last_answer = text
+            if text.strip():
+                self._transcript.append(text)
+            self._current_llm = None
 
-    # 将选择控件挂载到 Screen 顶层（#prompt 之前），避免 VerticalScroll 争抢焦点
-    def _mount_permission_select(self, select: PermissionSelect) -> None:
-        self.mount(select, before="#prompt")
+    # 关闭正在进行的连续只读工具组
+    def _close_tool_group(self) -> None:
+        if self._tool_group is not None:
+            elapsed = int((time.monotonic() - self._tool_group_started) * 1000)
+            self._tool_group.close(elapsed)
+            self._tool_group = None
 
-    # 安全获取输入框，便于组件测试中未挂载时跳过 UI 操作
+    # 安全获取多行输入框，未挂载时返回 None
     def _prompt(self) -> ChatTextArea | None:
         try:
             return self.query_one("#prompt", ChatTextArea)
         except NoMatches:
             return None
 
-    # 生成 context 占用率的彩色进度条字符串
-    def _render_ctx_bar(self, pct: float) -> str:
-        filled = int(pct * 20)
-        bar = "█" * filled + "░" * (20 - filled)
-        label = f"ctx:{pct * 100:.1f}%"
-        if pct >= 0.85:
-            color = "bold red"
-        elif pct >= 0.70:
-            color = "yellow"
-        else:
-            color = "dim"
-        return f"[{color}]{label} {bar}[/{color}]"
-
-    # 根据连接和运行状态刷新顶部标题
-    def _update_header(self, state: str) -> None:
+    # 刷新当前工作区的会话列表并返回可选错误说明
+    async def _refresh_sessions(self) -> str | None:
+        client = self._client
+        if client is None:
+            return "后台未连接"
+        workspace_id = self._workspace.workspace_id if self._workspace is not None else None
         try:
-            header = self.query_one("#header", Label)
-        except NoMatches:
+            result = SessionListResult.model_validate(
+                await client.send_command("session.list", {"workspace_id": workspace_id})
+            )
+        except (IpcError, OSError, ValueError) as exc:
+            return f"读取会话列表失败。{exc}"
+        self._session_rows = result.sessions
+        self.p_sessions.load(self._session_rows, self._session_id)
+        return None
+
+    # 拉取后台 MCP 服务列表并更新右侧 MCP 面板
+    async def _refresh_mcp(self, client: SocketClient) -> None:
+        try:
+            result = McpListResult.model_validate(await client.send_command("mcp.list", {}))
+        except (IpcError, OSError, ValueError):
             return
-        session = f"  [dim]{self._session_id}[/dim]" if self._session_id else ""
-        workspace = f"  {escape(self._workspace.name)}" if self._workspace is not None else ""
-        color = {
-            "ready": "green",
-            "running": "yellow",
-            "disconnected": "red",
-            "connecting": "dim",
-        }.get(state, "dim")
-        header.update(
-            f"[bold]KamaClaude[/bold]  [dim]{self._host}:{self._port}[/dim]"
-            f"{workspace}{session}  [{color}]{state}[/{color}]"
+        self.p_mcp.load(result.servers)
+
+    # 拉取当前会话的记忆授权与待审建议摘要
+    async def _refresh_memory_summary(self) -> None:
+        client = self._client
+        if client is None:
+            return
+        params: dict[str, Any] = {"action": "status"}
+        if self._session_id is not None:
+            params["session_id"] = self._session_id
+        if self._workspace is not None:
+            params["workspace_id"] = self._workspace.workspace_id
+        try:
+            status = KnowledgeManageResult.model_validate(
+                await client.send_command("knowledge.manage", params)
+            )
+        except (IpcError, OSError, ValueError):
+            return
+        pending = None
+        if isinstance(status.automation, dict):
+            raw = status.automation.get("pending")
+            if isinstance(raw, int):
+                pending = raw
+        self.p_memory.set_memory_status(
+            project=status.project,
+            personal=status.personal,
+            important=status.important,
+            pending=pending,
         )
 
-    # 管理 SocketClient 生命周期：连接、订阅事件、断线重连
+    # 维持 SocketClient 连接、订阅事件、断线重连与状态恢复
     async def _socket_loop(self) -> None:
         while True:
             client = SocketClient(self._host, self._port)
@@ -1210,16 +1671,16 @@ class KamaTuiApp(App[None]):
                 await client.connect()
             except OSError:
                 log.warning("connection refused %s:%s, retrying", self._host, self._port)
-                self._update_header("disconnected")
-                self.query_one("#session-status", Static).update("后台未连接，正在重试…")
+                self._state = "disconnected"
+                self._refresh_chrome()
                 await asyncio.sleep(2)
                 continue
 
             log.info("connected to %s:%s", self._host, self._port)
-            self._update_header("connecting")
+            self._state = "connecting"
+            self._refresh_chrome()
             client.on_event(self._on_socket_event)
             loop_task = asyncio.create_task(client.run_event_loop())
-            disconnect_message = "后台未连接，正在重试…"
             try:
                 params: dict[str, Any] = {
                     "topics": [
@@ -1229,6 +1690,7 @@ class KamaTuiApp(App[None]):
                         "tool.*",
                         "llm.token",
                         "llm.usage",
+                        "llm.model_selected",
                         "log.*",
                         "permission.*",
                         "context.*",
@@ -1240,26 +1702,31 @@ class KamaTuiApp(App[None]):
                 if self._replay_run_id is not None:
                     params["replay_from_run"] = self._replay_run_id
                     await self._clear_chat()
-                    self._display_sessions(False)
-                    self.query_one("#prompt", ChatTextArea).display = False
                     self._receiving_replay = True
                 await client.send_command("event.subscribe", params)
                 self._client = client
                 self._receiving_replay = False
                 if self._replay_run_id is None:
-                    if self._connected_before:
-                        await self.action_show_sessions()
-                    else:
-                        await self._show_workspaces(legacy_if_empty=True)
-                        self._connected_before = True
+                    try:
+                        ws_res = WorkspaceListResult.model_validate(
+                            await client.send_command("workspace.list", {})
+                        )
+                        self._workspaces = ws_res.workspaces
+                    except (IpcError, OSError, ValueError):
+                        self._workspaces = []
+                    await self._refresh_sessions()
+                    await self._refresh_mcp(client)
+                    await self._refresh_memory_summary()
+                    self._refresh_chat()
                 else:
                     self._replay_run_id = None
                     self._break_llm()
-                    self._update_header("replay")
-                    self.refresh_bindings()
+                    self._close_tool_group()
+                    self._state = "replay"
+                    self._refresh_chrome()
                 await loop_task
             except (IpcError, OSError) as exc:
-                disconnect_message = f"连接后台失败。{exc}"
+                log.warning("ipc loop ended: %s", exc)
             finally:
                 self._client = None
                 self._receiving_replay = False
@@ -1271,16 +1738,13 @@ class KamaTuiApp(App[None]):
                 with suppress(ConnectionError):
                     await client.close()
 
-            self.query_one("#session-list", OptionList).disabled = True
-            self._display_sessions(True)
-            self.query_one("#session-status", Static).update(disconnect_message)
-            await self._clear_chat()
-            self._update_header("disconnected")
-            if isinstance(self.screen, (WorkspaceRegisterScreen, KnowledgeScreen)):
+            while len(self.screen_stack) > 1:
                 await self.pop_screen()
+            await self._reset_to_home()
+            self._refresh_chat()
             await asyncio.sleep(2)
 
-    # 保存加载历史期间到达的事件，其余事件立即进入会话筛选
+    # 接收 Socket 推送事件并区分回放、加载期缓存与实时路由
     async def _on_socket_event(self, event: dict[str, Any]) -> None:
         if self._receiving_replay:
             if event["type"].startswith(("permission.", "session.")):
@@ -1288,7 +1752,7 @@ class KamaTuiApp(App[None]):
             run_id = event.get("run_id")
             if (
                 self._replay_run_id in (run_id, event.get("parent_run_id"))
-                or run_id in self._subagent_run_ids
+                or run_id in self._subagent_blocks
             ):
                 self._handle_event(event)
         elif self._opening_events is not None:
@@ -1296,7 +1760,7 @@ class KamaTuiApp(App[None]):
         else:
             self._route_event(event)
 
-    # 按会话和父运行确定事件归属，只渲染当前会话
+    # 按 session_id 与父子 run 关系筛选当前会话的事件
     def _route_event(self, event: dict[str, Any]) -> None:
         event_type = event["type"]
         run_id = event.get("run_id")
@@ -1310,201 +1774,275 @@ class KamaTuiApp(App[None]):
         if session_id is not None and session_id == self._session_id:
             self._handle_event(event)
 
-    # 渲染对应会话的事件
-    def _handle_event(self, event: dict[str, Any]) -> None:
-        t = event.get("type", "")
+    # 判断事件应渲染到主内容区还是嵌套子 Agent 区块
+    def _event_target(self, event: dict[str, Any]) -> tuple[Widget | None, str]:
+        run_id = str(event.get("run_id") or "")
+        block = self._subagent_blocks.get(run_id)
+        if block is not None:
+            return block.body, RULE_NESTED
+        return None, RULE
 
-        if t == "llm.token":
-            token = event.get("token", "")
+    # 分发并渲染当前会话的实时或回放事件
+    def _handle_event(self, event: dict[str, Any]) -> None:
+        event_type = event.get("type", "")
+        run_id = str(event.get("run_id") or "")
+        is_main_run = run_id not in self._subagent_blocks
+        container, rule = self._event_target(event)
+
+        if event_type == "llm.token":
+            self._close_tool_group()
+            token = str(event.get("token") or "")
             if self._current_llm is None:
-                llm_block = LLMStreamBlock()
-                self._append(llm_block)
-                self._current_llm = llm_block
+                block = AnswerBlock(rule_char=rule)
+                self._append(block, container=container)
+                self._current_llm = block
             self._current_llm.append_token(token)
             if citations := event.get("citations"):
                 self._break_llm()
-                self._append(CitationList(citations))
+                self._append(CitationList(citations), container=container)
+            return
+
+        if event_type == "tool.call_started":
+            self._break_llm(demote=True)
+            tool_use_id = str(event.get("tool_use_id") or "")
+            tool_name = str(event.get("tool_name") or "")
+            params = event.get("params") or {}
+
+            self.p_tasks.on_tool(tool_name, params)
+            if tool_name == "write_file":
+                self.p_changes.start_write(
+                    tool_use_id, str(params.get("path") or ""), str(params.get("content") or ""),
+                )
+            self.p_mcp.record_tool_call(tool_name)
+
+            call = ToolCall(name=tool_name, params=params)
+            if is_readonly(tool_name) and container is None:
+                if self._tool_group is None:
+                    self._tool_group = ToolGroup(rule_char=rule)
+                    self._tool_group_started = time.monotonic()
+                    self._append(self._tool_group)
+                self._tool_group.add(call)
+                self._pending_tools[tool_use_id] = (call, self._tool_group)
+            else:
+                self._close_tool_group()
+                row = ToolRow(call, rule_char=rule)
+                self._append(row, container=container)
+                self._pending_tools[tool_use_id] = (call, row)
+                self._pending_tool_blocks[tool_use_id] = row
+            return
+
+        if event_type in ("tool.call_finished", "tool.call_failed"):
+            tool_use_id = str(event.get("tool_use_id") or "")
+            elapsed_ms = int(event.get("elapsed_ms") or 0)
+            is_error = event_type == "tool.call_failed"
+            output = str(
+                event.get("error_message") if is_error else event.get("output") or ""
+            )
+            self.p_changes.finish_write(tool_use_id, failed=is_error)
+            found = self._pending_tools.get(tool_use_id)
+            if found is not None:
+                call, holder = found
+                if not is_error:
+                    self._pending_tools.pop(tool_use_id, None)
+                    self._pending_tool_blocks.pop(tool_use_id, None)
+                call.output = output
+                call.elapsed_ms = elapsed_ms
+                call.is_error = is_error
+                call.finished = True
+                if isinstance(holder, ToolRow):
+                    holder.set_result(output, elapsed_ms, is_error=is_error)
+                else:
+                    holder._repaint()
             return
 
         self._break_llm()
 
-        if t == "session.message_received":
+        if event_type == "session.message_received":
             self._busy = True
-            self._append_history({"role": "user", "content": event["content"]})
+            self._run_start = time.monotonic()
+            self._echo_user(str(event.get("content") or ""))
+            if run_id and is_main_run:
+                self.p_memory.start_run(run_id)
             self._refresh_chat()
 
-        elif t == "session.waiting_for_input":
+        elif event_type == "session.waiting_for_input":
             self._busy = False
+            self._run_start = None
             self._session_status = "waiting_for_input"
             self._refresh_chat()
+            if self._client is not None:
+                self.run_worker(self._refresh_sessions(), name="refresh_sessions")
 
-        elif t == "session.closed":
+        elif event_type == "session.closed":
             self._busy = False
+            self._run_start = None
             self._session_status = "closed"
             self._refresh_chat()
 
-        elif t == "session.resumed" and self._session_status == "closed":
+        elif event_type == "session.resumed" and self._session_status == "closed":
             self._session_status = "waiting_for_input"
             self._refresh_chat()
 
-        elif t == "run.started":
-            run_id = event.get("run_id", "")
-            goal = event.get("goal", "")
-            self._append(Static(
-                f"[dim]run[/dim]  [cyan]{run_id}[/cyan]  [dim]{escape(_preview(goal, 96))}[/dim]",
-                classes="run-header",
-            ))
+        elif event_type == "run.started":
+            goal = str(event.get("goal") or "")
+            if is_main_run:
+                self.p_memory.start_run(run_id)
+                self._run_start = self._run_start or time.monotonic()
+            header = Text()
+            header.append("run  ", style=S_DIM)
+            header.append(run_id, style=S_LABEL)
+            if goal:
+                header.append(f"  {_preview(goal, 84)}", style=S_DIM)
+            self._append_event(SYM["idle"], header, classes="run-header")
 
-        elif t == "skill.invoked":
-            skill_name = event.get("skill_name", "")
-            arguments = event.get("arguments", "")
-            args_preview = _preview(arguments, 80) if arguments else ""
-            args_part = f"  [dim]{args_preview}[/dim]" if args_preview else ""
-            self._append(Static(
-                f"[bold cyan]/{skill_name}[/bold cyan]{args_part}",
-                classes="log-line",
-            ))
+        elif event_type == "step.started":
+            if is_main_run:
+                step = int(event.get("step") or 0)
+                self.p_memory.set_step(step)
 
-        elif t == "subagent.started":
-            run_id = event.get("run_id", "")
-            description = event.get("description", "")
-            self._subagent_run_ids[run_id] = description
+        elif event_type == "llm.model_selected":
+            if is_main_run:
+                self._model = str(event.get("model") or "")
+                self._refresh_chrome()
+
+        elif event_type == "llm.usage":
+            if is_main_run:
+                pct = float(event.get("context_pct") or 0.0)
+                self._last_context_pct = pct
+                self.p_memory.set_usage(
+                    int(event.get("input_tokens") or 0),
+                    int(event.get("output_tokens") or 0),
+                    pct,
+                )
+                self._refresh_chrome()
+
+        elif event_type == "skill.invoked":
+            skill_name = str(event.get("skill_name") or "")
+            arguments = str(event.get("arguments") or "")
+            self.p_skills.record(skill_name)
+            line = Text(f"/{skill_name}", style=S_MOTION)
+            if arguments:
+                line.append(f"  {_preview(arguments, 72)}", style=S_DIM)
+            self._append_event(SYM["done"], line, container=container, rule_char=rule)
+
+        elif event_type == "subagent.started":
+            self._close_tool_group()
+            desc = str(event.get("description") or "")
+            sub_block = SubagentBlock(desc)
+            self._subagent_blocks[run_id] = sub_block
             self._subagent_start_times[run_id] = time.monotonic()
-            short_id = run_id[:8] if len(run_id) >= 8 else run_id
-            self._append(Static(
-                f"[dim]┌─[/dim] [cyan]{_preview(description, 72)}[/cyan]  [dim]{short_id}[/dim]",
-                classes="log-line",
-            ))
+            self._append(sub_block)
 
-        elif t == "subagent.finished":
-            run_id = event.get("run_id", "")
-            status = event.get("status", "")
-            description = self._subagent_run_ids.pop(run_id, event.get("description", ""))
+        elif event_type == "subagent.finished":
+            status = str(event.get("status") or "")
+            done_sub = self._subagent_blocks.pop(run_id, None)
             start = self._subagent_start_times.pop(run_id, None)
-            elapsed = f"  [dim]{time.monotonic() - start:.1f}s[/dim]" if start is not None else ""
-            desc_part = f"[cyan]{_preview(description, 72)}[/cyan]{elapsed}"
-            if status == "success":
-                self._append(Static(
-                    f"[dim]└─[/dim] [bold green]✓[/bold green] {desc_part}",
-                    classes="log-line",
-                ))
-            else:
-                self._append(Static(
-                    f"[dim]└─[/dim] [bold red]✗[/bold red] {desc_part}",
-                    classes="log-line",
-                ))
+            elapsed_s = time.monotonic() - start if start is not None else None
+            if done_sub is not None:
+                done_sub.finish(status, elapsed_s)
 
-        elif t == "step.started":
-            run_id = event.get("run_id", "")
-            if run_id in self._subagent_run_ids:
-                return
-            step = event.get("step", "")
-            self._append(Static(
-                f"[dim]step {step}[/dim]",
-                classes="step-divider",
-            ))
+        elif event_type == "run.finished":
+            self._close_tool_group()
+            if is_main_run:
+                self._pending_tools.clear()
+                self._pending_tool_blocks.clear()
+                status = str(event.get("status") or "")
+                steps = int(event.get("steps") or 0)
+                reason = str(event.get("reason") or "")
+                self.p_memory.finish_run(status, steps)
+                elapsed_text = (
+                    f" · {time.monotonic() - self._run_start:.1f}s"
+                    if self._run_start is not None
+                    else ""
+                )
+                self._run_start = None
+                if status == "success":
+                    self._append_event(
+                        SYM["done"],
+                        Text(f"completed · {steps} 步{elapsed_text}", style=S_ADD),
+                        gutter_style=S_ADD,
+                        classes="run-ok",
+                    )
+                else:
+                    detail = f" ({reason})" if reason else ""
+                    self._append_event(
+                        SYM["error"],
+                        Text(f"failed{detail} · {steps} 步{elapsed_text}", style=S_ERROR),
+                        gutter_style=S_ERROR,
+                        classes="run-err",
+                    )
 
-        elif t == "tool.call_started":
-            tool_use_id = str(event.get("tool_use_id", ""))
-            tool_name = str(event.get("tool_name", ""))
-            params = event.get("params") or {}
-            run_id = event.get("run_id", "")
-            tc_block = ToolCallBlock(tool_name, params)
-            if run_id in self._subagent_run_ids:
-                tc_block.styles.padding = (0, 2, 0, 6)
-            self._pending_tool_blocks[tool_use_id] = tc_block
-            self._append(tc_block)
-
-        elif t == "tool.call_finished":
-            tool_use_id = str(event.get("tool_use_id", ""))
-            elapsed_ms = int(event.get("elapsed_ms") or 0)
-            output = str(event.get("output") or "")
-            if tool_use_id in self._pending_tool_blocks:
-                tc_done = self._pending_tool_blocks.pop(tool_use_id)
-                tc_done.set_result(output, elapsed_ms)
-
-        elif t == "tool.call_failed":
-            tool_use_id = str(event.get("tool_use_id", ""))
-            elapsed_ms = int(event.get("elapsed_ms") or 0)
-            error_msg = str(event.get("error_message") or "")
-            if tool_use_id in self._pending_tool_blocks:
-                tc_done = self._pending_tool_blocks.pop(tool_use_id)
-                tc_done.set_result(error_msg, elapsed_ms, is_error=True)
-
-        elif t == "run.finished":
-            status = event.get("status", "")
-            steps = event.get("steps", 0)
-            reason = event.get("reason") or ""
-            if status == "success":
-                self._append(Static(
-                    f"[bold green]✓ completed[/bold green]  [dim]{steps} steps[/dim]",
-                    classes="run-ok",
-                ))
-            else:
-                detail = f"  [dim]{reason}[/dim]" if reason else ""
-                self._append(Static(
-                    f"[bold red]✗ failed[/bold red]{detail}  [dim]{steps} steps[/dim]",
-                    classes="run-err",
-                ))
-
-        elif t == "llm.usage":
-            run_id = event.get("run_id", "")
-            if run_id in self._subagent_run_ids:
-                return
-            pct = float(event.get("context_pct") or 0.0)
-            self._last_context_pct = pct
-            ctx_bar = self._render_ctx_bar(pct)
-            self._append(Static(
-                f"[dim]  tokens  "
-                f"in={event.get('input_tokens')} "
-                f"out={event.get('output_tokens')} "
-                f"cache={event.get('cache_read_input_tokens')}[/dim]"
-                f"  {ctx_bar}",
-                classes="usage",
-            ))
-
-        elif t == "context.compacted":
+        elif event_type == "context.compacted":
             orig = event.get("original_tokens", 0)
             summary = event.get("summary_tokens", 0)
             self._last_context_pct = 0.0
-            self._append(Static(
-                f"[bold cyan]⚡ Context compacted[/bold cyan]"
-                f"  [dim]original≈{orig} tokens → summary={summary} tokens[/dim]",
-                classes="log-line",
-            ))
+            self._append_event(
+                SYM["compact"],
+                Text(f"上下文已压缩 · {orig} → {summary} tokens", style=S_LABEL),
+            )
+            self._refresh_chrome()
 
-        elif t == "permission.requested":
-            tool_use_id = str(event.get("tool_use_id", ""))
-            if tool_use_id in self._permission_selects:
+        elif event_type == "permission.requested":
+            self._close_tool_group()
+            tool_use_id = str(event.get("tool_use_id") or "")
+            if tool_use_id in self._pending_permissions:
                 return
-            tool_name = str(event.get("tool_name", ""))
-            param_preview = escape(str(event.get("param_preview", "")))
-            perm_block = PermissionBlock(tool_use_id, tool_name, param_preview)
-            self._pending_permission_blocks[tool_use_id] = perm_block
-            self._append(perm_block)
-            select = PermissionSelect(tool_use_id)
-            self._permission_selects[tool_use_id] = select
-            self._mount_permission_select(select)
+            self._pending_permissions[tool_use_id] = event
+            tool_name = str(event.get("tool_name") or "")
+            param_preview = str(event.get("param_preview") or "")
+            self._append_event(
+                SYM["ask"],
+                Text(f"等待审批 · {tool_name}  {param_preview}".strip(), style=S_WARN),
+                gutter_style=S_WARN,
+            )
+            if self.approval.active_tool_use_id is None:
+                self._show_next_approval()
             self._refresh_chat()
 
-        elif t in ("permission.granted", "permission.denied"):
-            tool_use_id = str(event["tool_use_id"])
-            resolved_select = self._permission_selects.pop(tool_use_id, None)
-            if resolved_select is not None:
-                resolved_select.remove()
-                self._pending_permission_blocks.pop(tool_use_id)._resolve(event["decision"])
+        elif event_type in ("permission.granted", "permission.denied"):
+            tool_use_id = str(event.get("tool_use_id") or "")
+            decision = str(event.get("decision") or "")
+            req = self._pending_permissions.pop(tool_use_id, None)
+            if req is not None:
+                allowed = event_type == "permission.granted"
+                label = {
+                    "allow_once": "已允许（本次）",
+                    "always_allow": "始终允许",
+                    "deny_once": "已拒绝（本次）",
+                    "always_deny": "始终拒绝",
+                    "timeout": "审批超时",
+                }.get(decision, decision)
+                self._append_event(
+                    SYM["done"] if allowed else SYM["error"],
+                    Text(
+                        f"审批结果 · {req.get('tool_name', '')} · {label}",
+                        style=S_ADD if allowed else S_ERROR,
+                    ),
+                    gutter_style=S_ADD if allowed else S_ERROR,
+                )
+                if self.approval.active_tool_use_id == tool_use_id:
+                    self._show_next_approval()
                 self._refresh_chat()
-                if self._permission_selects:
-                    next(iter(self._permission_selects.values())).focus()
 
-        elif t == "log.line":
-            level = event.get("level", "INFO")
-            color = "bold red" if level == "ERROR" else ("yellow" if level == "WARNING" else "dim")
-            self._append(Static(
-                f"[{color}]{level}[/{color}]  "
-                f"[dim]{event.get('source', '')}[/dim]  {event.get('message', '')}",
-                classes="log-line",
-            ))
+        elif event_type == "log.line":
+            level = str(event.get("level") or "INFO")
+            style = S_ERROR if level == "ERROR" else (S_WARN if level == "WARNING" else S_DIM)
+            msg = f"{level}  {event.get('source', '')}  {event.get('message', '')}".strip()
+            self._append_event(SYM["idle"], Text(msg, style=style), gutter_style=style)
+
+    # 打开队列中最早的一条待审批请求，队列为空则收起审批面板
+    def _show_next_approval(self) -> None:
+        if not self._pending_permissions:
+            self.approval.close_request()
+            return
+        tool_use_id, req = next(iter(self._pending_permissions.items()))
+        self.approval.open_request(
+            tool_use_id,
+            str(req.get("tool_name") or ""),
+            req.get("params") or {},
+            str(req.get("param_preview") or ""),
+            queued_count=len(self._pending_permissions),
+        )
 
 
 # TUI 入口：读取配置并启动 KamaTuiApp

@@ -12,10 +12,11 @@ from textual.pilot import Pilot
 from textual.widgets import Button, Checkbox, Input, OptionList, Select, Static, TextArea
 
 from kama_claude.core.session.store import SessionStore
-from kama_claude.tui.app import KamaTuiApp, PermissionSelect
+from kama_claude.tui.app import KamaTuiApp
 from kama_claude.tui.knowledge import CitationList, KnowledgeScreen
 from tests.conftest import daemon_process
-from tests.integration.test_s8_workspace_tui import _ready_picker, _register, _select
+from tests.integration.test_s8_workspace_tui import _ready_picker, _register
+from tests.integration.test_s75_tui_sessions import _select
 
 
 # 等待真实 IPC 响应更新界面状态
@@ -52,8 +53,7 @@ async def test_terminal_navigates_knowledge_with_keyboard_in_small_window(
     async with daemon_process(tmp_path, free_port):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
-            project = await _register(pilot, app, "键盘验收项目", project_root)
-            await _select(pilot, app, project)
+            await _register(pilot, app, "键盘验收项目", project_root)
             await _select(pilot, app, "new")
             session_screen = app.screen
             await pilot.resize_terminal(60, 22)
@@ -107,7 +107,7 @@ async def test_terminal_requires_explicit_personal_scope(tmp_path: Path, free_po
             assert not app.screen.query_one("#knowledge-list", OptionList).display
             await pilot.press("escape")
             await pilot.pause()
-            assert app.screen.query_one("#session-list", OptionList).display
+            assert app.query_one("#start-brand").display
 
 
 # 功能：知识库收到连续两次关闭事件后返回原界面，并可再次打开。
@@ -139,8 +139,7 @@ async def test_project_memory_can_be_saved_and_edited(tmp_path: Path, free_port:
     async with daemon_process(tmp_path, free_port):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
-            project = await _register(pilot, app, "记忆项目", root)
-            await _select(pilot, app, project)
+            await _register(pilot, app, "记忆项目", root)
             await _select(pilot, app, "new")
             await pilot.press("ctrl+k")
             await pilot.pause()
@@ -179,8 +178,7 @@ async def test_terminal_reviews_note_as_project_memory(tmp_path: Path, free_port
     async with daemon_process(tmp_path, free_port):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
-            project = await _register(pilot, app, "笔记项目", root)
-            await _select(pilot, app, project)
+            await _register(pilot, app, "笔记项目", root)
             await _select(pilot, app, "new")
             session_id = app._session_id
             assert session_id is not None
@@ -234,8 +232,7 @@ async def test_terminal_imports_and_removes_project_document(tmp_path: Path, fre
     async with daemon_process(tmp_path, free_port):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
-            project = await _register(pilot, app, "资料项目", root)
-            await _select(pilot, app, project)
+            await _register(pilot, app, "资料项目", root)
             await pilot.press("ctrl+k")
             await pilot.pause()
             assert await pilot.click("#knowledge-tab-documents")
@@ -268,7 +265,6 @@ async def test_terminal_searches_both_sources_from_documents(tmp_path: Path, fre
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 33)) as pilot:
             project = await _register(pilot, app, "搜索项目", root)
-            await _select(pilot, app, project)
             client = app._client
             assert client is not None
             params = {"workspace_id": project, "scope": "project"}
@@ -322,8 +318,7 @@ async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: i
     async with daemon_process(tmp_path, free_port, with_model=True):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
-            project = await _register(pilot, app, "引用项目", root)
-            await _select(pilot, app, project)
+            await _register(pilot, app, "引用项目", root)
             await _select(pilot, app, "new")
             await pilot.press("ctrl+k")
             await pilot.pause()
@@ -352,8 +347,8 @@ async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: i
             )
             prompt.focus()
             await pilot.press("enter")
-            await _wait_for(pilot, lambda: bool(app.screen.query(PermissionSelect)), seconds=90)
-            app.screen.query_one(PermissionSelect).focus()
+            await _wait_for(pilot, lambda: app.approval.has_class("-open"), seconds=90)
+            app.approval.focus()
             await pilot.press("y")
             await _wait_for(pilot, lambda: bool(app.screen.query(CitationList)), seconds=120)
             citations = app.screen.query_one(CitationList)

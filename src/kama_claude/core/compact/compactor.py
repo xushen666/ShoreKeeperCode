@@ -108,11 +108,10 @@ class Compactor:
         provider: LLMProvider,
         focus: str = "",
     ) -> CompactionResult | None:
+        from kama_claude.core.compact.budget import estimate_messages_tokens, estimate_tokens
         from kama_claude.core.events.bus import EventBus as _Bus
 
-        original_estimate = sum(
-            len(str(m.get("content", ""))) for m in messages
-        ) // 4  # 粗略 token 估算（字符数 / 4）
+        original_estimate = estimate_messages_tokens(messages)
 
         history_text = _messages_to_text(messages)
         prompt = _COMPACT_PROMPT
@@ -142,7 +141,9 @@ class Compactor:
             logger.warning("compactor: LLM returned empty summary, skipping compaction")
             return None
 
-        summary_tokens = response.usage.output_tokens if response.usage else len(summary_text) // 4
+        summary_tokens = (
+            response.usage.output_tokens if response.usage else estimate_tokens(summary_text)
+        )
 
         return CompactionResult(
             summary_text=summary_text,

@@ -446,6 +446,81 @@ Registers an existing absolute local directory. Registering the same directory r
 }
 ```
 
+### McpListCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "mcp.list",
+      "default": "mcp.list",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "McpListCommand",
+  "type": "object"
+}
+```
+
+### McpListResult
+
+| Field | Type | Required |
+|---|---|---|
+| `servers` | `array` | no |
+
+```json
+{
+  "$defs": {
+    "McpServerSummary": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "connected": {
+          "title": "Connected",
+          "type": "boolean"
+        },
+        "tool_count": {
+          "default": 0,
+          "title": "Tool Count",
+          "type": "integer"
+        },
+        "error": {
+          "default": "",
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "connected"
+      ],
+      "title": "McpServerSummary",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "servers": {
+      "items": {
+        "$ref": "#/$defs/McpServerSummary"
+      },
+      "title": "Servers",
+      "type": "array"
+    }
+  },
+  "title": "McpListResult",
+  "type": "object"
+}
+```
+
+Lists configured MCP servers, their connection state, and discovered tool counts.
+
 ### KnowledgeManageCommand
 
 | Field | Type | Required |

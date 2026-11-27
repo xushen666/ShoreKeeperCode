@@ -51,9 +51,22 @@ class PermissionConfig:
 
 @dataclass
 class CompactionConfig:
-    auto_threshold: float = 0.0    # context_pct 触发自动压缩的阈值（0 表示禁用，推荐用手动 /compact）
+    auto_threshold: float = 0.75   # context_pct 触发自动压缩的阈值（0 表示禁用）
     tool_result_limit: int = 8_000  # tool_result 截断触发字符数
     tool_result_keep: int = 4_000   # 截断后保留的前缀字符数
+
+
+@dataclass
+class RetrievalConfig:
+    embedding_api_url: str = ""
+    embedding_api_key: str = field(default="", repr=False)
+    embedding_model: str = ""
+    rerank_api_url: str = ""
+    rerank_api_key: str = field(default="", repr=False)
+    rerank_model: str = ""
+    timeout_s: float = 30.0
+    evidence_max_hits: int = 15
+    evidence_max_bytes: int = 24_576
 
 
 @dataclass
@@ -62,9 +75,13 @@ class McpServerConfig:
     transport: str = "stdio"       # "stdio" | "tcp"
     command: str = ""              # stdio 专用：可执行文件路径
     args: list[str] = field(default_factory=list)
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     host: str = "localhost"        # tcp 专用
     port: int = 3000               # tcp 专用
+    domain: str = "mcp"            # "web" | "browser" | "mcp"
+    write_tools: list[str] = field(default_factory=list)
+    max_output_chars: int = 8_000
+    allowed_origins: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -82,6 +99,7 @@ class KamaConfig:
     trace: TraceConfig = field(default_factory=TraceConfig)
     permission: PermissionConfig = field(default_factory=PermissionConfig)
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
+    retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
 
 
@@ -117,7 +135,10 @@ def get_config() -> KamaConfig:
 
 # 将已解析的 TOML 根表写入 config；未知小节或类型错误时退出进程
 def _apply_toml(config: KamaConfig, data: dict[str, Any]) -> None:
-    unknown = set(data.keys()) - {"core", "logging", "agent", "llm", "trace", "permission", "compaction", "mcp"}
+    allowed_top = {
+        "core", "logging", "agent", "llm", "trace", "permission", "compaction", "retrieval", "mcp",
+    }
+    unknown = set(data.keys()) - allowed_top
     if unknown:
         raise SystemExit(f"Unknown top-level config keys: {', '.join(sorted(unknown))}")
 
@@ -224,7 +245,8 @@ def _apply_toml(config: KamaConfig, data: dict[str, Any]) -> None:
         comp = data["compaction"]
         if not isinstance(comp, dict):
             raise SystemExit("Config error: [compaction] must be a table")
-        unknown_comp: set[str] = set(comp.keys()) - {"auto_threshold", "tool_result_limit", "tool_result_keep"}
+        allowed_comp = {"auto_threshold", "tool_result_limit", "tool_result_keep"}
+        unknown_comp: set[str] = set(comp.keys()) - allowed_comp
         if unknown_comp:
             raise SystemExit(f"Unknown [compaction] keys: {', '.join(sorted(unknown_comp))}")
         if "auto_threshold" in comp:
@@ -235,13 +257,52 @@ def _apply_toml(config: KamaConfig, data: dict[str, Any]) -> None:
         if "tool_result_limit" in comp:
             val = comp["tool_result_limit"]
             if not isinstance(val, int) or val <= 0:
-                raise SystemExit("Config error: compaction.tool_result_limit must be a positive integer")
+                raise SystemExit(
+                    "Config error: compaction.tool_result_limit must be a positive integer"
+                )
             config.compaction.tool_result_limit = val
         if "tool_result_keep" in comp:
             val = comp["tool_result_keep"]
             if not isinstance(val, int) or val <= 0:
-                raise SystemExit("Config error: compaction.tool_result_keep must be a positive integer")
+                raise SystemExit(
+                    "Config error: compaction.tool_result_keep must be a positive integer"
+                )
             config.compaction.tool_result_keep = val
+
+    if "retrieval" in data:
+        ret = data["retrieval"]
+        if not isinstance(ret, dict):
+            raise SystemExit("Config error: [retrieval] must be a table")
+        allowed_ret = {
+            "embedding_api_url", "embedding_api_key", "embedding_model",
+            "rerank_api_url", "rerank_api_key", "rerank_model",
+            "timeout_s", "evidence_max_hits", "evidence_max_bytes",
+        }
+        unknown_ret: set[str] = set(ret.keys()) - allowed_ret
+        if unknown_ret:
+            raise SystemExit(f"Unknown [retrieval] keys: {', '.join(sorted(unknown_ret))}")
+        for str_key in (
+            "embedding_api_url", "embedding_api_key", "embedding_model",
+            "rerank_api_url", "rerank_api_key", "rerank_model",
+        ):
+            if str_key in ret:
+                val = ret[str_key]
+                if not isinstance(val, str):
+                    raise SystemExit(f"Config error: retrieval.{str_key} must be a string")
+                setattr(config.retrieval, str_key, val)
+        if "timeout_s" in ret:
+            val = ret["timeout_s"]
+            if not isinstance(val, (int, float)) or val <= 0:
+                raise SystemExit("Config error: retrieval.timeout_s must be a positive number")
+            config.retrieval.timeout_s = float(val)
+        for int_key in ("evidence_max_hits", "evidence_max_bytes"):
+            if int_key in ret:
+                val = ret[int_key]
+                if not isinstance(val, int) or val <= 0:
+                    raise SystemExit(
+                        f"Config error: retrieval.{int_key} must be a positive integer"
+                    )
+                setattr(config.retrieval, int_key, val)
 
     if "mcp" in data:
         mcp = data["mcp"]
@@ -261,7 +322,9 @@ def _apply_toml(config: KamaConfig, data: dict[str, Any]) -> None:
                 raise SystemExit(f"Config error: mcp.servers[{i}].name must be a non-empty string")
             transport = srv.get("transport", "stdio")
             if transport not in ("stdio", "tcp"):
-                raise SystemExit(f"Config error: mcp.servers[{i}].transport must be 'stdio' or 'tcp'")
+                raise SystemExit(
+                    f"Config error: mcp.servers[{i}].transport must be 'stdio' or 'tcp'"
+                )
             s = McpServerConfig(name=name, transport=transport)
             if "command" in srv:
                 val = srv["command"]
@@ -288,6 +351,31 @@ def _apply_toml(config: KamaConfig, data: dict[str, Any]) -> None:
                 if not isinstance(val, int):
                     raise SystemExit(f"Config error: mcp.servers[{i}].port must be an integer")
                 s.port = val
+            if "domain" in srv:
+                val = srv["domain"]
+                if not isinstance(val, str):
+                    raise SystemExit(f"Config error: mcp.servers[{i}].domain must be a string")
+                s.domain = val
+            if "write_tools" in srv:
+                val = srv["write_tools"]
+                if not isinstance(val, list):
+                    raise SystemExit(f"Config error: mcp.servers[{i}].write_tools must be an array")
+                s.write_tools = [str(item) for item in val]
+            if "max_output_chars" in srv:
+                val = srv["max_output_chars"]
+                if not isinstance(val, int) or val <= 0:
+                    raise SystemExit(
+                        f"Config error: mcp.servers[{i}].max_output_chars "
+                        "must be a positive integer"
+                    )
+                s.max_output_chars = val
+            if "allowed_origins" in srv:
+                val = srv["allowed_origins"]
+                if not isinstance(val, list):
+                    raise SystemExit(
+                        f"Config error: mcp.servers[{i}].allowed_origins must be an array"
+                    )
+                s.allowed_origins = [str(item) for item in val]
             config.mcp.servers.append(s)
 
 
@@ -367,12 +455,14 @@ def _apply_env(config: KamaConfig) -> None:
             compact_threshold_val = float(compact_threshold)
             if not (0.0 <= compact_threshold_val <= 1.0):
                 raise SystemExit(
-                    f"Config error: KAMA_COMPACT_THRESHOLD must be between 0 and 1, got: {compact_threshold!r}"
+                    "Config error: KAMA_COMPACT_THRESHOLD must be between 0 and 1, "
+                    f"got: {compact_threshold!r}"
                 )
             config.compaction.auto_threshold = compact_threshold_val
         except ValueError:
             raise SystemExit(
-                f"Config error: KAMA_COMPACT_THRESHOLD must be a number, got: {compact_threshold!r}"
+                "Config error: KAMA_COMPACT_THRESHOLD must be a number, "
+                f"got: {compact_threshold!r}"
             )
 
     compact_tool_limit = os.environ.get("KAMA_COMPACT_TOOL_LIMIT")
@@ -381,12 +471,14 @@ def _apply_env(config: KamaConfig) -> None:
             compact_tool_limit_val = int(compact_tool_limit)
             if compact_tool_limit_val <= 0:
                 raise SystemExit(
-                    f"Config error: KAMA_COMPACT_TOOL_LIMIT must be a positive integer, got: {compact_tool_limit!r}"
+                    "Config error: KAMA_COMPACT_TOOL_LIMIT must be a positive integer, "
+                    f"got: {compact_tool_limit!r}"
                 )
             config.compaction.tool_result_limit = compact_tool_limit_val
         except ValueError:
             raise SystemExit(
-                f"Config error: KAMA_COMPACT_TOOL_LIMIT must be an integer, got: {compact_tool_limit!r}"
+                "Config error: KAMA_COMPACT_TOOL_LIMIT must be an integer, "
+                f"got: {compact_tool_limit!r}"
             )
 
     compact_tool_keep = os.environ.get("KAMA_COMPACT_TOOL_KEEP")
@@ -395,10 +487,40 @@ def _apply_env(config: KamaConfig) -> None:
             compact_tool_keep_val = int(compact_tool_keep)
             if compact_tool_keep_val <= 0:
                 raise SystemExit(
-                    f"Config error: KAMA_COMPACT_TOOL_KEEP must be a positive integer, got: {compact_tool_keep!r}"
+                    "Config error: KAMA_COMPACT_TOOL_KEEP must be a positive integer, "
+                    f"got: {compact_tool_keep!r}"
                 )
             config.compaction.tool_result_keep = compact_tool_keep_val
         except ValueError:
             raise SystemExit(
-                f"Config error: KAMA_COMPACT_TOOL_KEEP must be an integer, got: {compact_tool_keep!r}"
+                "Config error: KAMA_COMPACT_TOOL_KEEP must be an integer, "
+                f"got: {compact_tool_keep!r}"
+            )
+
+    for env_key, attr in (
+        ("KAMA_EMBEDDING_API_URL", "embedding_api_url"),
+        ("KAMA_EMBEDDING_API_KEY", "embedding_api_key"),
+        ("KAMA_EMBEDDING_MODEL_NAME", "embedding_model"),
+        ("KAMA_RERANK_API_URL", "rerank_api_url"),
+        ("KAMA_RERANK_API_KEY", "rerank_api_key"),
+        ("KAMA_RERANK_MODEL", "rerank_model"),
+    ):
+        env_val = os.environ.get(env_key)
+        if env_val is not None:
+            setattr(config.retrieval, attr, env_val)
+
+    retrieval_timeout = os.environ.get("KAMA_RETRIEVAL_TIMEOUT_S")
+    if retrieval_timeout is not None:
+        try:
+            timeout_val = float(retrieval_timeout)
+            if timeout_val <= 0:
+                raise SystemExit(
+                    "Config error: KAMA_RETRIEVAL_TIMEOUT_S must be > 0, "
+                    f"got: {retrieval_timeout!r}"
+                )
+            config.retrieval.timeout_s = timeout_val
+        except ValueError:
+            raise SystemExit(
+                "Config error: KAMA_RETRIEVAL_TIMEOUT_S must be a number, "
+                f"got: {retrieval_timeout!r}"
             )

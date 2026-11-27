@@ -8,11 +8,12 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 from textual.pilot import Pilot
-from textual.widgets import OptionList, Static, TextArea
+from textual.widgets import Static, TextArea
 
 from kama_claude.core.session.store import SessionStore
 from kama_claude.tui.app import KamaTuiApp
 from tests.conftest import daemon_process
+from tests.integration.test_s75_tui_sessions import _render_widget, _select
 
 pytestmark = pytest.mark.integration
 
@@ -46,12 +47,7 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
     async with daemon_process(tmp_path, free_port, with_model=True):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
-            session_list = app.query_one("#session-list", OptionList)
-            await _wait_until(lambda: session_list.option_count == 1, pilot, 10)
-            session_list.highlighted = session_list.get_option_index("new")
-            await pilot.press("enter")
-            await _wait_until(lambda: app._session_id is not None, pilot, 10)
-            await pilot.pause()
+            await _select(pilot, app, "new")
             session_id = app._session_id
             assert session_id is not None
 
@@ -74,15 +70,10 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
     async with daemon_process(tmp_path, free_port, with_model=True):
         app = KamaTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
-            session_list = app.query_one("#session-list", OptionList)
-            await _wait_until(lambda: session_list.option_count == 2, pilot, 10)
-            session_list.highlighted = session_list.get_option_index(session_id)
-            await pilot.press("enter")
-            await _wait_until(lambda: app._session_id == session_id, pilot, 10)
-            await pilot.pause()
+            await _select(pilot, app, session_id)
             prompt = app.query_one("#prompt", TextArea)
             assert prompt.disabled or prompt.read_only
-            assert first_message in str(app.query_one(".user-turn", Static).content)
+            assert first_message in _render_widget(app.query_one(".user-turn", Static))
             assert store.read_meta(session_id).run_ids == previous_run_ids
 
             await pilot.press("ctrl+r")

@@ -213,6 +213,21 @@ class KnowledgeManageResult(BaseModel):
     index_status: str | None = None
 
 
+class McpListCommand(BaseModel):
+    type: Literal["mcp.list"] = "mcp.list"
+
+
+class McpServerSummary(BaseModel):
+    name: str
+    connected: bool
+    tool_count: int = 0
+    error: str = ""
+
+
+class McpListResult(BaseModel):
+    servers: list[McpServerSummary] = Field(default_factory=list)
+
+
 # 根据 type 字段决定命令类型的判别联合
 Command = Annotated[
     PingCommand
@@ -229,6 +244,7 @@ Command = Annotated[
     | SessionReopenCommand
     | PermissionRespondCommand
     | SessionCompactCommand
-    | KnowledgeManageCommand,
+    | KnowledgeManageCommand
+    | McpListCommand,
     Discriminator("type"),
 ]

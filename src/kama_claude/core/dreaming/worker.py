@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 _DAY_S = 24 * 60 * 60
 _IDLE_S = 60
 _RETRY_S = 60
+_MAX_JOB_RETRIES = 3
 _TIMEOUT_S = 120
 _TURN_BYTES = 4096
 _BATCH_TURNS = 20
@@ -158,11 +159,24 @@ class DreamingWorker:
         self._lock = asyncio.Lock()
         with store.connection() as conn:
             conn.executescript(_SCHEMA)
+            self._ensure_retry_columns(conn)
             conn.execute(
                 "UPDATE memory_worker_turns SET extract_status = 'pending' "
                 "WHERE extract_status = 'running'"
             )
             conn.execute("UPDATE memory_worker_settings SET dream_running = 0")
+
+    # 幂等补充重试次数列，支持死信隔离而不破坏旧表。
+    @staticmethod
+    def _ensure_retry_columns(conn: sqlite3.Connection) -> None:
+        for table in ("memory_worker_settings", "memory_worker_turns"):
+            cols = {
+                row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if "retry_count" not in cols:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
+                )
 
     # 返回当前项目的后台授权、队列进度和诊断状态
     def status(self, scope: str) -> WorkerStatus:
@@ -459,24 +473,56 @@ class DreamingWorker:
                 "UPDATE memory_worker_settings SET error = NULL WHERE scope = ?", (job.scope,)
             )
 
-    # 释放失败或取消的任务，保留原处理位置供重试
+    # 释放失败或取消的任务，连续错误超过上限则转入 dead_letter 停止无限重试
     def _release(self, job: _Job, *, error: str | None = None) -> None:
         with self._store.write() as conn:
             if not self._authorized(conn, job.scope, job.version):
                 return
-            retry_at = time.time() + _RETRY_S if error else 0
             if job.mode == "extract":
-                conn.execute(
-                    "UPDATE memory_worker_turns SET extract_status = 'pending', retry_at = ? "
-                    "WHERE run_id = ?",
-                    (retry_at, job.turns[0].run_id),
-                )
+                run_id = job.turns[0].run_id
+                if error:
+                    row = conn.execute(
+                        "SELECT retry_count FROM memory_worker_turns WHERE run_id = ?", (run_id,),
+                    ).fetchone()
+                    retries = (int(row[0]) + 1) if row is not None else 1
+                    if retries >= _MAX_JOB_RETRIES:
+                        conn.execute(
+                            "UPDATE memory_worker_turns SET extract_status = 'dead_letter', "
+                            "retry_count = ?, retry_at = 0 WHERE run_id = ?",
+                            (retries, run_id),
+                        )
+                    else:
+                        retry_at = time.time() + _RETRY_S * (2 ** (retries - 1))
+                        conn.execute(
+                            "UPDATE memory_worker_turns SET extract_status = 'pending', "
+                            "retry_count = ?, retry_at = ? WHERE run_id = ?",
+                            (retries, retry_at, run_id),
+                        )
+                else:
+                    conn.execute(
+                        "UPDATE memory_worker_turns SET extract_status = 'pending', retry_at = 0 "
+                        "WHERE run_id = ?",
+                        (run_id,),
+                    )
             else:
-                conn.execute(
-                    "UPDATE memory_worker_settings SET dream_running = 0, retry_at = ? "
-                    "WHERE scope = ?",
-                    (retry_at, job.scope),
-                )
+                if error:
+                    row = conn.execute(
+                        "SELECT retry_count FROM memory_worker_settings WHERE scope = ?",
+                        (job.scope,),
+                    ).fetchone()
+                    retries = (int(row[0]) + 1) if row is not None else 1
+                    retry_at = time.time() + _RETRY_S * min(16, 2 ** (retries - 1))
+                    conn.execute(
+                        "UPDATE memory_worker_settings SET dream_running = 0, "
+                        "retry_count = ?, retry_at = ? WHERE scope = ?",
+                        (retries, retry_at, job.scope),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE memory_worker_settings SET dream_running = 0, retry_at = 0 "
+                        "WHERE scope = ?",
+                        (job.scope,),
+                    )
             if error:
                 conn.execute(
                     "UPDATE memory_worker_settings SET error = ? WHERE scope = ?",

@@ -31,19 +31,24 @@ def _setup_logging(level: str) -> None:
     root.addHandler(handler)
 
 
-# kama-tui 入口：解析 --replay 参数后启动 TUI 应用
+# 解析回放和角色显示参数后启动终端工作台
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="kama-tui", description="KamaClaude TUI")
+    parser = argparse.ArgumentParser(prog="kama-tui", description="ShoreKeeper TUI")
     parser.add_argument(
         "--replay",
         metavar="RUN_ID",
         help="Replay events from a past run on connect",
     )
+    parser.add_argument(
+        "--static-art", action="store_true", help="使用静态字符显示 ShoreKeeper 角色",
+    )
     args = parser.parse_args()
 
     config = get_config()
     _setup_logging(config.logging.level)
-    app = KamaTuiApp(config.host, config.port, replay_run_id=args.replay)
+    app = KamaTuiApp(
+        config.host, config.port, replay_run_id=args.replay, static_art=args.static_art,
+    )
     app.run()
 
 

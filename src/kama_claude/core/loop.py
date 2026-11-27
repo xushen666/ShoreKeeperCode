@@ -10,15 +10,18 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 
 from kama_claude.core.bus.events import LlmTokenEvent, StepFinishedEvent, StepStartedEvent
+from kama_claude.core.compact.budget import offload_old_tool_results
 from kama_claude.core.context import ExecutionContext
 from kama_claude.core.events.bus import EventBus
 from kama_claude.core.evidence import (
     EVIDENCE_INSTRUCTIONS,
     SEARCH_NAMES,
     EvidenceError,
+    EvidenceLedger,
     EvidenceRun,
 )
 from kama_claude.core.llm.base import LLMProvider
+from kama_claude.core.tools.guard import ToolRuntimeGuard
 from kama_claude.core.tools.invocation import invoke_tool
 from kama_claude.core.tools.registry import ToolRegistry
 
@@ -36,7 +39,7 @@ def _now() -> str:
 
 
 class AgentLoop:
-    # 初始化模型、工具、事件总线、权限管理、压缩和证据状态
+    # 初始化模型、工具、事件总线、权限管理、压缩、守卫与证据状态
     def __init__(
         self,
         provider: LLMProvider,
@@ -48,6 +51,7 @@ class AgentLoop:
         compact_threshold: float = 0.80,
         session_id: str = "",
         evidence: EvidenceRun | None = None,
+        guard: ToolRuntimeGuard | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -57,12 +61,15 @@ class AgentLoop:
         self._compact_threshold = compact_threshold
         self._session_id = session_id
         self._evidence = evidence
+        self._guard = guard or ToolRuntimeGuard()
 
-    # 驱动 plan→act→observe 循环直到上下文终止；CancelledError 向上传播
+    # 驱动 plan→act→observe 循环，接入工具守卫、旧输出卸荷、非破坏性压缩和 1 次引用自修复
     async def run(self, context: ExecutionContext) -> None:
         evidence = self._evidence
+        standalone_ledger = EvidenceLedger() if evidence is None else None
         live = deepcopy(context) if evidence is not None else context
         archived_prefix = max(0, len(context.messages) - 1)
+        repair_used = False
         model_events: list[BaseModel] = []
         model_bus = self._bus
         if evidence is not None:
@@ -80,6 +87,8 @@ class AgentLoop:
             await self._bus.publish(
                 StepStartedEvent(run_id=context.run_id, step=context.step, ts=_now())
             )
+
+            live.messages = offload_old_tool_results(live.messages)
 
             # [plan] call LLM — API errors terminate the run
             try:
@@ -117,7 +126,6 @@ class AgentLoop:
                 break
 
             # [observe] append assistant content blocks to context
-            # thinking blocks must come first and be preserved verbatim for extended thinking mode
             blocks: list[dict[str, object]] = list(response.thinking_blocks)
             if response.text:
                 blocks.append({"type": "text", "text": response.text})
@@ -132,7 +140,7 @@ class AgentLoop:
                     for tc in response.tool_calls
                 ])
 
-            # [act] execute each requested tool; errors become tool results so loop continues
+            # [act] execute each requested tool with runtime guard
             if response.stop_reason == "tool_use":
                 for tc in response.tool_calls:
                     result = await invoke_tool(
@@ -141,17 +149,27 @@ class AgentLoop:
                         session_id=self._session_id,
                         private=evidence is not None,
                         hide_parameters=tc.name in SEARCH_NAMES,
+                        guard=self._guard,
                     )
                     live.add_tool_result(tc.id, result.content, is_error=result.is_error)
                     if evidence:
-                        evidence.remember(tc.id, result)
+                        evidence.remember_tool(tc.id, result)
                         content = (
                             result.content if tc.name in SEARCH_NAMES else "工具结果仅用于当前运行"
                         )
                         context.add_tool_result(tc.id, content, is_error=result.is_error)
+                    elif standalone_ledger is not None and result.evidence:
+                        for item in result.evidence:
+                            standalone_ledger.add_tool_evidence(item)
+                if self._guard.loop_guard.should_converge() and context.step < context.max_steps:
+                    live.messages.append({
+                        "role": "user",
+                        "content": (
+                            "[System Guard] 连续多步工具调用未产生有效新进展，"
+                            "请停止继续试错，直接整理已核实信息作答或向用户说明缺失项。"
+                        ),
+                    })
             elif response.stop_reason == "max_tokens" and response.tool_calls:
-                # Output token limit hit mid-tool-call; input is incomplete.
-                # Add synthetic error results so the conversation stays balanced.
                 for tc in response.tool_calls:
                     live.add_tool_result(
                         tc.id,
@@ -162,12 +180,35 @@ class AgentLoop:
                     if evidence:
                         context.add_tool_result(tc.id, "工具参数未生成完整", is_error=True)
 
-            # Termination check — end_turn wins over max_steps if both hit on same step
+            # Termination & citation verification with up to 1 bounded self-repair turn
             if response.stop_reason == "end_turn":
                 answer = response.text or ""
                 if evidence:
                     try:
-                        answer, citations = evidence.finish(answer)
+                        check = await evidence.verify(answer)
+                        if not check.ok and not repair_used and context.step < context.max_steps:
+                            repair_used = True
+                            feedback = "；".join(check.issues)
+                            live.messages.append({
+                                "role": "user",
+                                "content": (
+                                    "[Citation Guard] 请修正以下引用或依据问题后重新给出完整答复："
+                                    f"{feedback}。"
+                                    "只能引用本轮真实获得的 [Ek] 编号；若证据不足请直接说明。"
+                                ),
+                            })
+                            await self._bus.publish(
+                                StepFinishedEvent(
+                                    run_id=context.run_id, step=context.step, ts=_now(),
+                                )
+                            )
+                            continue
+                        if not check.ok:
+                            answer = (
+                                f"{answer}\n\n[核验提示] 以下部分缺少直接证据支撑或"
+                                f"引用编号无法核验：{'；'.join(check.issues)}"
+                            )
+                        answer, citations = evidence.format_final(answer)
                     except EvidenceError as exc:
                         context.mark_failed(str(exc))
                         break
@@ -181,8 +222,7 @@ class AgentLoop:
             elif context.step >= context.max_steps:
                 context.mark_failed("exceeded_max_steps")
 
-            # 工具结果追加完毕（messages 末尾为 user）后检查压缩，仅在 run 继续时触发
-            # 此时压缩结果 [user_summary, assistant_ack] 对下一次 LLM 调用是合法输入
+            # 多轮非破坏性压缩（保留原消息历史不被破坏）
             if (
                 not context.is_done()
                 and response.stop_reason == "tool_use"
@@ -194,9 +234,9 @@ class AgentLoop:
                 if evidence is None:
                     await self._compactor.compact(context, self._provider)
                 elif archived_prefix:
-                    # 只压缩已归档的前文，保留本轮工具配对和证据引用。
-                    archived = replace(context, messages=context.messages[:archived_prefix],
-                                       prefill_messages=[])
+                    archived = replace(
+                        context, messages=context.messages[:archived_prefix], prefill_messages=[],
+                    )
                     compacted = await self._compactor.compact(archived, self._provider)
                     if compacted is not None:
                         live.messages = archived.messages + live.messages[archived_prefix:]

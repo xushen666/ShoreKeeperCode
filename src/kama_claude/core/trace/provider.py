@@ -91,6 +91,7 @@ class TracingProvider:
                 kind="api_response",
                 run_id=run_id,
                 step=step,
+                latency_ms=latency_ms,
                 data=resp_data,
             )
         )

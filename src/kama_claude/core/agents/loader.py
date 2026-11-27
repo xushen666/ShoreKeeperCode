@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import logging
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from kama_claude.core.tool_config import ToolConfigError, read_allowed_tools
+from kama_claude.core.tool_config import (
+    ToolConfigError,
+    read_allowed_tools,
+    read_disallowed_tools,
+)
 from kama_claude.core.workspace_paths import resolve_workspace_path
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -15,6 +22,10 @@ class AgentProfile:
     system_prompt: str
     allowed_tools: list[str] | None = None
     model: str = ""
+    disallowed_tools: list[str] | None = None
+    max_steps: int | None = None
+    include_knowledge: bool = False
+    output_schema: str = ""
 
 
 # 按项目本地、用户全局、内建的顺序查找并解析角色配置
@@ -31,6 +42,32 @@ class AgentProfileLoader:
             if path.exists():
                 return self._parse(path, name)
         return None
+
+    # 列出所有可用角色配置（按项目本地 > 用户全局 > 内建优先级去重）
+    def list_all(self) -> list[AgentProfile]:
+        local_dir = Path(".kama/agents")
+        if self._workspace_root is not None:
+            local_dir = resolve_workspace_path(local_dir, self._workspace_root)
+        dirs = [
+            self._BUILTIN_DIR,
+            Path("~/.kama/agents").expanduser(),
+            local_dir,
+        ]
+        names: dict[str, None] = {}
+        for directory in dirs:
+            if directory.exists():
+                for file_path in sorted(directory.glob("*.toml")):
+                    names[file_path.stem] = None
+        profiles: list[AgentProfile] = []
+        for name in names:
+            try:
+                profile = self.load(name)
+            except ToolConfigError as exc:
+                log.warning("Skipping invalid agent profile %s: %s", name, exc)
+                continue
+            if profile is not None:
+                profiles.append(profile)
+        return profiles
 
     # 返回 [项目本地, 用户全局, 内建] 路径；load() 返回第一个存在的，项目本地优先级最高
     def _search_paths(self, name: str) -> list[Path]:
@@ -52,10 +89,26 @@ class AgentProfileLoader:
         if not isinstance(agent, dict):
             raise ToolConfigError(f"{path}: Agent Profile agent must be a TOML table")
         allowed_tools = read_allowed_tools(agent, path)
+        disallowed_tools = read_disallowed_tools(agent, path)
+        max_steps = agent.get("max_steps")
+        if max_steps is not None and (
+            isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1
+        ):
+            raise ToolConfigError(f"{path}: max_steps must be an integer >= 1")
+        include_knowledge = agent.get("include_knowledge", False)
+        if not isinstance(include_knowledge, bool):
+            raise ToolConfigError(f"{path}: include_knowledge must be a boolean")
+        output_schema = agent.get("output_schema", "")
+        if not isinstance(output_schema, str):
+            raise ToolConfigError(f"{path}: output_schema must be a string")
         return AgentProfile(
             name=name,
             description=agent.get("description", ""),
             system_prompt=agent.get("system_prompt", "").strip(),
             allowed_tools=allowed_tools,
             model=agent.get("model", ""),
+            disallowed_tools=disallowed_tools,
+            max_steps=max_steps,
+            include_knowledge=include_knowledge,
+            output_schema=output_schema.strip(),
         )

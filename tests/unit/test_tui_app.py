@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from rich.markdown import Markdown
+from io import StringIO
+
+from rich.console import Console
 from textual.widget import Widget
-from textual.widgets import OptionList
 
 from kama_claude.tui.app import (
     KamaTuiApp,
@@ -11,138 +12,167 @@ from kama_claude.tui.app import (
     _param_summary,
     _preview,
 )
+from kama_claude.tui.branding import ShoreKeeperBranding
+from kama_claude.tui.widgets import EventRow, ToolCall, ToolGroup
 
 
-# 功能：验证终端启动后显示会话列表和禁用输入框。
-# 设计：用 Textual 实际挂载界面，检查尚未连上后台时的用户入口。
-async def test_tui_starts_with_session_picker(free_port: int) -> None:
+# 功能：验证终端启动后直接展示守岸人欢迎页、输入框与自定义底栏。
+# 设计：用 Textual 实际挂载界面，检查未连上后台时欢迎页可见、输入框禁用且底部提示栏存在。
+async def test_tui_starts_with_splash_and_workbench(free_port: int) -> None:
     app = KamaTuiApp("127.0.0.1", free_port)
-    async with app.run_test():
-        assert app.query(OptionList).first(OptionList).display
+    async with app.run_test(size=(120, 36)):
+        assert app.query_one(ShoreKeeperBranding).display
         assert app.query_one("#prompt").disabled
+        assert app.query_one("#hints").display
 
 
-# 功能：验证 _preview 超出长度时截断并追加省略号
-# 设计：不依赖任何 TUI 组件，纯函数测试
+# 功能：验证 _preview 超出长度时截断并追加省略号。
+# 设计：不依赖任何 TUI 组件，纯函数测试。
 def test_preview_truncates() -> None:
     assert _preview("abcde", 3) == "abc…"
     assert _preview("ab", 5) == "ab"
 
 
-# 功能：验证工具参数摘要优先展示工具最关键字段
-# 设计：覆盖 read_file/bash/note_save 三类常见工具，避免工具块摘要退化成整段 JSON
+# 功能：验证工具参数摘要优先展示工具最关键字段。
+# 设计：覆盖 read_file/bash/note_save 三类常见工具，避免工具块摘要退化成整段 JSON。
 def test_param_summary_prefers_key_fields() -> None:
     assert _param_summary("read_file", {"path": "README.md"}) == "path='README.md'"
     assert _param_summary("bash", {"command": "echo hi", "timeout": 1}) == "command='echo hi'"
     assert _param_summary("note_save", {"content": "Python 3.12"}) == "content='Python 3.12'"
 
 
-# 功能：验证 llm.token 事件累积到 LLMStreamBlock，不连续 token 各自新开一块
-# 设计：monkey-patch _append 收集追加的 widgets，断言 token 追加到同一块；
-#       发送非 token 事件后新 block 被重置，下一个 token 开启新块
+# 功能：验证 llm.token 事件累积到 AnswerBlock，不连续 token 各自新开一块。
+# 设计：收集追加的 widgets，断言连续 token 复用同一回复块。
 def test_llm_tokens_accumulate_in_block() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
     app._handle_event({"type": "llm.token", "token": "Hello", "run_id": "r", "ts": "t"})
     app._handle_event({"type": "llm.token", "token": " world", "run_id": "r", "ts": "t"})
 
-    assert len(appended) == 1  # same block reused
+    assert len(appended) == 1
     assert isinstance(appended[0], LLMStreamBlock)
-    assert appended[0]._text == "Hello world"  # type: ignore[attr-defined]
+    assert appended[0]._text == "Hello world"
 
 
-# 功能：验证 LLMStreamBlock 结束时会把累积文本渲染为 Rich Markdown
-# 设计：直接调用 finalize_markdown，断言 renderable 类型，覆盖 Markdown polish 的核心行为
+# 功能：验证 AnswerBlock 定稿后会通过安静版 Markdown 渲染正文并保留左竖线。
+# 设计：调用 finalize_markdown 后经 Rich Console 渲染输出，核对标题、列表与代码块内容。
 def test_llm_block_finalize_renders_markdown() -> None:
     block = LLMStreamBlock()
     block.append_token("## Title\n\n- one\n\n```python\nprint('hi')\n```")
     block.finalize_markdown()
-    assert isinstance(block.content, Markdown)
+    assert block._finalized
+    stream = StringIO()
+    Console(file=stream, width=80).print(block.content)
+    rendered = stream.getvalue()
+    assert "Title" in rendered
+    assert "print('hi')" in rendered
 
 
-# 功能：验证非 token 事件后 _current_llm 被重置，下一个 token 开启新块
-# 设计：插入 step.started 中断流，验证之前的 block 被 finalize，之后的 llm.token 创建新 LLMStreamBlock
+# 功能：验证工具调用打断流式文本后，前段文本定稿降级，后续 token 开启新块。
+# 设计：在两段 token 之间插入 bash 工具事件，断言前一段被标记为 narration 并开启新块。
 def test_llm_block_resets_after_non_token_event() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
-    app._handle_event({"type": "llm.token", "token": "A", "run_id": "r", "ts": "t"})
-    app._handle_event({"type": "step.started", "run_id": "r", "step": 2, "ts": "t"})
-    app._handle_event({"type": "llm.token", "token": "B", "run_id": "r", "ts": "t"})
+    app._handle_event({"type": "llm.token", "token": "先检查文件", "run_id": "r", "ts": "t"})
+    app._handle_event({
+        "type": "tool.call_started",
+        "tool_use_id": "t1",
+        "tool_name": "bash",
+        "params": {"command": "ls"},
+        "run_id": "r",
+        "ts": "t",
+    })
+    app._handle_event({"type": "llm.token", "token": "已完成", "run_id": "r", "ts": "t"})
 
     llm_blocks = [w for w in appended if isinstance(w, LLMStreamBlock)]
     assert len(llm_blocks) == 2
-    assert llm_blocks[0]._finalized  # type: ignore[attr-defined]
+    assert llm_blocks[0]._finalized
+    assert llm_blocks[0]._narration
 
 
-# 功能：验证 run.started 事件追加 Static widget 且包含 run_id 和 goal
-# 设计：monkey-patch _append，断言追加的 widget 的 renderable 包含关键字段
+# 功能：验证 run.started 事件追加包含 run_id 与目标的台账事件行。
+# 设计：收集追加的 EventRow 并经 Rich Console 渲染核对关键字段。
 def test_run_started_appends_widget_with_content() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
     app._handle_event({
-        "type": "run.started", "run_id": "run-abc", "goal": "do the thing", "ts": "t"
+        "type": "run.started", "run_id": "run-abc", "goal": "do the thing", "ts": "t",
     })
 
     assert len(appended) == 1
-    rendered = appended[0].content
-    assert "run-abc" in rendered
-    assert "do the thing" in rendered
+    assert isinstance(appended[0], EventRow)
+    stream = StringIO()
+    Console(file=stream, width=100).print(appended[0].content)
+    text = stream.getvalue()
+    assert "run-abc" in text
+    assert "do the thing" in text
 
 
-# 功能：验证 run.finished success 追加包含 "completed" 的 widget
-# 设计：monkey-patch _append，检查 rendered 内容包含 completed 和 green
+# 功能：验证 run.finished success 追加带 run-ok 样式和 completed 的事件行。
+# 设计：收集追加的 EventRow，核对类名与渲染文本。
 def test_run_finished_success_shows_completed() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
     app._handle_event({
-        "type": "run.finished", "run_id": "r", "status": "success", "steps": 3, "ts": "t"
+        "type": "run.finished", "run_id": "r", "status": "success", "steps": 3, "ts": "t",
     })
 
-    rendered = appended[0].content
-    assert "completed" in rendered
-    assert "green" in rendered
+    assert len(appended) == 1
+    assert appended[0].has_class("run-ok")
+    stream = StringIO()
+    Console(file=stream, width=100).print(appended[0].content)
+    assert "completed" in stream.getvalue()
 
 
-# 功能：验证 run.finished failed 追加包含 "failed" 和 red 的 widget
-# 设计：与 success 对称，检查颜色标记差异
+# 功能：验证 run.finished failed 追加带 run-err 样式和失败原因的事件行。
+# 设计：与 success 对称，核对类名与失败原因字段。
 def test_run_finished_failed_shows_red() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
     app._handle_event({
-        "type": "run.finished", "run_id": "r", "status": "failed",
-        "steps": 1, "reason": "llm_error", "ts": "t"
+        "type": "run.finished",
+        "run_id": "r",
+        "status": "failed",
+        "steps": 1,
+        "reason": "llm_error",
+        "ts": "t",
     })
 
-    rendered = appended[0].content
+    assert len(appended) == 1
+    assert appended[0].has_class("run-err")
+    stream = StringIO()
+    Console(file=stream, width=100).print(appended[0].content)
+    rendered = stream.getvalue()
     assert "failed" in rendered
-    assert "red" in rendered
+    assert "llm_error" in rendered
 
 
-# 功能：验证 tool.call_started 追加 ToolCallBlock，call_finished 更新其结果
-# 设计：直接调用 _handle_event 两次，通过 _pending_tool_blocks 验证状态流转
+# 功能：验证写入/命令工具追加独立 ToolRow，只读工具归入 ToolGroup。
+# 设计：分别发送 bash 与连续两次 read_file 事件，核对挂接的组件类型与完成状态。
 def test_tool_call_started_and_finished() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
     app._handle_event({
         "type": "tool.call_started",
         "tool_use_id": "uid-1",
         "tool_name": "bash",
         "params": {"command": "echo hi"},
-        "run_id": "r", "ts": "t",
+        "run_id": "r",
+        "ts": "t",
     })
-    assert "uid-1" in app._pending_tool_blocks  # type: ignore[attr-defined]
+    assert "uid-1" in app._pending_tool_blocks
 
     app._handle_event({
         "type": "tool.call_finished",
@@ -150,29 +180,51 @@ def test_tool_call_started_and_finished() -> None:
         "tool_name": "bash",
         "elapsed_ms": 42,
         "output": "hi",
-        "run_id": "r", "ts": "t",
+        "run_id": "r",
+        "ts": "t",
     })
-    assert "uid-1" not in app._pending_tool_blocks  # type: ignore[attr-defined]
+    assert "uid-1" not in app._pending_tool_blocks
     block = appended[0]
     assert isinstance(block, ToolCallBlock)
-    assert block._finished  # type: ignore[attr-defined]
-    assert block._output == "hi"  # type: ignore[attr-defined]
+    assert block.call.finished
+    assert block.call.output == "hi"
+
+    app._handle_event({
+        "type": "tool.call_started",
+        "tool_use_id": "r1",
+        "tool_name": "read_file",
+        "params": {"path": "a.py"},
+        "run_id": "r",
+        "ts": "t",
+    })
+    app._handle_event({
+        "type": "tool.call_started",
+        "tool_use_id": "r2",
+        "tool_name": "read_file",
+        "params": {"path": "b.py"},
+        "run_id": "r",
+        "ts": "t",
+    })
+    assert isinstance(appended[1], ToolGroup)
+    assert len(appended[1].calls) == 2
 
 
-# 功能：验证 note_save 成功完成时工具块摘要显示 remembered
-# 设计：直接操作 ToolCallBlock，覆盖 note_save 的特殊低噪声展示策略
+# 功能：验证 note_save 成功完成时工具行显示 remembered。
+# 设计：直接构造 ToolCallBlock 并设置完成结果，渲染后核对文案。
 def test_note_save_tool_block_shows_remembered() -> None:
-    block = ToolCallBlock("note_save", {"content": "Python 3.12"})
+    block = ToolCallBlock(ToolCall("note_save", {"content": "Python 3.12"}))
     block.set_result("saved", 3)
-    assert "remembered" in block._summary()  # type: ignore[attr-defined]
+    stream = StringIO()
+    Console(file=stream, width=100).print(block._build())
+    assert "remembered" in stream.getvalue()
 
 
-# 功能：验证未知事件类型不抛异常也不追加任何 widget
-# 设计：发送 type 为 unknown 的事件，断言 appended 为空
+# 功能：验证未知事件类型静默忽略且不追加任何 widget。
+# 设计：发送未知事件类型，断言 appended 为空。
 def test_unknown_event_silently_ignored() -> None:
     app = KamaTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
-    app._append = lambda w: appended.append(w)  # type: ignore[method-assign]
+    app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
     app._handle_event({"type": "some.unknown.type", "run_id": "r", "ts": "t"})
     assert appended == []

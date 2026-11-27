@@ -21,7 +21,8 @@ class EvidenceSearchTool(BaseTool):
         self._kind = kind
         self.name = "memory_search" if kind == "memory" else "knowledge_search"
         self.description = (
-            "Search confirmed memories for evidence." if kind == "memory"
+            "Search confirmed memories and themes for evidence."
+            if kind == "memory"
             else "Search the user's imported documents for evidence."
         )
 

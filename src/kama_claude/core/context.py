@@ -11,6 +11,8 @@ class ExecutionContext:
     max_steps: int
     prefill_messages: list[dict[str, Any]] = field(default_factory=list)
     session_notes: str = ""
+    session_state_text: str = ""
+    core_memory_text: str = ""
     global_context: str = ""
     project_context: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -28,17 +30,31 @@ class ExecutionContext:
         elif not self.messages:
             self.messages.append({"role": "user", "content": self.goal})
 
-    # 返回当前 run 的 system prompt；有 override 时跳过 base，直接注入记忆层
+    # 返回当前 run 的 system prompt，依次注入背景文件、核心记忆摘要与结构化会话状态
     def system_prompt(self, base: str) -> str:
         parts = [self.system_prompt_override if self.system_prompt_override else base]
         if self.global_context.strip():
             parts.append("\n\n## Global Context\n" + self.global_context.strip())
         if self.project_context.strip():
             parts.append("\n\n## Project Context\n" + self.project_context.strip())
-        if self.session_notes.strip():
+        if self.core_memory_text.strip():
+            parts.append(
+                "\n\n## Core Memory Index (On-Demand Retrieval Available)\n"
+                + self.core_memory_text.strip()
+            )
+        if self.session_state_text.strip():
+            parts.append(
+                "\n\n## Session State\n"
+                + self.session_state_text.strip()
+                + "\n\nUpdate progress via session_state or note_save."
+            )
+        elif self.session_notes.strip():
+            bounded = self.session_notes.strip()
+            if len(bounded) > 2400:
+                bounded = "...\n" + bounded[-2400:]
             parts.append(
                 "\n\n## Session Notes\n"
-                + self.session_notes.strip()
+                + bounded
                 + "\n\nRemember important durable facts by calling note_save."
             )
         return "".join(parts)

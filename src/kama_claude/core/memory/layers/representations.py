@@ -102,6 +102,11 @@ def invalidate_for_note(
             record.updated_at = datetime.now(UTC).isoformat()
             db.execute("UPDATE memory_representations SET status = ?, payload = ? WHERE id = ?",
                        (record.status, record.model_dump_json(), record.representation_id))
+            db.execute(
+                "INSERT OR REPLACE INTO memory_stale_queue(representation_id, scope, queued_at) "
+                "VALUES (?, ?, ?)",
+                (record.representation_id, scope, record.updated_at),
+            )
 
 
 # 删除主题及所有依赖其正文的待审更新。

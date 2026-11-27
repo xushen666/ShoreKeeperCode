@@ -7,8 +7,29 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
-SourceKind = Literal["memory", "knowledge", "representation"]
+SourceKind = Literal["memory", "knowledge", "representation", "episode", "procedural"]
 SourceKinds = SourceKind | Collection[SourceKind]
+TrustLevel = Literal[
+    "primary_tool",
+    "verified_doc",
+    "confirmed_memory",
+    "derived_summary",
+    "web_untrusted",
+]
+EvidenceSourceType = Literal[
+    "rag_doc",
+    "memory_note",
+    "memory_representation",
+    "episode",
+    "procedural",
+    "transcript",
+    "file",
+    "web",
+    "database",
+    "browser",
+    "code_exec",
+    "mcp",
+]
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]")
 
 
@@ -43,6 +64,21 @@ class EvidenceHit(BaseModel):
     text: str
     title: str
     scope: str
+    score: float = 0.0
+
+
+class EvidenceItem(BaseModel, frozen=True):
+    evidence_id: str
+    source_type: EvidenceSourceType
+    uri: str
+    title: str
+    locator: str
+    snippet: str
+    content_hash: str
+    trust_level: TrustLevel
+    retrieved_at: str
+    scope: str = "tool"
+    ref: EvidenceRef | None = None
 
 
 class IndexStatus(BaseModel):

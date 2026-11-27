@@ -94,15 +94,28 @@ def _check_sources(source_ids: list[str], sources: dict[str, MemorySource]) -> N
         raise ValueError("模型引用了未登记或重复的来源")
 
 
-# 校验建议操作及其来源，将主题来源绑定到已发送的活动笔记引用。
+# 剥离模型偶发附带的 Markdown 代码围栏，返回纯 JSON 文本。
+def _strip_json_fence(raw: str) -> str:
+    stripped = raw.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
+# 校验建议操作及其来源，单条不合法时跳过并保留其余合法建议；整体格式损坏时报错。
 def _parse_suggestions(
     raw: str, mode: JobMode, sources: dict[str, MemorySource], notes: dict[str, EvidenceRef],
 ) -> list[SuggestionDraft]:
-    proposals = _PROPOSALS.validate_json(raw)
-    if len(proposals) > _RESULT_LIMIT:
+    raw_items = json.loads(_strip_json_fence(raw))
+    if not isinstance(raw_items, list):
+        raise ValueError("记忆模型输出必须为 JSON 数组")
+    if len(raw_items) > _RESULT_LIMIT:
         raise ValueError("记忆建议数量超限")
     drafts: list[SuggestionDraft] = []
-    for item in proposals:
+    for raw_item in raw_items:
+        item = _Proposal.model_validate(raw_item)
         _check_sources(item.source_ids, sources)
         if mode == "extract" and item.operation not in ("create", "update"):
             raise ValueError("逐轮提取操作无效")
@@ -132,6 +145,24 @@ def _parse_suggestions(
                 ] if theme else [],
             )
         )
+    return drafts
+
+
+# 批量容错解析：单条出现校验问题时跳过该条，保证同批其余有效建议不丢失。
+def parse_suggestions_tolerant(
+    raw: str, mode: JobMode, sources: dict[str, MemorySource], notes: dict[str, EvidenceRef],
+) -> list[SuggestionDraft]:
+    raw_items = json.loads(_strip_json_fence(raw))
+    if not isinstance(raw_items, list):
+        raise ValueError("记忆模型输出必须为 JSON 数组")
+    if len(raw_items) > _RESULT_LIMIT:
+        raw_items = raw_items[:_RESULT_LIMIT]
+    drafts: list[SuggestionDraft] = []
+    for raw_item in raw_items:
+        try:
+            drafts.extend(_parse_suggestions(json.dumps([raw_item]), mode, sources, notes))
+        except Exception as exc:
+            log.warning("跳过无效的记忆建议条目 error=%s", type(exc).__name__)
     return drafts
 
 
@@ -179,7 +210,7 @@ class DreamingPipeline:
         raw = await self._ask(
             job_id, system, payload, check_authorized, step=2 if mode == "dream" else 1,
         )
-        return _parse_suggestions(raw, mode, sources, notes)
+        return parse_suggestions_tolerant(raw, mode, sources, notes)
 
     # 在字节预算内选取来自当前项目的已审核活动笔记。
     async def _memory_payload(

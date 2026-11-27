@@ -4,6 +4,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from kama_claude.core.config import KamaConfig
 from kama_claude.core.trace.record import TraceRecord
@@ -103,9 +104,45 @@ def _print_record(record: TraceRecord) -> None:
         parts.append(f"run={record.run_id[:8]}")
     if record.step is not None:
         parts.append(f"step={record.step}")
+    if record.fault_layer is not None:
+        parts.append(f"fault={record.fault_layer}")
     parts.append(_summarize(record))
 
     print(f"{ts}  {direction_str}  {kind_str}  {'  '.join(parts)}")
+
+
+# 汇总单次 Run 的首次故障层级、工具调用次数、耗时与 token 用量
+def summarize_run_trace(records: list[TraceRecord]) -> dict[str, Any]:
+    first_fault: str | None = None
+    tool_calls = 0
+    tool_failures = 0
+    total_latency_ms = 0
+    input_tokens = 0
+    output_tokens = 0
+    for rec in records:
+        if first_fault is None and rec.fault_layer is not None:
+            first_fault = rec.fault_layer
+        if rec.latency_ms is not None:
+            total_latency_ms += rec.latency_ms
+        if rec.kind == "event":
+            etype = rec.data.get("type")
+            if etype == "tool.call_started":
+                tool_calls += 1
+            elif etype == "tool.call_failed":
+                tool_failures += 1
+        elif rec.kind == "api_response":
+            usage = rec.data.get("usage", {})
+            if isinstance(usage, dict):
+                input_tokens += int(usage.get("input_tokens", 0) or 0)
+                output_tokens += int(usage.get("output_tokens", 0) or 0)
+    return {
+        "first_fault_layer": first_fault,
+        "tool_calls": tool_calls,
+        "tool_failures": tool_failures,
+        "total_latency_ms": total_latency_ms,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
 
 
 # 从 data 字段提取关键摘要（不输出大型 payload）

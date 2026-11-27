@@ -19,14 +19,19 @@ def test_builtin_planner_found() -> None:
     assert "read_file" in profile.allowed_tools
 
 
-# 功能：内建三种角色均可加载
-# 设计：参数化测试所有内建角色名
-@pytest.mark.parametrize("role", ["planner", "executor", "reviewer"])
+# 功能：内建六种角色均可加载
+# 设计：参数化测试所有内建角色名并检查核心权限字段
+@pytest.mark.parametrize(
+    "role",
+    ["planner", "executor", "reviewer", "explorer", "researcher", "critic"],
+)
 def test_all_builtin_roles_found(role: str) -> None:
     loader = AgentProfileLoader()
     profile = loader.load(role)
     assert profile is not None, f"builtin role '{role}' not found"
     assert profile.allowed_tools  # 每个内建角色都有 allowed_tools
+    assert profile.disallowed_tools and "spawn_agent" in profile.disallowed_tools
+    assert profile.max_steps is not None and profile.max_steps >= 1
 
 
 # 功能：未知角色名应返回 None
@@ -107,3 +112,55 @@ def test_profile_rejects_invalid_allowed_tools(
 
     with pytest.raises(ValueError, match=r"planner\.toml.*allowed_tools"):
         AgentProfileLoader().load("planner")
+
+
+# 功能：list_all 应按项目本地优先合并去重并返回全部角色扩展字段
+# 设计：在临时项目目录新增自定义角色并覆盖内建 explorer，验证列表包含所有角色且使用本地描述
+def test_list_all_merges_and_parses_extended_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    local_dir = tmp_path / ".kama" / "agents"
+    local_dir.mkdir(parents=True)
+    (local_dir / "explorer.toml").write_text(
+        '[agent]\ndescription = "custom explorer"\nsystem_prompt = "scan"\n'
+        'allowed_tools = ["read_file"]\ndisallowed_tools = ["write_file"]\n'
+        'model = "claude-haiku-4-5-20251001"\nmax_steps = 4\n'
+        'include_knowledge = false\noutput_schema = "research"\n',
+        encoding="utf-8",
+    )
+    (local_dir / "paper_reader.toml").write_text(
+        '[agent]\ndescription = "论文精读"\nsystem_prompt = "总结论文"\n'
+        'include_knowledge = true\nmax_steps = 5\n',
+        encoding="utf-8",
+    )
+
+    profiles = {p.name: p for p in AgentProfileLoader().list_all()}
+    assert {"planner", "executor", "reviewer", "explorer", "researcher", "critic", "paper_reader"} <= set(profiles)
+    assert profiles["explorer"].description == "custom explorer"
+    assert profiles["explorer"].disallowed_tools == ["write_file"]
+    assert profiles["explorer"].max_steps == 4
+    assert profiles["explorer"].output_schema == "research"
+    assert profiles["paper_reader"].include_knowledge is True
+
+
+# 功能：非法的 max_steps 与 disallowed_tools 配置应被拒绝并指出文件路径
+# 设计：分别传入布尔值/0 和非列表值，验证抛出 ToolConfigError
+@pytest.mark.parametrize(
+    ("field_line", "pattern"),
+    [
+        ("max_steps = 0\n", r"max_steps"),
+        ("max_steps = true\n", r"max_steps"),
+        ('disallowed_tools = "bash"\n', r"disallowed_tools"),
+    ],
+)
+def test_profile_rejects_invalid_extended_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field_line: str, pattern: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    local_dir = tmp_path / ".kama" / "agents"
+    local_dir.mkdir(parents=True)
+    (local_dir / "bad.toml").write_text(f"[agent]\n{field_line}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=pattern):
+        AgentProfileLoader().load("bad")
