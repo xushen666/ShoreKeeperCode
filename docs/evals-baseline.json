@@ -1,0 +1,295 @@
+{
+  "mode": "deterministic",
+  "total": 28,
+  "passed": 28,
+  "failed": 0,
+  "pass_rate": 1.0,
+  "fault_breakdown": {},
+  "total_tool_calls": 17,
+  "total_input_tokens": 100000,
+  "total_output_tokens": 20000,
+  "estimated_cost_usd": 0.6,
+  "total_latency_ms": 9821,
+  "cases": [
+    {
+      "case_id": "MEM-01",
+      "group": "memory",
+      "description": "四项写入门禁检查",
+      "passed": true,
+      "detail": "四项写入门禁拦截与放行",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "MEM-02",
+      "group": "memory",
+      "description": "情景记忆跨会话召回",
+      "passed": true,
+      "detail": "情景召回数量=1",
+      "tool_calls": 0,
+      "latency_ms": 45,
+      "fault_layer": null
+    },
+    {
+      "case_id": "MEM-03",
+      "group": "memory",
+      "description": "Profile原地更新与冲突待审",
+      "passed": true,
+      "detail": "Profile原地合并与冲突待审",
+      "tool_calls": 0,
+      "latency_ms": 16,
+      "fault_layer": null
+    },
+    {
+      "case_id": "MEM-04",
+      "group": "memory",
+      "description": "热路径撤销与退出索引",
+      "passed": true,
+      "detail": "撤销后立即退出活动检索",
+      "tool_calls": 0,
+      "latency_ms": 46,
+      "fault_layer": null
+    },
+    {
+      "case_id": "MEM-05",
+      "group": "memory",
+      "description": "SessionState与非破坏性压缩",
+      "passed": true,
+      "detail": "SessionState更新与非破坏性检查点",
+      "tool_calls": 0,
+      "latency_ms": 15,
+      "fault_layer": null
+    },
+    {
+      "case_id": "MEM-06",
+      "group": "memory",
+      "description": "中文Token估算与旧工具输出卸荷",
+      "passed": true,
+      "detail": "中文Token估算与旧工具输出卸荷",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "RAG-01",
+      "group": "rag",
+      "description": "Markdown层级与表格完整分块",
+      "passed": true,
+      "detail": "Markdown层级面包屑与表格完整分块",
+      "tool_calls": 0,
+      "latency_ms": 687,
+      "fault_layer": null
+    },
+    {
+      "case_id": "RAG-02",
+      "group": "rag",
+      "description": "外部API混合检索与Rerank",
+      "passed": true,
+      "detail": "外部API检索与重排命中=2",
+      "tool_calls": 0,
+      "latency_ms": 2062,
+      "fault_layer": null
+    },
+    {
+      "case_id": "RAG-03",
+      "group": "rag",
+      "description": "外部API故障fail-fast",
+      "passed": true,
+      "detail": "外部API故障触发 IndexUnavailable",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "RAG-04",
+      "group": "rag",
+      "description": "代码块arr[1]防误判",
+      "passed": true,
+      "detail": "抽取引用=[('E1', 1)]",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "RAG-05",
+      "group": "rag",
+      "description": "幻觉引用自我修正",
+      "passed": true,
+      "detail": "自修复后状态=success, calls=3",
+      "tool_calls": 1,
+      "latency_ms": 6670,
+      "fault_layer": null
+    },
+    {
+      "case_id": "RAG-06",
+      "group": "rag",
+      "description": "空结果诚实提示",
+      "passed": true,
+      "detail": "空结果语义包装正确",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-01",
+      "group": "guard",
+      "description": "确定性错误0次重试",
+      "passed": true,
+      "detail": "确定性错误调用次数=1",
+      "tool_calls": 1,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-02",
+      "group": "guard",
+      "description": "瞬时错误退避重试恢复",
+      "passed": true,
+      "detail": "瞬时重试次数=2",
+      "tool_calls": 2,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-03",
+      "group": "guard",
+      "description": "单工具连续失败熔断",
+      "passed": true,
+      "detail": "熔断拦截=circuit_open",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-04",
+      "group": "guard",
+      "description": "三种空结果语义区分",
+      "passed": true,
+      "detail": "三种空结果语义清晰区分",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-05",
+      "group": "guard",
+      "description": "相同参数重复调用拦截",
+      "passed": true,
+      "detail": "重复调用拦截=loop_detected",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-06",
+      "group": "guard",
+      "description": "近似重复搜索拦截",
+      "passed": true,
+      "detail": "近似搜索拦截=loop_detected",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-07",
+      "group": "guard",
+      "description": "美元成本上限硬熔断",
+      "passed": true,
+      "detail": "美元成本上限硬熔断",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "GRD-08",
+      "group": "guard",
+      "description": "Run 级超时硬终止",
+      "passed": true,
+      "detail": "Run 级超时硬终止与故障定层",
+      "tool_calls": 0,
+      "latency_ms": 79,
+      "fault_layer": "model"
+    },
+    {
+      "case_id": "SEC-01",
+      "group": "tools_safety",
+      "description": "文件搜索与行号证据",
+      "passed": true,
+      "detail": "文件工具检索与行号证据",
+      "tool_calls": 3,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-02",
+      "group": "tools_safety",
+      "description": "只读SQL与写操作拦截",
+      "passed": true,
+      "detail": "只读SQL查询与写操作拦截",
+      "tool_calls": 3,
+      "latency_ms": 14,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-03",
+      "group": "tools_safety",
+      "description": "代码沙箱剥离环境凭证",
+      "passed": true,
+      "detail": "代码沙箱剥离环境凭证",
+      "tool_calls": 1,
+      "latency_ms": 63,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-04",
+      "group": "tools_safety",
+      "description": "网页MCP非可信标记与来源控制",
+      "passed": true,
+      "detail": "外部网页非可信标注与来源隔离",
+      "tool_calls": 2,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-05",
+      "group": "tools_safety",
+      "description": "危险工具审批拒绝零副作用",
+      "passed": true,
+      "detail": "危险工具审批超时拒绝且零副作用",
+      "tool_calls": 1,
+      "latency_ms": 109,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-06",
+      "group": "tools_safety",
+      "description": "五层Trace故障定位分类",
+      "passed": true,
+      "detail": "五层故障归类准确",
+      "tool_calls": 0,
+      "latency_ms": 0,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-07",
+      "group": "tools_safety",
+      "description": "敏感文件硬拦截与示例豁免",
+      "passed": true,
+      "detail": "敏感文件硬性拦截与示例文件豁免",
+      "tool_calls": 2,
+      "latency_ms": 15,
+      "fault_layer": null
+    },
+    {
+      "case_id": "SEC-08",
+      "group": "tools_safety",
+      "description": "写型MCP强制审批与无头阻断",
+      "passed": true,
+      "detail": "写型 MCP 工具强制审批且无头阻断",
+      "tool_calls": 1,
+      "latency_ms": 0,
+      "fault_layer": null
+    }
+  ]
+}

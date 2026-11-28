@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShoreKeeperCode · S8.6 交互原型</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="prototype.css">
+  <script src="prototype.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至主要内容</a>
+  <div id="product" class="app">
+    <header class="masthead">
+      <a class="brand" href="#work" data-view-link="work" aria-label="ShoreKeeperCode · 返回当前会话">
+        <span class="brand-mark" aria-hidden="true"></span><span>ShoreKeeper<span class="brand-code">Code</span></span>
+      </a>
+      <span class="prototype-tag">S8.6 · 交互原型</span>
+      <div class="mast-actions">
+        <a class="button ghost preview-link" href="tui.html">TUI 原型</a>
+        <button class="button ghost" type="button" data-mode="layouts">布局比较</button>
+        <button id="sidebar-toggle" class="button" type="button" aria-controls="sidebar" aria-expanded="true">侧栏 <kbd>Ctrl+B</kbd></button>
+        <button class="button command-trigger" type="button" data-command>命令 <kbd>Ctrl+K</kbd></button>
+      </div>
+    </header>
+
+    <div class="work-area">
+      <aside id="sidebar" aria-label="工作区侧栏">
+        <nav class="sidebar-nav" aria-label="会话与管理">
+          <div class="sidebar-actions">
+            <button class="nav-item new-session" type="button" data-start><span class="nav-icon icon-new" aria-hidden="true"></span>新建会话</button>
+            <button class="nav-item" type="button" data-view-link="sessions"><span class="nav-icon icon-history" aria-hidden="true"></span>全部会话</button>
+          </div>
+          <section class="nav-group" aria-labelledby="sidebar-workspaces">
+            <div class="nav-heading">
+              <h2 class="nav-label" id="sidebar-workspaces">工作区</h2>
+              <button class="button ghost workspace-switch" type="button" data-view-link="sessions" aria-label="切换工作区">切换</button>
+            </div>
+            <details class="workspace-tree" open>
+              <summary><span class="nav-icon icon-folder" aria-hidden="true"></span>ShoreKeeperCode</summary>
+              <div class="workspace-sessions">
+                <button class="nav-item" type="button" data-session="memory" aria-current="true">核查记忆审核入口</button>
+                <button class="nav-item" type="button" data-session="docs">梳理资料导入路径</button>
+              </div>
+            </details>
+          </section>
+          <section class="nav-group" aria-labelledby="sidebar-management">
+            <h2 class="nav-label" id="sidebar-management">工作区管理</h2>
+            <button class="nav-item" type="button" data-view-link="memory"><span class="nav-icon icon-memory" aria-hidden="true"></span>记忆</button>
+            <button class="nav-item" type="button" data-view-link="rag"><span class="nav-icon icon-book" aria-hidden="true"></span>知识库</button>
+            <button class="nav-item" type="button" data-view-link="dreaming"><span class="nav-icon icon-review" aria-hidden="true"></span>记忆整理</button>
+          </section>
+          <div class="sidebar-footer">
+            <button class="nav-item" type="button" data-view-link="settings"><span class="nav-icon icon-settings" aria-hidden="true"></span>设置</button>
+            <div class="sidebar-status"><span class="status-dot" aria-hidden="true"></span>离线演示</div>
+          </div>
+        </nav>
+      </aside>
+
+      <main id="main" tabindex="-1">
+        <section class="view" data-view="work" aria-labelledby="work-title">
+          <header class="view-header conversation-header">
+            <div class="conversation-title"><h1 id="work-title" tabindex="-1">核查记忆审核入口</h1><span id="run-id">run-016</span></div>
+            <div class="conversation-status">
+              <span id="run-state" class="state state-warning" role="status"><span class="status-dot" aria-hidden="true"></span>等待审批</span>
+              <button id="keeper-motion" class="keeper-motion" type="button" aria-label="守岸人动画" aria-pressed="false" title="播放守岸人动画">
+                <img id="keeper-avatar" src="assets/shorekeeper-still.png" width="42" height="42" alt="">
+                <svg class="motion-control" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path class="motion-play" fill="currentColor" d="M6 4.6 11 8l-5 3.4z"/>
+                  <path class="motion-pause" fill="currentColor" d="M5 4.5h2v7H5zm4 0h2v7H9z"/>
+                </svg>
+              </button>
+            </div>
+          </header>
+
+          <div id="timeline" class="timeline">
+            <div data-thread="memory">
+              <article class="message user-message" aria-label="用户消息">
+                <p>核查记忆审核的入口和来源追溯。确认后给阶段文档补一条验收场景。</p>
+                <time datetime="09:41">09:41</time>
+              </article>
+              <article class="message agent-message" aria-label="Agent 回复">
+                <div class="message-meta"><span class="mini-mark" aria-hidden="true"></span><strong>ShoreKeeper</strong><time datetime="09:41">09:41</time></div>
+                <p>审核入口在「记忆整理」。候选来自当前工作区，确认前可展开它引用的笔记与会话记录。</p>
+                <button class="text-button" type="button" data-view-link="memory" data-memory="l4">查看示例来源 · 会话记录 ↗</button>
+              </article>
+              <details class="tool-disclosure">
+                <summary><span class="tool-name"><strong>Read</strong><code>docs/stages/s8.5.md</code></span><span class="tool-state">已完成 · 42 ms</span></summary>
+                <div class="tool-detail"><dl><dt>输入</dt><dd><code>docs/stages/s8.5.md</code></dd><dt>结果</dt><dd>示例输出 · 读到记忆整理审核与来源回读的验收条目。</dd></dl></div>
+              </details>
+              <section id="approval" class="approval" aria-labelledby="approval-title">
+                <header><span class="approval-mark" aria-hidden="true">!</span><div><h2 id="approval-title">审批文件写入</h2><p><code>Edit</code> · <code>docs/stages/s8.6.md</code></p></div></header>
+                <p>允许 Agent 在当前工作区添加一条验收场景。</p>
+                <details><summary>查看拟写入内容</summary><pre>审核主题候选时展开来源笔记与授权会话记录。</pre></details>
+                <div id="approval-actions">
+                  <details class="approval-policy"><summary>长期权限选项</summary><p>长期决定适用于后续符合规则的请求。此处仅展示交互。</p><div class="button-row"><button class="button" type="button" data-approval="always_deny">始终拒绝</button><button class="button" type="button" data-approval="always_allow">始终允许</button></div></details>
+                  <div class="button-row"><button class="button" type="button" data-approval="deny_once">拒绝一次</button><button class="button approval-button" type="button" data-approval="allow_once">允许一次</button></div>
+                </div>
+              </section>
+            </div>
+            <div data-thread="docs" hidden>
+              <article class="message user-message" aria-label="用户消息">
+                <p>回顾已经导入的项目文档，以及可以核验的来源位置。</p>
+                <time datetime="09:34">09:34</time>
+              </article>
+              <article class="message agent-message" aria-label="Agent 回复">
+                <div class="message-meta"><span class="mini-mark" aria-hidden="true"></span><strong>ShoreKeeper</strong><time datetime="09:35">09:35</time></div>
+                <p>示例会话已完成。知识库的文档列表保留索引状态，展开文档详情可查看节标题或 PDF 页码。</p>
+                <button class="text-button" type="button" data-view-link="rag">打开知识库 ↗</button>
+              </article>
+            </div>
+          </div>
+
+          <form id="composer" class="composer">
+            <label class="visually-hidden" for="message">发送给 ShoreKeeper</label>
+            <textarea id="message" rows="2" placeholder="输入任务，或键入 / 查找命令" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="slash-options"></textarea>
+            <div id="slash-menu" class="slash-menu" hidden>
+              <div id="slash-options" class="command-list" role="listbox" aria-label="会话命令"></div>
+              <p id="slash-empty" class="empty-state" role="status" hidden>没有匹配的命令。</p>
+            </div>
+            <div class="compose-actions"><span><kbd>Ctrl+Enter</kbd> 发送 <span class="quiet">· Enter 换行</span></span><button class="button primary" type="submit">发送</button></div>
+            <p id="compose-error" class="error-text" role="alert" hidden>请输入一条消息。</p>
+          </form>
+          <footer class="work-status"><span>授权 · 逐次询问</span><span>Context · 12.4k / 64k</span><span class="quiet">示例数据</span></footer>
+        </section>
+
+        <section class="view" data-view="sessions" aria-labelledby="sessions-title" hidden>
+          <header class="view-header"><div><p class="crumb">工作区</p><h1 id="sessions-title" tabindex="-1">项目与会话</h1></div><button class="button primary" type="button" data-start>新建会话</button></header>
+          <div class="management">
+            <label class="field" for="workspace">工作区 <select id="workspace"><option value="shorekeeper">ShoreKeeperCode</option><option value="scratch">练习工作区</option></select></label>
+            <p class="section-label">近期会话</p>
+            <div class="records" id="session-records">
+              <button class="record" type="button" data-session="memory"><span><strong>核查记忆审核入口</strong><small>run-016 · 示例审批</small></span><span>09:41</span></button>
+              <button class="record" type="button" data-session="docs"><span><strong>梳理资料导入路径</strong><small>run-015 · 已完成</small></span><span>09:35</span></button>
+            </div>
+            <p id="workspace-empty" class="empty-state" hidden>这个示例工作区暂无会话。可用上方的「新建会话」创建。</p>
+          </div>
+        </section>
+
+        <section class="view" data-view="memory" aria-labelledby="memory-title" hidden>
+          <header class="view-header"><div><p class="crumb">工作区 / 记忆</p><h1 id="memory-title" tabindex="-1">四层记忆</h1></div><span class="quiet">作用域 · 当前工作区</span></header>
+          <div class="management">
+            <div class="level-selector" role="group" aria-label="记忆层级">
+              <button class="button" type="button" data-memory="l4" aria-pressed="false">L4 会话记录</button>
+              <button class="button" type="button" data-memory="l3" aria-pressed="true">L3 记忆笔记</button>
+              <button class="button" type="button" data-memory="l2" aria-pressed="false">L2 主题知识</button>
+              <button class="button" type="button" data-memory="l1" aria-pressed="false">L1 注入上下文</button>
+            </div>
+            <section data-level="l4" hidden><h2>授权的历史会话</h2><p>历史会话按工作区与授权范围展示。记录可回读。</p>
+              <details class="record-details"><summary>核查记忆审核入口 · run-016</summary><p>记录范围 · 当前会话。09:41 用户要求核查记忆审核与来源追溯。</p><button class="text-button" type="button" data-session="memory">回到示例会话 ↗</button></details>
+            </section>
+            <section data-level="l3"><h2>审核后的记忆笔记</h2><p>事实、决定、偏好和经验在这里按活跃状态查看。</p>
+              <details class="record-details"><summary>记忆整理的候选须经人工审核 <span class="quiet">有效 · 决定</span></summary><p>作用域 · 当前工作区。</p><button class="text-button" type="button" data-memory="l4">查看来源会话 ↗</button></details>
+              <details class="record-details"><summary>主题旧版本 <span class="quiet">已停用</span></summary><p>来源笔记已修订。该记录保留供回顾。</p></details>
+            </section>
+            <section data-level="l2" hidden><h2>主题与关联来源</h2><p>主题知识引用经过审核的笔记，来源变化可使旧版本失效。</p>
+              <details class="record-details"><summary>记忆审核流程 <span class="quiet">有效 · 1 个来源</span></summary><p>主题包含候选审核、作用域和来源回读。</p><button class="text-button" type="button" data-memory="l3">查看来源笔记 ↗</button></details>
+            </section>
+            <section data-level="l1" hidden><h2>当前主动加载的记忆</h2><p>注入内容由授权、重要标记和预算共同决定。</p>
+              <dl class="definition"><dt>会话</dt><dd>核查记忆审核入口</dd><dt>授权</dt><dd>当前工作区</dd><dt>示例预算</dt><dd>320 / 1,200 tokens</dd></dl>
+              <button class="text-button" type="button" data-memory="l2">查看使用的主题 ↗</button>
+            </section>
+          </div>
+        </section>
+
+        <section class="view" data-view="rag" aria-labelledby="rag-title" hidden>
+          <header class="view-header"><div><p class="crumb">工作区 / 文档与引用</p><h1 id="rag-title" tabindex="-1">知识库</h1></div><button class="button primary" type="button" id="show-import" aria-controls="rag-import" aria-expanded="false">查看导入</button></header>
+          <div class="management">
+            <div id="rag-import" class="notice" hidden><strong>导入入口</strong><p>选择 Markdown 或 PDF，确认工作区，查看索引状态。原型仅展示流程。</p></div>
+            <label class="field" for="rag-search">查找文档 <input id="rag-search" type="search" placeholder="按标题或格式查找"></label>
+            <div class="records" id="rag-records">
+              <details class="record-details" data-search="S8.5 阶段说明 Markdown"><summary>S8.5 阶段说明 <span class="quiet">Markdown · 已索引</span></summary><p>引用位置 ·「实施顺序与验收」章节</p><p>来源路径 · <code>docs/stages/s8.5.md</code></p></details>
+              <details class="record-details" data-search="会话交互记录 PDF"><summary>会话交互记录 <span class="quiet">PDF · 已索引</span></summary><p>引用位置 · 示例 PDF，第 4 页</p></details>
+              <details class="record-details" data-search="工作区导入笔记 Markdown"><summary>工作区导入笔记 <span class="error-text">Markdown · 索引失败</span></summary><p>示例错误 · 读取源文件时发生错误。确认文件可读后，可从导入入口重新提交。</p></details>
+            </div>
+            <p id="rag-empty" class="empty-state" role="status" hidden>没有符合当前搜索条件的文档。</p>
+          </div>
+        </section>
+
+        <section class="view" data-view="dreaming" aria-labelledby="dreaming-title" hidden>
+          <header class="view-header"><div><p class="crumb">工作区 / 后台活动</p><h1 id="dreaming-title" tabindex="-1">记忆整理</h1></div><span class="quiet">上次示例运行 · 09:12</span></header>
+          <div class="management">
+            <div class="notice"><strong>人工审核</strong><p>整理任务生成候选。审核前可核对作用域、变更和来源。</p></div>
+            <article class="review" aria-labelledby="candidate-title">
+              <header><div><p class="section-label">待审核 · 新增主题</p><h2 id="candidate-title">记忆审核流程</h2></div></header>
+              <dl class="definition"><dt>作用域</dt><dd>当前工作区</dd><dt>变更前</dt><dd>暂无同名主题</dd><dt>建议内容</dt><dd>保留候选的授权范围、引用笔记和历史回读入口。</dd></dl>
+              <button class="text-button" type="button" data-view-link="memory" data-memory="l3">核对来源 · 1 条笔记 ↗</button>
+              <div class="button-row" id="candidate-actions"><button class="button" type="button" data-review="拒绝">拒绝候选</button><button class="button primary" type="button" data-review="通过">通过审核</button></div>
+              <p id="candidate-result" role="status" hidden></p>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" data-view="settings" aria-labelledby="settings-title" hidden>
+          <header class="view-header"><div><p class="crumb">外观与键盘</p><h1 id="settings-title" tabindex="-1">设置</h1></div></header>
+          <div class="management">
+            <label class="field" for="theme">主题 <select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select></label>
+            <label class="setting-line"><input id="motion" type="checkbox"> 播放守岸人动画</label>
+            <h2>键盘操作</h2>
+            <dl class="definition shortcuts"><dt>命令面板</dt><dd><kbd>Ctrl+K</kbd></dd><dt>切换侧栏</dt><dd><kbd>Ctrl+B</kbd></dd><dt>发送</dt><dd><kbd>Ctrl+Enter</kbd></dd><dt>关闭命令面板</dt><dd><kbd>Esc</kbd></dd></dl>
+            <button class="button" type="button" id="reset">重置示例数据</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <dialog id="palette" aria-labelledby="palette-title">
+    <header><h2 id="palette-title">命令面板</h2><form method="dialog"><button class="button ghost" type="submit">关闭 <kbd>Esc</kbd></button></form></header>
+    <label class="visually-hidden" for="command-search">搜索命令</label>
+    <input id="command-search" type="search" placeholder="搜索会话、记忆、设置…" autofocus>
+    <div id="command-list" class="command-list">
+      <button type="button" data-start data-search="new">新建会话</button>
+      <button type="button" data-view-link="sessions" data-search="sessions">项目与会话</button>
+      <button type="button" data-session="memory">核查记忆审核入口</button>
+      <button type="button" data-session="docs">梳理资料导入路径</button>
+      <button type="button" data-view-link="memory" data-search="memory">四层记忆</button>
+      <button type="button" data-view-link="rag" data-search="rag knowledge">知识库</button>
+      <button type="button" data-view-link="dreaming" data-search="dreaming">记忆整理</button>
+      <button type="button" data-view-link="settings" data-search="settings">设置</button>
+    </div>
+    <p id="command-empty" class="empty-state" role="status" hidden>没有匹配的命令。</p>
+  </dialog>
+  <section id="layouts" class="layouts" aria-labelledby="layout-title" hidden>
+    <div class="layout-heading">
+      <div>
+        <p class="quiet">S8.6 · 低保真布局</p>
+        <h1 id="layout-title" tabindex="-1">比较工作区布局</h1>
+        <p>同一场景：阅读记忆审核入口、检查工具结果、决定是否授权编辑。</p>
+      </div>
+      <button class="button primary" type="button" data-mode="product">返回高保真原型</button>
+    </div>
+    <div class="layout-tabs" role="group" aria-label="三个布局候选">
+      <button class="button" type="button" data-layout="a" aria-pressed="true">A · 对话流</button>
+      <button class="button" type="button" data-layout="b" aria-pressed="false">B · 可切换侧栏</button>
+      <button class="button" type="button" data-layout="c" aria-pressed="false">C · 工作区</button>
+    </div>
+    <section data-wire="a" class="wire" aria-labelledby="wire-a">
+      <h2 id="wire-a">A · 对话流</h2>
+      <p>工作区、会话与管理入口由命令面板集中调出。适合窄终端与快速问答。</p>
+      <div class="wire-screen flow-wire">
+        <div class="wire-top"><span>ShoreKeeperCode / 当前会话</span><span>命令面板 · Ctrl+K</span></div>
+        <div class="wire-stream">
+          <div class="wire-message">用户要求查看记忆审核入口</div>
+          <div class="wire-message">Agent 回复与引用</div>
+          <div class="wire-line">▸ 工具结果 · 行内展开</div>
+          <div class="wire-line wire-approval">权限请求 · 确认或拒绝</div>
+          <div class="wire-compose">输入下一条指令</div>
+        </div>
+      </div>
+      <p class="quiet">取舍：会话宽度最大，切换工作区需要调出命令。</p>
+    </section>
+    <section data-wire="b" class="wire" aria-labelledby="wire-b" hidden>
+      <h2 id="wire-b">B · 可切换侧栏</h2>
+      <p>会话与管理入口留在侧栏。工具详情与审批随会话向下展开。</p>
+      <div class="wire-screen sidebar-wire">
+        <div class="wire-top"><span>工作区 / 当前会话</span><span>隐藏侧栏 · Ctrl+B</span></div>
+        <div class="wire-columns">
+          <div class="wire-navigation">新建会话<br>近期会话<br>────────<br>记忆<br>知识库<br>记忆整理</div>
+          <div class="wire-stream">
+            <div class="wire-message">用户要求与 Agent 回复</div>
+            <div class="wire-line">▾ 工具输入和输出</div>
+            <div class="wire-line wire-approval">权限请求 · 确认或拒绝</div>
+            <div class="wire-compose">输入下一条指令</div>
+          </div>
+        </div>
+      </div>
+      <p class="quiet">取舍：常用入口可见，窄窗需收起侧栏。</p>
+    </section>
+    <section data-wire="c" class="wire" aria-labelledby="wire-c" hidden>
+      <h2 id="wire-c">C · 工作区</h2>
+      <p>会话和检查器并排。检查器保持文件、工具、差异或证据的当前上下文。</p>
+      <div class="wire-screen workspace-wire">
+        <div class="wire-top"><span>工作区 / 当前任务</span><span>会话 · 检查器</span></div>
+        <div class="wire-columns">
+          <div class="wire-stream">
+            <div class="wire-message">用户要求与 Agent 回复</div>
+            <div class="wire-line wire-approval">权限请求 · 查看检查器</div>
+            <div class="wire-compose">输入下一条指令</div>
+          </div>
+          <div class="wire-navigation">检查器<br>工具 · 文件 · 证据<br>────────<br>读取目标<br>变更预览<br>来源位置</div>
+        </div>
+      </div>
+      <p class="quiet">取舍：便于跨文件审阅，占用更多屏幕宽度并要求管理两个焦点区域。</p>
+    </section>
+  </section>
+</body>
+</html>

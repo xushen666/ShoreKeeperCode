@@ -4,13 +4,13 @@
 
 ## Transport
 
-- TCP loopback `127.0.0.1:7437` (override via `KAMA_HOST` / `KAMA_PORT`)
+- TCP loopback `127.0.0.1:7437` (override via `SK_HOST` / `SK_PORT`)
 - Each message is one `\n`-terminated JSON line (NDJSON)
 - Commands use JSON-RPC 2.0 (client → server); Events use `kind=event` envelope (server → client)
 
 ## Commands
 
-All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params` is used for routing.
+JSON-RPC 2.0 requests select the command with `method`. Its command model validates `params`.
 
 ### PingCommand
 
@@ -102,12 +102,55 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 }
 ```
 
+### CoreShutdownCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "core.shutdown",
+      "default": "core.shutdown",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "CoreShutdownCommand",
+  "type": "object"
+}
+```
+
+### CoreShutdownResult
+
+| Field | Type | Required |
+|---|---|---|
+| `status` | `string` | no |
+
+```json
+{
+  "properties": {
+    "status": {
+      "const": "shutting_down",
+      "default": "shutting_down",
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "title": "CoreShutdownResult",
+  "type": "object"
+}
+```
+
 ### AgentRunCommand
 
 | Field | Type | Required |
 |---|---|---|
 | `type` | `string` | no |
 | `goal` | `string` | yes |
+| `approval_mode` | `string` | no |
 
 ```json
 {
@@ -120,6 +163,16 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
     },
     "goal": {
       "title": "Goal",
+      "type": "string"
+    },
+    "approval_mode": {
+      "default": "default",
+      "enum": [
+        "default",
+        "deny",
+        "read_only"
+      ],
+      "title": "Approval Mode",
       "type": "string"
     }
   },
@@ -290,6 +343,630 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 }
 ```
 
+### WorkspaceRegisterCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `name` | `string` | yes |
+| `root` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "workspace.register",
+      "default": "workspace.register",
+      "title": "Type",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "root": {
+      "title": "Root",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "root"
+  ],
+  "title": "WorkspaceRegisterCommand",
+  "type": "object"
+}
+```
+
+### WorkspaceRegisterResult
+
+| Field | Type | Required |
+|---|---|---|
+| `workspace` | `object` | yes |
+
+```json
+{
+  "$defs": {
+    "WorkspaceInfo": {
+      "properties": {
+        "workspace_id": {
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name",
+        "root"
+      ],
+      "title": "WorkspaceInfo",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "workspace": {
+      "$ref": "#/$defs/WorkspaceInfo"
+    }
+  },
+  "required": [
+    "workspace"
+  ],
+  "title": "WorkspaceRegisterResult",
+  "type": "object"
+}
+```
+
+Registers an existing absolute local directory. Registering the same directory returns its existing ID.
+
+### WorkspaceListCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "workspace.list",
+      "default": "workspace.list",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "WorkspaceListCommand",
+  "type": "object"
+}
+```
+
+### WorkspaceListResult
+
+| Field | Type | Required |
+|---|---|---|
+| `workspaces` | `array` | yes |
+
+```json
+{
+  "$defs": {
+    "WorkspaceInfo": {
+      "properties": {
+        "workspace_id": {
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name",
+        "root"
+      ],
+      "title": "WorkspaceInfo",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "workspaces": {
+      "items": {
+        "$ref": "#/$defs/WorkspaceInfo"
+      },
+      "title": "Workspaces",
+      "type": "array"
+    }
+  },
+  "required": [
+    "workspaces"
+  ],
+  "title": "WorkspaceListResult",
+  "type": "object"
+}
+```
+
+### McpListCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "mcp.list",
+      "default": "mcp.list",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "McpListCommand",
+  "type": "object"
+}
+```
+
+### McpListResult
+
+| Field | Type | Required |
+|---|---|---|
+| `servers` | `array` | no |
+
+```json
+{
+  "$defs": {
+    "McpServerSummary": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "connected": {
+          "title": "Connected",
+          "type": "boolean"
+        },
+        "tool_count": {
+          "default": 0,
+          "title": "Tool Count",
+          "type": "integer"
+        },
+        "error": {
+          "default": "",
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "connected"
+      ],
+      "title": "McpServerSummary",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "servers": {
+      "items": {
+        "$ref": "#/$defs/McpServerSummary"
+      },
+      "title": "Servers",
+      "type": "array"
+    }
+  },
+  "title": "McpListResult",
+  "type": "object"
+}
+```
+
+Lists configured MCP servers, their connection state, and discovered tool counts.
+
+### KnowledgeManageCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `action` | `string` | yes |
+| `workspace_id` | `string | null` | no |
+| `scope` | `string` | no |
+| `session_id` | `string | null` | no |
+| `id` | `string | null` | no |
+| `expected_revision` | `integer | null` | no |
+| `content` | `string | null` | no |
+| `category` | `string | null` | no |
+| `path` | `string | null` | no |
+| `query` | `string | null` | no |
+| `kind` | `string | null` | no |
+| `enabled` | `boolean | null` | no |
+| `project` | `boolean` | no |
+| `personal` | `boolean` | no |
+| `recipient` | `string | null` | no |
+| `important` | `boolean` | no |
+| `items` | `array` | no |
+| `ref` | `object | null` | no |
+| `history_session_ids` | `array` | no |
+| `offset` | `integer` | no |
+| `limit` | `integer` | no |
+
+```json
+{
+  "$defs": {
+    "KnowledgeReviewItem": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "maxLength": 4800,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "KnowledgeReviewItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "knowledge.manage",
+      "default": "knowledge.manage",
+      "title": "Type",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "status",
+        "authorize",
+        "automation",
+        "memories",
+        "save",
+        "delete",
+        "documents",
+        "import",
+        "remove_document",
+        "search",
+        "source",
+        "rebuild",
+        "pending",
+        "review",
+        "themes",
+        "notes",
+        "propose_note",
+        "representations",
+        "disable_representation",
+        "delete_representation",
+        "propose_theme",
+        "history"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Id"
+    },
+    "scope": {
+      "default": "project",
+      "enum": [
+        "project",
+        "personal"
+      ],
+      "title": "Scope",
+      "type": "string"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Id"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Id"
+    },
+    "expected_revision": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Revision"
+    },
+    "content": {
+      "anyOf": [
+        {
+          "maxLength": 4800,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Content"
+    },
+    "category": {
+      "anyOf": [
+        {
+          "enum": [
+            "preference",
+            "fact",
+            "decision",
+            "experience"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Category"
+    },
+    "path": {
+      "anyOf": [
+        {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Path"
+    },
+    "query": {
+      "anyOf": [
+        {
+          "maxLength": 1200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Query"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "memory",
+            "representation",
+            "document"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Kind"
+    },
+    "enabled": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Enabled"
+    },
+    "project": {
+      "default": false,
+      "title": "Project",
+      "type": "boolean"
+    },
+    "personal": {
+      "default": false,
+      "title": "Personal",
+      "type": "boolean"
+    },
+    "recipient": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Recipient"
+    },
+    "important": {
+      "default": false,
+      "title": "Important",
+      "type": "boolean"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/KnowledgeReviewItem"
+      },
+      "maxItems": 64,
+      "title": "Items",
+      "type": "array"
+    },
+    "ref": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ref"
+    },
+    "history_session_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "History Session Ids",
+      "type": "array"
+    },
+    "offset": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Offset",
+      "type": "integer"
+    },
+    "limit": {
+      "default": 10,
+      "maximum": 20,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "title": "KnowledgeManageCommand",
+  "type": "object"
+}
+```
+
+### KnowledgeManageResult
+
+| Field | Type | Required |
+|---|---|---|
+| `items` | `array` | no |
+| `recipient` | `string` | no |
+| `project` | `boolean` | no |
+| `personal` | `boolean` | no |
+| `important` | `boolean` | no |
+| `automation` | `object | null` | no |
+| `index_status` | `string | null` | no |
+
+```json
+{
+  "properties": {
+    "items": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "recipient": {
+      "default": "",
+      "title": "Recipient",
+      "type": "string"
+    },
+    "project": {
+      "default": false,
+      "title": "Project",
+      "type": "boolean"
+    },
+    "personal": {
+      "default": false,
+      "title": "Personal",
+      "type": "boolean"
+    },
+    "important": {
+      "default": false,
+      "title": "Important",
+      "type": "boolean"
+    },
+    "automation": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Automation"
+    },
+    "index_status": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Index Status"
+    }
+  },
+  "title": "KnowledgeManageResult",
+  "type": "object"
+}
+```
+
+Manages local memories, documents, sources, and pending suggestions. Project operations use the registered workspace or the session's bound workspace. Model authorization uses the recipient returned by the status action.
+
 ### SessionCreateCommand
 
 | Field | Type | Required |
@@ -297,6 +974,7 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 | `type` | `string` | no |
 | `mode` | `string` | no |
 | `title` | `string` | no |
+| `workspace_id` | `string | null` | no |
 
 ```json
 {
@@ -320,6 +998,18 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
       "default": "",
       "title": "Title",
       "type": "string"
+    },
+    "workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Id"
     }
   },
   "title": "SessionCreateCommand",
@@ -386,6 +1076,201 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
   }
 }
 ```
+
+### SessionListCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `workspace_id` | `string | null` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.list",
+      "default": "session.list",
+      "title": "Type",
+      "type": "string"
+    },
+    "workspace_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Id"
+    }
+  },
+  "title": "SessionListCommand",
+  "type": "object"
+}
+```
+
+### SessionListResult
+
+| Field | Type | Required |
+|---|---|---|
+| `sessions` | `array` | yes |
+
+```json
+{
+  "$defs": {
+    "SessionListItem": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "one_shot",
+            "chat"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "waiting_for_input",
+            "closed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        },
+        "busy": {
+          "title": "Busy",
+          "type": "boolean"
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace Id"
+        }
+      },
+      "required": [
+        "session_id",
+        "mode",
+        "status",
+        "title",
+        "updated_at",
+        "run_ids",
+        "busy"
+      ],
+      "title": "SessionListItem",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "sessions": {
+      "items": {
+        "$ref": "#/$defs/SessionListItem"
+      },
+      "title": "Sessions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sessions"
+  ],
+  "title": "SessionListResult",
+  "type": "object"
+}
+```
+
+Lists saved sessions by descending update time. Omit `workspace_id` for all sessions, send `null` for unassigned sessions, or send a workspace ID for that project's sessions. `busy` reports a live message run.
+
+### SessionBindWorkspaceCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `session_id` | `string` | yes |
+| `workspace_id` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.bind_workspace",
+      "default": "session.bind_workspace",
+      "title": "Type",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "workspace_id": {
+      "title": "Workspace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "workspace_id"
+  ],
+  "title": "SessionBindWorkspaceCommand",
+  "type": "object"
+}
+```
+
+### SessionBindWorkspaceResult
+
+| Field | Type | Required |
+|---|---|---|
+| `session_id` | `string` | yes |
+| `workspace_id` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "workspace_id": {
+      "title": "Workspace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "workspace_id"
+  ],
+  "title": "SessionBindWorkspaceResult",
+  "type": "object"
+}
+```
+
+Binds an unassigned session to a workspace without changing its session ID.
 
 ### SessionSendMessageCommand
 
@@ -504,9 +1389,135 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
 | Field | Type | Required |
 |---|---|---|
 | `messages` | `array` | yes |
+| `session` | `? | null` | no |
+| `pending_permissions` | `array` | no |
 
 ```json
 {
+  "$defs": {
+    "PermissionRequestedEvent": {
+      "properties": {
+        "type": {
+          "const": "permission.requested",
+          "default": "permission.requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "tool_use_id": {
+          "title": "Tool Use Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "param_preview": {
+          "title": "Param Preview",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "ts": {
+          "title": "Ts",
+          "type": "string"
+        },
+        "transient": {
+          "default": false,
+          "title": "Transient",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run_id",
+        "tool_use_id",
+        "tool_name",
+        "params",
+        "param_preview",
+        "session_id",
+        "ts"
+      ],
+      "title": "PermissionRequestedEvent",
+      "type": "object"
+    },
+    "SessionListItem": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "one_shot",
+            "chat"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "waiting_for_input",
+            "closed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Ids",
+          "type": "array"
+        },
+        "busy": {
+          "title": "Busy",
+          "type": "boolean"
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace Id"
+        }
+      },
+      "required": [
+        "session_id",
+        "mode",
+        "status",
+        "title",
+        "updated_at",
+        "run_ids",
+        "busy"
+      ],
+      "title": "SessionListItem",
+      "type": "object"
+    }
+  },
   "properties": {
     "messages": {
       "items": {
@@ -514,6 +1525,24 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
         "type": "object"
       },
       "title": "Messages",
+      "type": "array"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionListItem"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pending_permissions": {
+      "items": {
+        "$ref": "#/$defs/PermissionRequestedEvent"
+      },
+      "title": "Pending Permissions",
       "type": "array"
     }
   },
@@ -524,6 +1553,8 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
   "type": "object"
 }
 ```
+
+Returns stored messages in order and a snapshot of the session's current state.
 
 ### SessionCloseCommand
 
@@ -580,6 +1611,70 @@ All commands are sent as JSON-RPC 2.0 requests. The `type` field inside `params`
   "type": "object"
 }
 ```
+
+### SessionReopenCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `session_id` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.reopen",
+      "default": "session.reopen",
+      "title": "Type",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "title": "SessionReopenCommand",
+  "type": "object"
+}
+```
+
+### SessionReopenResult
+
+| Field | Type | Required |
+|---|---|---|
+| `session_id` | `string` | yes |
+| `status` | `string` | yes |
+
+```json
+{
+  "properties": {
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "waiting_for_input",
+        "closed"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "status"
+  ],
+  "title": "SessionReopenResult",
+  "type": "object"
+}
+```
+
+Reopens a closed chat with its original ID. One-shot history is read-only.
 
 ## Server Push
 
@@ -734,6 +1829,9 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `reason` | `string | null` | no |
 | `steps` | `integer` | yes |
 | `ts` | `string` | yes |
+| `input_tokens` | `integer` | no |
+| `output_tokens` | `integer` | no |
+| `cost_usd` | `number` | no |
 
 ```json
 {
@@ -771,6 +1869,21 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "input_tokens": {
+      "default": 0,
+      "title": "Input Tokens",
+      "type": "integer"
+    },
+    "output_tokens": {
+      "default": 0,
+      "title": "Output Tokens",
+      "type": "integer"
+    },
+    "cost_usd": {
+      "default": 0.0,
+      "title": "Cost Usd",
+      "type": "number"
     }
   },
   "required": [
@@ -1196,9 +2309,42 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `run_id` | `string` | yes |
 | `token` | `string` | yes |
 | `ts` | `string` | yes |
+| `transient` | `boolean` | no |
+| `citations` | `array` | no |
 
 ```json
 {
+  "$defs": {
+    "EvidenceCitation": {
+      "properties": {
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "scope": {
+          "title": "Scope",
+          "type": "string"
+        },
+        "ref": {
+          "additionalProperties": true,
+          "title": "Ref",
+          "type": "object"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "scope",
+        "ref"
+      ],
+      "title": "EvidenceCitation",
+      "type": "object"
+    }
+  },
   "properties": {
     "type": {
       "const": "llm.token",
@@ -1217,6 +2363,18 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "transient": {
+      "default": false,
+      "title": "Transient",
+      "type": "boolean"
+    },
+    "citations": {
+      "items": {
+        "$ref": "#/$defs/EvidenceCitation"
+      },
+      "title": "Citations",
+      "type": "array"
     }
   },
   "required": [
@@ -1252,6 +2410,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `cache_creation_input_tokens` | `integer` | yes |
 | `context_pct` | `number` | no |
 | `ts` | `string` | yes |
+| `cost_usd` | `number` | no |
 
 ```json
 {
@@ -1290,6 +2449,11 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "cost_usd": {
+      "default": 0.0,
+      "title": "Cost Usd",
+      "type": "number"
     }
   },
   "required": [
@@ -1379,7 +2543,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
   "type": "log.line",
   "run_id": "20260516-100000-abc123",
   "level": "INFO",
-  "source": "kama_claude.core.loop",
+  "source": "shorekeeper.core.loop",
   "message": "step 1 started",
   "ts": "2026-05-16T10:00:00.001Z"
 }
@@ -1447,6 +2611,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `session_id` | `string` | yes |
 | `content` | `string` | yes |
 | `ts` | `string` | yes |
+| `run_id` | `string | null` | no |
 
 ```json
 {
@@ -1468,6 +2633,18 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
     }
   },
   "required": [
@@ -1487,6 +2664,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
   "type": "session.message_received",
   "session_id": "sess-abc123def456",
   "content": "\u603b\u7ed3 README.md",
+  "run_id": "20260516-100000-abc123",
   "ts": "2026-05-16T10:00:00.001Z"
 }
 ```
@@ -1643,3 +2821,8 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | -32602 | Invalid Params | Parameter validation failed |
 | -32603 | Internal Error | Handler raised an unhandled exception |
 | -32000 | Application Error | e.g. another run already in progress |
+| -32010 | Session Not Found | No saved session has the requested ID |
+| -32011 | Session Closed | Reopen the chat before sending a message |
+| -32012 | Session Busy | A session operation is already in progress |
+| -32013 | Session Read Failed | The daemon could not read saved session data |
+| -32014 | Session Read Only | One-shot history cannot be reopened or changed |

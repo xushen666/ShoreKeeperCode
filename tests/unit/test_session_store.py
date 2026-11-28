@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
 
 
 # 功能：验证 SessionStore 初始化时自动创建 sessions 根目录
@@ -78,6 +78,24 @@ def test_read_messages_trims_orphan_tool_use_tail(tmp_path: Path) -> None:
         run_id="run-1",
     )
     assert store.read_messages("sess-1") == [{"role": "user", "content": "hello"}]
+
+
+# 功能：验证上一轮未完成的工具调用不会吞掉恢复后的新消息或已保存回复
+# 设计：在真实 JSONL 内保存一个未配对的工具调用和新的用户消息，分别检查原始历史和模型上下文
+def test_resume_keeps_new_messages_after_orphan_tool_use(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    opener = {"role": "user", "content": "旧消息\u2028第二行"}
+    reply = {"type": "text", "text": "已经读取。"}
+    unfinished_call = {"type": "tool_use", "id": "orphan", "name": "read_file", "input": {}}
+    followup = {"role": "user", "content": "新消息"}
+    store.append_message("sess-1", "user", opener["content"])
+    store.append_message("sess-1", "assistant", [reply, unfinished_call], "run-1")
+    store.append_message("sess-1", "user", followup["content"])
+
+    assert store.read_history("sess-1") == [
+        opener, {"role": "assistant", "content": [reply, unfinished_call]}, followup,
+    ]
+    assert store.read_messages("sess-1") == [opener, {"role": "assistant", "content": [reply]}, followup]
 
 
 # 功能：验证 notes.md 不存在时读为空，追加笔记后能读到内容和 run_id

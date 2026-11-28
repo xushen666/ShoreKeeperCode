@@ -1,0 +1,13 @@
+.git
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+.env
+.shorekeeper/.env
+runs
+*.pid
+.playwright-mcp
+docs/assets/*.png

@@ -1,15 +1,25 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
-from kama_claude.core.bus.envelope import HandlerError
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.runner import RunOutcome
-from kama_claude.core.session.manager import SESSION_CLOSED, SESSION_NOT_FOUND, SessionManager
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
+from shorekeeper.core.bus.envelope import HandlerError
+from shorekeeper.core.bus.events import SessionMessageReceivedEvent
+from shorekeeper.core.config import ShoreKeeperConfig
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.runner import AgentRunner, RunOutcome
+from shorekeeper.core.session.manager import (
+    SESSION_BUSY,
+    SESSION_CLOSED,
+    SESSION_NOT_FOUND,
+    SESSION_READ_FAILED,
+    SessionManager,
+)
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
 
 
 class _Runner:
@@ -73,7 +83,7 @@ async def test_send_message_chat_enters_waiting_and_writes_thread(tmp_path: Path
 
 
 # 功能：验证 one_shot session 在单次消息完成后自动 closed
-# 设计：复用 mock runner 的成功路径，聚焦 mode 对最终状态的影响，保证 kama run 的统一路径正确
+# 设计：复用 mock runner 的成功路径，聚焦 mode 对最终状态的影响，保证 sk run 的统一路径正确
 async def test_one_shot_auto_closes(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     manager = SessionManager(store, lambda: _Runner(), EventBus())  # type: ignore[arg-type]
@@ -104,3 +114,61 @@ async def test_closed_session_rejects_message(tmp_path: Path) -> None:
     with pytest.raises(HandlerError) as exc:
         await manager.send_message(session.id, "again")
     assert exc.value.code == SESSION_CLOSED
+
+
+# 功能：验证消息运行占用会话时，发送、关闭和重新打开都返回 SESSION_BUSY
+# 设计：在真实 EventBus 的消息订阅协程暂停运行，核对运行标识已持久化，取消任务后检查状态释放
+async def test_running_session_reports_busy_and_releases_lock(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    bus = EventBus()
+    manager = SessionManager(store, lambda: AgentRunner(ShoreKeeperConfig(), bus=bus), bus)
+    session = await manager.create("chat")
+    received: asyncio.Future[SessionMessageReceivedEvent] = asyncio.get_running_loop().create_future()
+    release = asyncio.Event()
+
+    # 在消息事件对订阅者可见后暂停运行
+    async def hold_run(event: BaseModel) -> None:
+        if isinstance(event, SessionMessageReceivedEvent):
+            received.set_result(event)
+            await release.wait()
+
+    bus.subscribe(hold_run)
+    first = asyncio.create_task(manager.send_message(session.id, "消息"))
+    try:
+        event = await asyncio.wait_for(received, timeout=2)
+        assert event.run_id is not None
+        assert store.read_meta(session.id).run_ids == [event.run_id]
+        assert manager.describe(session.id).busy is True
+        with pytest.raises(HandlerError) as send_error:
+            await manager.send_message(session.id, "另一条消息")
+        with pytest.raises(HandlerError) as close_error:
+            await manager.close(session.id)
+        with pytest.raises(HandlerError) as reopen_error:
+            await manager.reopen(session.id)
+        assert [send_error.value.code, close_error.value.code, reopen_error.value.code] == [
+            SESSION_BUSY, SESSION_BUSY, SESSION_BUSY,
+        ]
+    finally:
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    assert manager.describe(session.id).busy is False
+    assert await manager.get_history(session.id) == [{"role": "user", "content": "消息"}]
+
+
+# 功能：验证已有运行的会话缺失历史文件时报告读取错误并保留关闭状态
+# 设计：从真实磁盘读取保存的元数据，检查读取与重新打开都不会创建空历史或修改元数据
+async def test_saved_run_without_history_remains_closed(tmp_path: Path) -> None:
+    sid = "sess-lost-thread"
+    store = SessionStore(tmp_path)
+    ts = "2026-11-23T00:00:00+00:00"
+    store.write_meta(Session(sid, "chat", "closed", "检查", ts, ts, ["run-saved"]))
+    manager = SessionManager(store, lambda: AgentRunner(ShoreKeeperConfig()), EventBus())
+
+    with pytest.raises(HandlerError) as history_error:
+        await manager.get_history(sid)
+    with pytest.raises(HandlerError) as reopen_error:
+        await manager.reopen(sid)
+    assert history_error.value.code == reopen_error.value.code == SESSION_READ_FAILED
+    assert store.read_meta(sid).status == "closed"
+    assert not (store.session_dir(sid) / "thread.jsonl").exists()

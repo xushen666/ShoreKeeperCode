@@ -1,4 +1,4 @@
-# KamaClaude 项目配置（PEP 621 + Hatch 构建 + 常用工具链）
+# ShoreKeeperCode 项目配置（PEP 621 + Hatch 构建 + 常用工具链）
 
 # ---- PEP 517：声明如何构建 wheel/sdist ----
 [build-system]
@@ -7,26 +7,58 @@ build-backend = "hatchling.build" # 使用 Hatchling 作为构建后端
 
 # ---- 项目元数据与运行时依赖（PEP 621）----
 [project]
-name = "KamaClaude"
-version = "0.0.1"
-requires-python = ">=3.12,<3.13" # 仅支持 3.12 小版本范围，与 CI/类型检查一致
+name = "shorekeeper"
+version = "0.1.0"
+description = "ShoreKeeperCode: Local-first Coding & Personal AI Agent built with pure Python/asyncio (Daemon + Multiplexed IPC + 4-Layer Memory/RAG + Guarded Multi-Agent + Textual TUI)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "xushen666" }]
+keywords = ["agent", "coding-agent", "personal-agent", "llm", "tui", "mcp", "rag", "asyncio"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Generators",
+]
+requires-python = ">=3.12,<3.14"
 dependencies = [
     "pydantic>=2.0",       # 数据校验与序列化（含 JSON 模型等）
+    "PyYAML>=6.0.2",       # Skill 的 YAML 配置解析
     "python-dotenv>=1.0",  # .env 文件解析
-    "anthropic>=0.25",     # Anthropic LLM SDK（流式 + prompt caching）
-    "textual>=0.75",       # 终端 UI 框架（kama-tui）
+    "anthropic>=0.40",     # Anthropic LLM SDK（流式、prompt caching 和 HTTPX 0.28）
+    "openai>=1.50",        # OpenAI-compatible LLM SDK（OpenAI / DeepSeek / OpenRouter / Ollama）
+    "textual>=0.75",       # 终端 UI 框架（sk / sk-tui）
     "httpx[socks]>=0.28.1",
+    "chromadb>=1.0,<2",
+    "markdown-it-py>=3,<5",
+    "numpy>=1.26,<3",
+    "onnxruntime>=1.20,<2",
+    "pypdf>=5,<8",
+    "tokenizers>=0.21,<1",
 ]
 
-# 安装后可在 PATH 中执行的入口：`kama` / `kama-core` / `kama-tui`
+[project.urls]
+Homepage = "https://github.com/xushen666/ShoreKeeperCode"
+Repository = "https://github.com/xushen666/ShoreKeeperCode"
+Issues = "https://github.com/xushen666/ShoreKeeperCode/issues"
+
+# 安装后可在 PATH 中执行的入口：`sk` / `sk-core` / `sk-tui`
 [project.scripts]
-kama = "kama_claude.cli.main:main"
-kama-core = "kama_claude.core.app:run"
-kama-tui = "kama_claude.tui.__main__:main"
+sk = "shorekeeper.cli.main:main"
+sk-core = "shorekeeper.core.app:run"
+sk-tui = "shorekeeper.tui.__main__:main"
 
 # ---- Hatch：打 wheel 时从 src 布局收录包 ----
 [tool.hatch.build.targets.wheel]
-packages = ["src/kama_claude"] # 源码在 src/kama_claude
+packages = ["src/shorekeeper"] # 源码在 src/shorekeeper
+
+[tool.hatch.build.targets.sdist]
+exclude = ["docs/design/prototypes", "runs", "workspace"]
 
 # ---- 开发期依赖（PEP 735）----
 [dependency-groups]
@@ -35,6 +67,7 @@ dev = [
     "mypy>=1.10",           # 静态类型检查
     "pytest>=8.0",          # 单元测试
     "pytest-asyncio>=0.23", # 异步测试支持
+    "types-PyYAML",         # PyYAML 的类型声明
 ]
 
 # ---- Ruff：统一代码风格 ----
@@ -62,6 +95,7 @@ explicit_package_bases = true # 明确包根，减少隐式命名空间误判
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
-    "integration: marks tests that call the real Anthropic API (require ANTHROPIC_API_KEY)",
+    "integration: marks tests that call the real LLM API (require ANTHROPIC_API_KEY, OPENAI_API_KEY, or SK_LLM_API_KEY)",
 ]
