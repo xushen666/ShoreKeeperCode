@@ -24,6 +24,16 @@ class AccessStore:
                 )
             """)
 
+    # 判断当前会话、工作区和接收端是否已保存过显式授权记录
+    def has_record(self, session_id: str, workspace_id: str | None, recipient: str) -> bool:
+        with self._db.connection() as db:
+            row = db.execute(
+                """SELECT 1 FROM session_access
+                   WHERE session_id = ? AND workspace_id IS ? AND recipient = ?""",
+                (session_id, workspace_id, recipient),
+            ).fetchone()
+        return row is not None
+
     # 读取与当前工作区和接收端吻合的授权
     def read(self, session_id: str, workspace_id: str | None, recipient: str) -> SessionAccess:
         with self._db.connection() as db:

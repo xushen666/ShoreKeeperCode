@@ -30,6 +30,7 @@ class LoggingConfig:
 @dataclass
 class AgentConfig:
     max_steps: int = _DEFAULT_MAX_STEPS
+    run_timeout_s: float = 0.0  # 单次 run 总超时秒数（0 表示不限）
 
 
 @dataclass
@@ -54,16 +55,6 @@ class PermissionConfig:
     timeout_s: float = 60.0  # 审批超时秒数；0 表示不超时
     bash_allow_patterns: list[str] = field(default_factory=list)
     bash_deny_patterns: list[str] = field(default_factory=list)
-
-
-@dataclass
-class BudgetConfig:
-    max_cost_usd: float = 1.0         # 单次 run 费用上限（0 表示不限）
-    session_max_cost_usd: float = 5.0  # 单会话累计费用上限（0 表示不限）
-    max_total_tokens: int = 200_000   # 单次 run 总 token 上限（0 表示不限）
-    run_timeout_s: float = 300.0      # 单次 run 总超时秒数（0 表示不限）
-    warn_ratio: float = 0.8           # 触发预算收敛提示的比例
-    pricing: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
 @dataclass
@@ -115,7 +106,6 @@ class ShoreKeeperConfig:
     llm: LlmConfig = field(default_factory=LlmConfig)
     trace: TraceConfig = field(default_factory=TraceConfig)
     permission: PermissionConfig = field(default_factory=PermissionConfig)
-    budget: BudgetConfig = field(default_factory=BudgetConfig)
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
@@ -156,7 +146,7 @@ def get_config() -> ShoreKeeperConfig:
 def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
     allowed_top = {
         "core", "logging", "agent", "llm", "trace", "permission",
-        "budget", "compaction", "retrieval", "mcp",
+        "compaction", "retrieval", "mcp",
     }
     unknown = set(data.keys()) - allowed_top
     if unknown:
@@ -198,7 +188,7 @@ def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
         agent = data["agent"]
         if not isinstance(agent, dict):
             raise SystemExit("Config error: [agent] must be a table")
-        unknown_agent: set[str] = set(agent.keys()) - {"max_steps"}
+        unknown_agent: set[str] = set(agent.keys()) - {"max_steps", "run_timeout_s"}
         if unknown_agent:
             raise SystemExit(f"Unknown [agent] keys: {', '.join(sorted(unknown_agent))}")
         if "max_steps" in agent:
@@ -206,6 +196,11 @@ def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
             if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
                 raise SystemExit("Config error: agent.max_steps must be a positive integer")
             config.agent.max_steps = val
+        if "run_timeout_s" in agent:
+            val = agent["run_timeout_s"]
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
+                raise SystemExit("Config error: agent.run_timeout_s must be a non-negative number")
+            config.agent.run_timeout_s = float(val)
 
     if "llm" in data:
         llm = data["llm"]
@@ -279,60 +274,6 @@ def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
                         f"Config error: permission.{list_key} must be an array of strings"
                     )
                 setattr(config.permission, list_key, list(val))
-
-    if "budget" in data:
-        budget = data["budget"]
-        if not isinstance(budget, dict):
-            raise SystemExit("Config error: [budget] must be a table")
-        allowed_budget = {
-            "max_cost_usd", "session_max_cost_usd", "max_total_tokens",
-            "run_timeout_s", "warn_ratio", "pricing",
-        }
-        unknown_budget: set[str] = set(budget.keys()) - allowed_budget
-        if unknown_budget:
-            raise SystemExit(f"Unknown [budget] keys: {', '.join(sorted(unknown_budget))}")
-        for num_key in ("max_cost_usd", "session_max_cost_usd", "run_timeout_s"):
-            if num_key in budget:
-                val = budget[num_key]
-                if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
-                    raise SystemExit(
-                        f"Config error: budget.{num_key} must be a non-negative number"
-                    )
-                setattr(config.budget, num_key, float(val))
-        if "max_total_tokens" in budget:
-            val = budget["max_total_tokens"]
-            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-                raise SystemExit(
-                    "Config error: budget.max_total_tokens must be a non-negative integer"
-                )
-            config.budget.max_total_tokens = val
-        if "warn_ratio" in budget:
-            val = budget["warn_ratio"]
-            if (
-                isinstance(val, bool)
-                or not isinstance(val, (int, float))
-                or not (0.0 <= val <= 1.0)
-            ):
-                raise SystemExit("Config error: budget.warn_ratio must be between 0 and 1")
-            config.budget.warn_ratio = float(val)
-        if "pricing" in budget:
-            pricing = budget["pricing"]
-            if not isinstance(pricing, dict):
-                raise SystemExit("Config error: [budget.pricing] must be a table")
-            parsed_pricing: dict[str, tuple[float, float]] = {}
-            for model_name, rates in pricing.items():
-                if (
-                    not isinstance(rates, list)
-                    or len(rates) != 2
-                    or any(isinstance(r, bool) or not isinstance(r, (int, float)) or r < 0
-                           for r in rates)
-                ):
-                    raise SystemExit(
-                        f"Config error: budget.pricing.{model_name!r} "
-                        "must be [input_per_1m, output_per_1m]"
-                    )
-                parsed_pricing[str(model_name)] = (float(rates[0]), float(rates[1]))
-            config.budget.pricing = parsed_pricing
 
     if "compaction" in data:
         comp = data["compaction"]
@@ -581,42 +522,9 @@ def _apply_env(config: ShoreKeeperConfig) -> None:
             "SK_PERMISSION_TIMEOUT_S", perm_timeout
         )
 
-    max_cost = os.environ.get("SK_MAX_COST_USD")
-    if max_cost is not None:
-        config.budget.max_cost_usd = _parse_non_negative_float("SK_MAX_COST_USD", max_cost)
-
-    session_max_cost = os.environ.get("SK_SESSION_MAX_COST_USD")
-    if session_max_cost is not None:
-        config.budget.session_max_cost_usd = _parse_non_negative_float(
-            "SK_SESSION_MAX_COST_USD", session_max_cost
-        )
-
-    max_tokens = os.environ.get("SK_MAX_TOTAL_TOKENS")
-    if max_tokens is not None:
-        try:
-            tokens_val = int(max_tokens)
-        except ValueError as exc:
-            raise SystemExit(
-                f"Config error: SK_MAX_TOTAL_TOKENS must be an integer, got: {max_tokens!r}"
-            ) from exc
-        if tokens_val < 0:
-            raise SystemExit(
-                f"Config error: SK_MAX_TOTAL_TOKENS must be >= 0, got: {max_tokens!r}"
-            )
-        config.budget.max_total_tokens = tokens_val
-
     run_timeout = os.environ.get("SK_RUN_TIMEOUT_S")
     if run_timeout is not None:
-        config.budget.run_timeout_s = _parse_non_negative_float("SK_RUN_TIMEOUT_S", run_timeout)
-
-    warn_ratio = os.environ.get("SK_BUDGET_WARN_RATIO")
-    if warn_ratio is not None:
-        warn_val = _parse_non_negative_float("SK_BUDGET_WARN_RATIO", warn_ratio)
-        if warn_val > 1.0:
-            raise SystemExit(
-                f"Config error: SK_BUDGET_WARN_RATIO must be between 0 and 1, got: {warn_ratio!r}"
-            )
-        config.budget.warn_ratio = warn_val
+        config.agent.run_timeout_s = _parse_non_negative_float("SK_RUN_TIMEOUT_S", run_timeout)
 
     compact_threshold = os.environ.get("SK_COMPACT_THRESHOLD")
     if compact_threshold is not None:

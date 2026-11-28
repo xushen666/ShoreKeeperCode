@@ -37,17 +37,15 @@ jobs:
 
       - name: Validate agent configuration & CLI
         run: |
-          uv run sk init --local --non-interactive --provider "${{ vars.SK_LLM_PROVIDER || 'openai_compatible' }}" --model "${{ vars.SK_LLM_DEFAULT_MODEL || 'gpt-4o-mini' }}" --max-cost-usd 0.25
+          uv run sk init --local --non-interactive --provider "${{ vars.SK_LLM_PROVIDER || 'openai_compatible' }}" --model "${{ vars.SK_LLM_DEFAULT_MODEL || 'gpt-4o-mini' }}"
           uv run sk --version
 
-      - name: Run read-only bounded agent review
+      - name: Run read-only agent review
         if: secrets.SK_LLM_API_KEY != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.OPENAI_API_KEY != ''
         env:
           SK_LLM_API_KEY: ${{ secrets.SK_LLM_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          SK_MAX_COST_USD: "0.25"
-          SK_MAX_TOTAL_TOKENS: "40000"
           SK_RUN_TIMEOUT_S: "120"
         run: |
           GOAL="${{ inputs.goal || 'Inspect git diff HEAD~1..HEAD and summarize risks, edge cases, and test gaps in read-only mode.' }}"

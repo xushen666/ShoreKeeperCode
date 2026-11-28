@@ -17,9 +17,7 @@ def _render_config_toml(
     provider: str,
     model: str,
     base_url: str,
-    max_cost_usd: float,
-    session_max_cost_usd: float,
-    run_timeout_s: float,
+    run_timeout_s: float = 0.0,
 ) -> str:
     base_line = f'base_url = "{base_url}"\n' if base_url else '# base_url = ""\n'
     return (
@@ -27,17 +25,14 @@ def _render_config_toml(
         '[core]\n'
         'host = "127.0.0.1"\n'
         'port = 7437\n\n'
+        '[agent]\n'
+        'max_steps = 20\n'
+        f'run_timeout_s = {run_timeout_s}\n\n'
         '[llm]\n'
         f'provider = "{provider}"\n'
         f'default_model = "{model}"\n'
         f"{base_line}"
         'timeout_s = 90.0\n\n'
-        '[budget]\n'
-        f'max_cost_usd = {max_cost_usd}\n'
-        f'session_max_cost_usd = {session_max_cost_usd}\n'
-        'max_total_tokens = 200000\n'
-        f'run_timeout_s = {run_timeout_s}\n'
-        'warn_ratio = 0.8\n\n'
         '[permission]\n'
         'timeout_s = 60.0\n'
         'bash_allow_patterns = []\n'
@@ -65,7 +60,7 @@ def _render_env_file(*, provider: str, env_var: str, api_key: str, base_url: str
     return "\n".join(lines) + "\n"
 
 
-# 将文件写入磁碟并尽可能限制私钥权限为仅当前用户可读（0o600）
+# 将文件写入磁盘并尽可能限制私钥权限为仅当前用户可读（0o600）
 def _write_secret_file(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
@@ -105,7 +100,6 @@ def cmd_init(
     model: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
-    max_cost_usd: float | None = None,
     non_interactive: bool = False,
 ) -> None:
     interactive = sys.stdin.isatty() and not non_interactive
@@ -144,15 +138,6 @@ def cmd_init(
         except EOFError:
             resolved_key = ""
 
-    resolved_cost = (
-        max_cost_usd
-        if max_cost_usd is not None
-        else (
-            float(_prompt_with_default("Per-run max cost (USD)", "1.0"))
-            if interactive else 1.0
-        )
-    )
-
     target_dir = (Path.cwd() / ".shorekeeper") if local else (Path.home() / ".shorekeeper")
     target_dir.mkdir(parents=True, exist_ok=True)
     config_path = target_dir / "config.toml"
@@ -163,9 +148,7 @@ def cmd_init(
             provider=resolved_provider,
             model=resolved_model,
             base_url=resolved_base,
-            max_cost_usd=resolved_cost,
-            session_max_cost_usd=max(5.0, resolved_cost * 5.0),
-            run_timeout_s=300.0,
+            run_timeout_s=0.0,
         ),
         encoding="utf-8",
     )
@@ -187,4 +170,4 @@ def cmd_init(
     print("Next steps:")
     print("  1. Set your API key in .env (if omitted above)")
     print("  2. Launch TUI: sk")
-    print('  3. Run a headless task: sk run "inspect this repository"')
+    print('  3. Run a one-shot task: sk run "inspect this repository"')

@@ -27,7 +27,6 @@ def test_cmd_init_local_non_interactive(tmp_path: Path, monkeypatch: object) -> 
         model="gpt-4o-mini",
         base_url="https://api.openai.com/v1",
         api_key="sk-demo-key",
-        max_cost_usd=0.75,
         non_interactive=True,
     )
 
@@ -39,7 +38,8 @@ def test_cmd_init_local_non_interactive(tmp_path: Path, monkeypatch: object) -> 
     parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     assert parsed["llm"]["provider"] == "openai_compatible"
     assert parsed["llm"]["default_model"] == "gpt-4o-mini"
-    assert parsed["budget"]["max_cost_usd"] == 0.75
+    assert parsed["agent"]["run_timeout_s"] == 0.0
+    assert "budget" not in parsed
 
     env_text = env_path.read_text(encoding="utf-8")
     assert "OPENAI_API_KEY=sk-demo-key" in env_text

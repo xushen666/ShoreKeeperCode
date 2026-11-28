@@ -2,43 +2,38 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from shorekeeper.core.access import AccessStore
 from shorekeeper.core.compact.budget import (
-    RunBudgetTracker,
     estimate_usage_cost_usd,
     resolve_model_pricing,
 )
-from shorekeeper.core.config import BudgetConfig, ShoreKeeperConfig
-from shorekeeper.core.context import ExecutionContext
+from shorekeeper.core.config import AgentConfig, ShoreKeeperConfig
+from shorekeeper.core.dreaming.worker import DreamingWorker
 from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.knowledge_service import KnowledgeService
 from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
-from shorekeeper.core.loop import AgentLoop
+from shorekeeper.core.memory.layers.transcripts import TranscriptMemory
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.rag.pipeline import RAGPipeline
+from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.runner import AgentRunner
-from shorekeeper.core.session.manager import SessionManager
+from shorekeeper.core.session.model import Session
 from shorekeeper.core.session.store import SessionStore
-from shorekeeper.core.tools.base import BaseTool, ToolResult
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
+from shorekeeper.core.subagent.tool import SpawnAgentTool
+from shorekeeper.core.tools.builtin.read_file import ReadFileTool
+from shorekeeper.core.tools.invocation import invoke_tool
 from shorekeeper.core.tools.registry import ToolRegistry
 
 
-class _EchoTool(BaseTool):
-    name = "echo"
-    description = "echo text"
-    input_schema: dict[str, object] = {
-        "type": "object",
-        "properties": {"text": {"type": "string"}},
-        "required": ["text"],
-    }
-
-    # 返回原始文本用于预算测试
-    async def invoke(self, params: dict[str, object]) -> ToolResult:
-        return ToolResult(content=str(params.get("text", "")))
-
-
-# 功能：验证模型定价解析（内置前缀与自定义费率覆盖）和单步费用计算精度
-# 设计：检查已知前缀、自定义定价及未知模型回退定价的美元计算值
-def test_model_pricing_and_cost_estimation() -> None:
+# 功能：验证模型定价解析与单步费用被动估算准确性（仅作统计显示，无截断）
+# 设计：检查已知前缀、自定义定价与 UsageStats 美元估算公式
+def test_model_pricing_and_cost_telemetry() -> None:
     assert resolve_model_pricing("claude-sonnet-4-6") == (3.0, 15.0)
     assert resolve_model_pricing("gpt-4o-mini") == (0.15, 0.6)
     assert resolve_model_pricing("ollama/qwen2.5") == (0.0, 0.0)
@@ -50,93 +45,12 @@ def test_model_pricing_and_cost_estimation() -> None:
         cache_read_input_tokens=0,
         cache_creation_input_tokens=0,
     )
-    cost = estimate_usage_cost_usd("claude-sonnet-4-6", usage)
-    assert cost == pytest.approx(10.5)
+    assert estimate_usage_cost_usd("claude-sonnet-4-6", usage) == pytest.approx(10.5)
 
 
-# 功能：验证 RunBudgetTracker 在 80% 仅触发一次收敛提示并在 100% 触发运行/会话硬上限
-# 设计：分步累加 usage，检验 should_warn() 与 check_exceeded() 的状态迁移
-def test_budget_tracker_warn_and_hard_caps() -> None:
-    tracker = RunBudgetTracker(
-        max_cost_usd=1.0,
-        session_max_cost_usd=1.2,
-        session_base_cost_usd=0.3,
-        max_total_tokens=200_000,
-        warn_ratio=0.8,
-    )
-    tracker.record_usage("claude-sonnet-4-6", UsageStats(input_tokens=50_000, output_tokens=5_000))
-    assert tracker.check_exceeded() is None
-    assert tracker.should_warn() is False
-
-    # total_tokens = 165_000 >= 0.8 * 200_000 -> warn once
-    tracker.record_usage(
-        "claude-sonnet-4-6", UsageStats(input_tokens=100_000, output_tokens=10_000)
-    )
-    assert tracker.should_warn() is True
-    assert tracker.should_warn() is False
-
-    # session_total_cost = 0.3 + (0.225 + 0.45 + 0.60) = 1.575 >= session_max_cost_usd (1.2)
-    tracker.record_usage("claude-sonnet-4-6", UsageStats(input_tokens=50_000, output_tokens=30_000))
-    assert tracker.check_exceeded() == "cost_budget_exceeded"
-
-
-# 功能：验证 AgentLoop 在 80% 预算时注入收敛提示，触发硬上限时立即熔断且不执行后续工具
-# 设计：构造 2 步工具调用流，验证先注入 Budget Warning，第二步超限即标记 token_budget_exceeded
-async def test_agent_loop_budget_warning_and_circuit_break() -> None:
-    step_calls = 0
-
-    class _Provider:
-        model_name = "claude-sonnet-4-6"
-
-        # 按轮次返回不同用量以触发 80% 警告和 100% 硬停
-        async def chat(
-            self,
-            messages: list[dict[str, object]],
-            tool_schemas: list[dict[str, object]],
-            bus: EventBus,
-            run_id: str,
-            *,
-            step: int = 0,
-            system: str | None = None,
-        ) -> LlmResponse:
-            nonlocal step_calls
-            step_calls += 1
-            if step_calls == 1:
-                return LlmResponse(
-                    stop_reason="tool_use",
-                    tool_calls=[ToolCallBlock(id="t1", name="echo", input={"text": "ok"})],
-                    usage=UsageStats(input_tokens=85, output_tokens=0),
-                )
-            return LlmResponse(
-                stop_reason="tool_use",
-                tool_calls=[ToolCallBlock(id="t2", name="echo", input={"text": "should_not_run"})],
-                text="stopping",
-                usage=UsageStats(input_tokens=20, output_tokens=0),
-            )
-
-    reg = ToolRegistry()
-    reg.register(_EchoTool())
-    tracker = RunBudgetTracker(max_cost_usd=0.0, session_max_cost_usd=0.0, max_total_tokens=100)
-    loop = AgentLoop(_Provider(), reg, EventBus(), budget_tracker=tracker)
-    ctx = ExecutionContext(
-        run_id="r-warn",
-        goal="test",
-        max_steps=5,
-        prefill_messages=[{"role": "user", "content": "start"}],
-    )
-    await loop.run(ctx)
-
-    assert step_calls == 2
-    assert ctx.status == "failed"
-    assert ctx.reason == "token_budget_exceeded"
-    all_content = str(ctx.messages)
-    assert "[Budget Warning]" in all_content
-    assert "should_not_run" not in all_content
-
-
-# 功能：验证 AgentRunner 的 run_timeout_s 总超时与 SessionManager 会话累计成本持久化
-# 设计：先运行超时 Provider 检查 run_timeout 终态，再通过 SessionManager 运行正常费用并核对 meta.json
-async def test_runner_timeout_and_session_cost_persistence(tmp_path: Path) -> None:
+# 功能：验证可选 run_timeout_s 超时与不限成本下的长任务放行能力
+# 设计：先运行配置了 0.05s 超时的慢速 Provider，再确认默认无预算上限下大用量任务正常完成并累计遥测
+async def test_runner_optional_timeout_and_unbounded_usage_telemetry(tmp_path: Path) -> None:
     class _SlowProvider:
         model_name = "claude-sonnet-4-6"
 
@@ -154,16 +68,16 @@ async def test_runner_timeout_and_session_cost_persistence(tmp_path: Path) -> No
             await asyncio.sleep(0.5)
             return LlmResponse(stop_reason="end_turn", text="done")
 
-    slow_cfg = ShoreKeeperConfig(budget=BudgetConfig(run_timeout_s=0.05))
+    slow_cfg = ShoreKeeperConfig(agent=AgentConfig(run_timeout_s=0.05))
     slow_runner = AgentRunner(slow_cfg, provider=_SlowProvider(), runs_dir=tmp_path / "runs")
     timeout_outcome = await slow_runner.run_and_capture("hang", workspace_root=None)
     assert timeout_outcome.status == "failed"
     assert timeout_outcome.reason == "run_timeout"
 
-    class _PaidProvider:
+    class _LargeTaskProvider:
         model_name = "claude-sonnet-4-6"
 
-        # 返回可计费的 token 用量与最终答复
+        # 发布高用量 LlmUsageEvent，验证无硬性上限截断且被动汇总正确
         async def chat(
             self,
             messages: list[dict[str, object]],
@@ -174,26 +88,115 @@ async def test_runner_timeout_and_session_cost_persistence(tmp_path: Path) -> No
             step: int = 0,
             system: str | None = None,
         ) -> LlmResponse:
+            from shorekeeper.core.bus.events import LlmUsageEvent
+
+            await bus.publish(
+                LlmUsageEvent(
+                    run_id=run_id,
+                    input_tokens=500_000,
+                    output_tokens=100_000,
+                    cache_read_input_tokens=200_000,
+                    cache_creation_input_tokens=0,
+                    context_pct=0.5,
+                    cost_usd=3.06,
+                    ts="2026-11-29T00:00:00Z",
+                )
+            )
+            return LlmResponse(stop_reason="end_turn", text="large task done")
+
+    default_cfg = ShoreKeeperConfig()
+    assert default_cfg.agent.run_timeout_s == 0.0
+    runner = AgentRunner(default_cfg, provider=_LargeTaskProvider(), runs_dir=tmp_path / "runs2")
+    ok_outcome = await runner.run_and_capture("big refactor", workspace_root=None)
+    assert ok_outcome.status == "success"
+    assert ok_outcome.input_tokens == 700_000
+    assert ok_outcome.output_tokens == 100_000
+    assert ok_outcome.cost_usd == pytest.approx(3.06)
+
+
+# 功能：验证无论无项目会话还是有项目会话均自动开启记忆授权，且支持用户显式关闭覆盖
+# 设计：构造真实 KnowledgeService，分别检查 unassigned/project 默认授权结果与手动关闭后的持久状态
+def test_knowledge_service_auto_authorizes_personal_and_project_scopes(tmp_path: Path) -> None:
+    sqlite_store = SQLiteStore(tmp_path / "data.db")
+    access = AccessStore(sqlite_store)
+    retriever = HybridRetriever(sqlite_store, tmp_path / "chroma", tmp_path / "missing-embed")
+    sessions = SessionStore(tmp_path / "sessions")
+    memory = MemoryManager(sqlite_store, retriever, TranscriptMemory(sessions, access))
+    rag = RAGPipeline(sqlite_store, retriever)
+    worker = DreamingWorker(sqlite_store, None, "https://api.example.com · m", lambda _: False)
+    svc = KnowledgeService(memory, rag, retriever, access, worker, "https://api.example.com · m")
+
+    unassigned = Session("s-free", "chat", "active", "", "2026-11-29T00:00:00Z", "2026-11-29T00:00:00Z")
+    free_ev = svc.evidence(unassigned)
+    assert free_ev is not None
+    assert free_ev.allows_personal is True
+
+    proj = Session(
+        "s-proj", "chat", "active", "", "2026-11-29T00:00:00Z", "2026-11-29T00:00:00Z",
+        workspace_id="proj-1",
+    )
+    proj_ev = svc.evidence(proj)
+    assert proj_ev is not None
+    assert proj_ev.allows_personal is True
+
+    # 用户显式撤销后不再自动重新打开
+    access.configure("s-free", None, svc.recipient, project=False, personal=False, important=False)
+    assert svc.evidence(unassigned) is None
+
+
+# 功能：验证子 Agent 失败返回 deterministic_error，不会被 invoke_tool 自动重试多次
+# 设计：挂载只允许 1 步的子 Agent 并通过 invoke_tool 调用，确认模型仅被调用 1 次且不触发退避重跑
+async def test_subagent_failure_is_not_retried_by_invoke_tool(tmp_path: Path) -> None:
+    calls = 0
+
+    class _ExhaustingChild:
+        model_name = "claude-sonnet-4-6"
+
+        # 总是请求工具从而在 max_steps=1 时失败退出
+        async def chat(
+            self,
+            messages: list[dict[str, object]],
+            tool_schemas: list[dict[str, object]],
+            bus: EventBus,
+            run_id: str,
+            *,
+            step: int = 0,
+            system: str | None = None,
+        ) -> LlmResponse:
+            nonlocal calls
+            calls += 1
             return LlmResponse(
-                stop_reason="end_turn",
-                text="finished",
-                usage=UsageStats(input_tokens=100_000, output_tokens=20_000),
+                stop_reason="tool_use",
+                tool_calls=[ToolCallBlock(id=f"c{calls}", name="read_file", input={"path": "a.txt"})],
             )
 
-    cfg = ShoreKeeperConfig(budget=BudgetConfig(max_cost_usd=1.0, session_max_cost_usd=0.5))
-    store = SessionStore(tmp_path / "sessions")
+    (tmp_path / "a.txt").write_text("ok\n", encoding="utf-8")
     bus = EventBus()
-    mgr = SessionManager(
-        store,
-        runner_factory=lambda: AgentRunner(cfg, provider=_PaidProvider(), runs_dir=tmp_path / "r"),
-        bus=bus,
+    reg = ToolRegistry()
+    reg.register(ReadFileTool(tmp_path))
+    reg.register(
+        SpawnAgentTool(
+            provider=_ExhaustingChild(),
+            parent_bus=bus,
+            parent_run_id="r-root",
+            permission_manager=None,
+            max_steps=1,
+            task_registry=BackgroundTaskRegistry(),
+            runs_dir=tmp_path / "runs",
+            session_id="s-sub",
+            workspace_root=tmp_path,
+        )
     )
-    sess = await mgr.create(mode="chat", title="budget test")
-    await mgr.send_message(sess.id, "hello")
-    loaded = store.read_meta(sess.id)
-    assert loaded.spent_cost_usd == pytest.approx(0.6)
-
-    # Second run sees session_base_cost_usd=0.6 >= session_max_cost_usd=0.5 and aborts immediately
-    await mgr.send_message(sess.id, "second")
-    loaded2 = store.read_meta(sess.id)
-    assert loaded2.spent_cost_usd == pytest.approx(0.6)
+    res: Any = await invoke_tool(
+        reg,
+        ToolCallBlock(
+            id="tc-sub",
+            name="spawn_agent",
+            input={"description": "sub", "prompt": "read a.txt"},
+        ),
+        bus,
+        "r-root",
+    )
+    assert res.is_error
+    assert res.error_type == "deterministic_error"
+    assert calls == 1

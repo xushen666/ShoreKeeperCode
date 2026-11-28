@@ -27,14 +27,7 @@ def classify_fault_layer(event_type: str, data: dict[str, Any]) -> FaultLayer | 
             return "prompt"
         if "索引" in reason or "retrieval" in reason:
             return "retrieval"
-        if (
-            "budget" in reason
-            or "cost" in reason
-            or "token" in reason
-            or "state" in reason
-            or "修订" in reason
-            or "会话" in reason
-        ):
+        if "state" in reason or "修订" in reason or "会话" in reason:
             return "state"
         if "timeout" in reason or "引用" in reason or "llm" in reason or "max_steps" in reason:
             return "model"

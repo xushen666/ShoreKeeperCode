@@ -17,6 +17,7 @@ from shorekeeper.core.workspace_paths import (
 _SKIP_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "__pycache__",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    "runs", "workspace",
 })
 
 
@@ -45,7 +46,7 @@ class GlobFilesTool(BaseTool):
         root = self._workspace_root.resolve() if self._workspace_root else Path.cwd().resolve()
         found: list[str] = []
         for candidate in sorted(target.glob(parsed.pattern)):
-            if any(part in _SKIP_DIRS for part in candidate.parts):
+            if any(part in _SKIP_DIRS or part.startswith(".venv") for part in candidate.parts):
                 continue
             try:
                 resolved = candidate.resolve(strict=True)

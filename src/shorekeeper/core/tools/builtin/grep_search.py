@@ -19,6 +19,7 @@ from shorekeeper.core.workspace_paths import (
 _SKIP_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "__pycache__",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    "runs", "workspace",
 })
 _MAX_FILE_BYTES = 512 * 1024
 _MAX_MATCHES = 50
@@ -69,7 +70,7 @@ class GrepSearchTool(BaseTool):
         for file_path in files:
             if len(matches) >= parsed.limit:
                 break
-            if any(part in _SKIP_DIRS for part in file_path.parts):
+            if any(part in _SKIP_DIRS or part.startswith(".venv") for part in file_path.parts):
                 continue
             if not file_path.is_file() or is_sensitive_path(file_path):
                 continue

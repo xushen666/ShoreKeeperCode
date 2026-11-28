@@ -112,17 +112,25 @@ async def test_knowledge_ipc_reads_explicit_historical_session(tmp_path: Path, f
         assert sessions.read_meta(sid).project_history_start == 0
         request = {"action": "history", "session_id": sid, "query": "SQLite",
                    "history_session_ids": [session.id], "limit": 5}
-        with pytest.raises(IpcError, match="授权"):
-            await client.send_command("knowledge.manage", request)
-        status = await client.send_command("knowledge.manage", {"action": "status", "session_id": sid})
-        await client.send_command("knowledge.manage", {
-            "action": "authorize", "session_id": sid, "project": True, "recipient": status["recipient"],
-        })
         result = await client.send_command("knowledge.manage", request)
         source, = result["items"]
         assert (source["session_id"], source["run_id"], source["content"]) == (
             session.id, "after-binding", "SQLite 归属后问题",
         )
+        status = await client.send_command("knowledge.manage", {"action": "status", "session_id": sid})
+        assert status["project"] and status["personal"]
+        await client.send_command("knowledge.manage", {
+            "action": "authorize", "session_id": sid, "project": False,
+            "personal": False, "important": False, "recipient": status["recipient"],
+        })
+        with pytest.raises(IpcError, match="授权"):
+            await client.send_command("knowledge.manage", request)
+        await client.send_command("knowledge.manage", {
+            "action": "authorize", "session_id": sid, "project": True,
+            "personal": True, "recipient": status["recipient"],
+        })
+        restored = await client.send_command("knowledge.manage", request)
+        assert len(restored["items"]) == 1
 
 
 # 功能：验证授权和记忆持久化、项目隔离、引用失效以及 IPC 诊断保护
@@ -134,7 +142,7 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
         session = await client.send_command("session.create", {"workspace_id": first})
         sid = session["session_id"]
         status = await client.send_command("knowledge.manage", {"action": "status", "session_id": sid})
-        assert not status["project"] and not status["personal"]
+        assert status["project"] and status["personal"]
         assert not status["automation"]["enabled"]
         with pytest.raises(IpcError, match="接收端"):
             await client.send_command("knowledge.manage", {
@@ -142,7 +150,7 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
             })
         await client.send_command("knowledge.manage", {
             "action": "authorize", "session_id": sid, "project": True,
-            "recipient": status["recipient"],
+            "personal": False, "recipient": status["recipient"],
         })
         result = await client.send_command("knowledge.manage", {
             "action": "save", "session_id": sid, "content": "orion s8-ipc-only-7291",

@@ -5,11 +5,11 @@
   "failed": 0,
   "pass_rate": 1.0,
   "fault_breakdown": {},
-  "total_tool_calls": 17,
-  "total_input_tokens": 100000,
-  "total_output_tokens": 20000,
-  "estimated_cost_usd": 0.6,
-  "total_latency_ms": 9821,
+  "total_tool_calls": 18,
+  "total_input_tokens": 0,
+  "total_output_tokens": 0,
+  "estimated_cost_usd": 0.0,
+  "total_latency_ms": 10884,
   "cases": [
     {
       "case_id": "MEM-01",
@@ -18,7 +18,7 @@
       "passed": true,
       "detail": "四项写入门禁拦截与放行",
       "tool_calls": 0,
-      "latency_ms": 0,
+      "latency_ms": 16,
       "fault_layer": null
     },
     {
@@ -28,7 +28,7 @@
       "passed": true,
       "detail": "情景召回数量=1",
       "tool_calls": 0,
-      "latency_ms": 45,
+      "latency_ms": 46,
       "fault_layer": null
     },
     {
@@ -38,7 +38,7 @@
       "passed": true,
       "detail": "Profile原地合并与冲突待审",
       "tool_calls": 0,
-      "latency_ms": 16,
+      "latency_ms": 14,
       "fault_layer": null
     },
     {
@@ -58,7 +58,7 @@
       "passed": true,
       "detail": "SessionState更新与非破坏性检查点",
       "tool_calls": 0,
-      "latency_ms": 15,
+      "latency_ms": 16,
       "fault_layer": null
     },
     {
@@ -68,7 +68,7 @@
       "passed": true,
       "detail": "中文Token估算与旧工具输出卸荷",
       "tool_calls": 0,
-      "latency_ms": 0,
+      "latency_ms": 14,
       "fault_layer": null
     },
     {
@@ -78,7 +78,7 @@
       "passed": true,
       "detail": "Markdown层级面包屑与表格完整分块",
       "tool_calls": 0,
-      "latency_ms": 687,
+      "latency_ms": 735,
       "fault_layer": null
     },
     {
@@ -88,7 +88,7 @@
       "passed": true,
       "detail": "外部API检索与重排命中=2",
       "tool_calls": 0,
-      "latency_ms": 2062,
+      "latency_ms": 2953,
       "fault_layer": null
     },
     {
@@ -118,7 +118,7 @@
       "passed": true,
       "detail": "自修复后状态=success, calls=3",
       "tool_calls": 1,
-      "latency_ms": 6670,
+      "latency_ms": 6702,
       "fault_layer": null
     },
     {
@@ -128,7 +128,7 @@
       "passed": true,
       "detail": "空结果语义包装正确",
       "tool_calls": 0,
-      "latency_ms": 0,
+      "latency_ms": 16,
       "fault_layer": null
     },
     {
@@ -194,11 +194,11 @@
     {
       "case_id": "GRD-07",
       "group": "guard",
-      "description": "美元成本上限硬熔断",
+      "description": "子Agent失败零重试拦截",
       "passed": true,
-      "detail": "美元成本上限硬熔断",
-      "tool_calls": 0,
-      "latency_ms": 0,
+      "detail": "子Agent步数耗尽零重试拦截",
+      "tool_calls": 1,
+      "latency_ms": 31,
       "fault_layer": null
     },
     {
@@ -208,7 +208,7 @@
       "passed": true,
       "detail": "Run 级超时硬终止与故障定层",
       "tool_calls": 0,
-      "latency_ms": 79,
+      "latency_ms": 77,
       "fault_layer": "model"
     },
     {
@@ -218,7 +218,7 @@
       "passed": true,
       "detail": "文件工具检索与行号证据",
       "tool_calls": 3,
-      "latency_ms": 0,
+      "latency_ms": 16,
       "fault_layer": null
     },
     {
@@ -238,7 +238,7 @@
       "passed": true,
       "detail": "代码沙箱剥离环境凭证",
       "tool_calls": 1,
-      "latency_ms": 63,
+      "latency_ms": 78,
       "fault_layer": null
     },
     {
@@ -258,7 +258,7 @@
       "passed": true,
       "detail": "危险工具审批超时拒绝且零副作用",
       "tool_calls": 1,
-      "latency_ms": 109,
+      "latency_ms": 110,
       "fault_layer": null
     },
     {
@@ -278,7 +278,7 @@
       "passed": true,
       "detail": "敏感文件硬性拦截与示例文件豁免",
       "tool_calls": 2,
-      "latency_ms": 15,
+      "latency_ms": 0,
       "fault_layer": null
     },
     {

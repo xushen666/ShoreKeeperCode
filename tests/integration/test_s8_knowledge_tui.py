@@ -333,8 +333,10 @@ async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: i
             assert await pilot.click("#knowledge-settings")
             recipient = app.screen.query_one("#knowledge-recipient", Static)
             await _wait_for(pilot, lambda: "模型接收端" in str(recipient.content))
-            assert await pilot.click("#knowledge-auth-project")
-            assert app.screen.query_one("#knowledge-auth-project", Checkbox).value
+            proj_box = app.screen.query_one("#knowledge-auth-project", Checkbox)
+            if not proj_box.value:
+                assert await pilot.click("#knowledge-auth-project")
+            assert proj_box.value
             assert await pilot.click("#knowledge-authorize")
             await _wait_for(pilot, lambda: "会话授权已保存" in str(feedback.content))
             await pilot.press("escape")

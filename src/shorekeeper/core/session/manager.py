@@ -299,9 +299,6 @@ class SessionManager:
             tool_whitelist=skill.allowed_tools if skill else None,
         )
 
-        run_cost = getattr(outcome, "cost_usd", 0.0)
-        if isinstance(run_cost, (int, float)) and run_cost > 0:
-            session.spent_cost_usd = round(session.spent_cost_usd + float(run_cost), 8)
         session.updated_at = _now()
         if session.mode == "one_shot":
             session.status = "closed"

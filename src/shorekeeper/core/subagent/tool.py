@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from shorekeeper.core.agents.loader import AgentProfile, AgentProfileLoader
 from shorekeeper.core.bus.events import SubagentFinishedEvent, SubagentStartedEvent
-from shorekeeper.core.compact.budget import RunBudgetTracker
 from shorekeeper.core.context import ExecutionContext
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.events.writer import EventWriter
@@ -155,7 +154,6 @@ class SpawnAgentTool(BaseTool):
         project_context: str = "",
         root_goal: str = "",
         budget: SubagentBudget | None = None,
-        budget_tracker: RunBudgetTracker | None = None,
     ) -> None:
         self._provider = provider
         self._parent_bus = parent_bus
@@ -174,7 +172,6 @@ class SpawnAgentTool(BaseTool):
         self._project_context = project_context
         self._root_goal = root_goal
         self._budget = budget or SubagentBudget()
-        self._budget_tracker = budget_tracker
         self._semaphore = asyncio.Semaphore(self._budget.max_concurrency)
         self._spawn_count = 0
         self._refresh_tool_metadata()
@@ -303,7 +300,6 @@ class SpawnAgentTool(BaseTool):
             permission_manager=self._permission_manager,
             session_id=self._session_id,
             evidence=child_evidence,
-            budget_tracker=self._budget_tracker,
         )
 
         self._spawn_count += 1
@@ -369,7 +365,7 @@ class SpawnAgentTool(BaseTool):
         return ToolResult(
             content=truncate_subagent_output(err_text, self._budget.max_return_chars),
             is_error=True,
-            error_type="runtime_error",
+            error_type="deterministic_error",
         )
 
     # 后台任务协程：受并发信号量约束运行 loop、关闭临时客户端并发布完成事件
@@ -458,7 +454,6 @@ class SpawnAgentTool(BaseTool):
                     project_context=self._project_context,
                     root_goal=self._root_goal,
                     budget=self._budget,
-                    budget_tracker=self._budget_tracker,
                 )
             )
             registry.register(

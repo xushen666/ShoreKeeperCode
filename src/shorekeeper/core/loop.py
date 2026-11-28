@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 
 from shorekeeper.core.bus.events import LlmTokenEvent, StepFinishedEvent, StepStartedEvent
-from shorekeeper.core.compact.budget import RunBudgetTracker, offload_old_tool_results
+from shorekeeper.core.compact.budget import offload_old_tool_results
 from shorekeeper.core.context import ExecutionContext
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.evidence import (
@@ -52,7 +52,6 @@ class AgentLoop:
         session_id: str = "",
         evidence: EvidenceRun | None = None,
         guard: ToolRuntimeGuard | None = None,
-        budget_tracker: RunBudgetTracker | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -63,7 +62,6 @@ class AgentLoop:
         self._session_id = session_id
         self._evidence = evidence
         self._guard = guard or ToolRuntimeGuard()
-        self._budget_tracker = budget_tracker
 
     # 驱动 plan→act→observe 循环，接入工具守卫、旧输出卸荷、非破坏性压缩和 1 次引用自修复
     async def run(self, context: ExecutionContext) -> None:
@@ -85,12 +83,6 @@ class AgentLoop:
             model_bus.subscribe(collect)
 
         while not context.is_done():
-            if self._budget_tracker is not None:
-                pre_exceeded = self._budget_tracker.check_exceeded()
-                if pre_exceeded is not None:
-                    context.mark_failed(pre_exceeded)
-                    break
-
             context.step += 1
             await self._bus.publish(
                 StepStartedEvent(run_id=context.run_id, step=context.step, ts=_now())
@@ -131,25 +123,6 @@ class AgentLoop:
                 else:
                     log.exception("LLM call failed run_id=%s step=%d", context.run_id, context.step)
                 context.mark_failed("llm_error")
-                break
-
-            budget_exceeded: str | None = None
-            if self._budget_tracker is not None and response.usage is not None:
-                model_id = str(getattr(self._provider, "model_name", "claude-sonnet-4-6"))
-                self._budget_tracker.record_usage(model_id, response.usage)
-                budget_exceeded = self._budget_tracker.check_exceeded()
-
-            if budget_exceeded is not None:
-                text_blocks: list[dict[str, object]] = list(response.thinking_blocks)
-                if response.text:
-                    text_blocks.append({"type": "text", "text": response.text})
-                    context.result = response.text
-                if text_blocks:
-                    live.add_assistant_message(text_blocks)
-                context.mark_failed(budget_exceeded)
-                await self._bus.publish(
-                    StepFinishedEvent(run_id=context.run_id, step=context.step, ts=_now())
-                )
                 break
 
             # [observe] append assistant content blocks to context
@@ -196,24 +169,6 @@ class AgentLoop:
                             "请停止继续试错，直接整理已核实信息作答或向用户说明缺失项。"
                         ),
                     })
-                if (
-                    self._budget_tracker is not None
-                    and self._budget_tracker.should_warn()
-                    and context.step < context.max_steps
-                ):
-                    warn_text = (
-                        "[Budget Warning] >=80% of run/session budget consumed. "
-                        "Converge now and provide your final answer without unnecessary tool calls."
-                    )
-                    last_msg = live.messages[-1] if live.messages else None
-                    if (
-                        last_msg is not None
-                        and last_msg.get("role") == "user"
-                        and isinstance(last_msg.get("content"), list)
-                    ):
-                        last_msg["content"].append({"type": "text", "text": warn_text})
-                    else:
-                        live.messages.append({"role": "user", "content": warn_text})
             elif response.stop_reason == "max_tokens" and response.tool_calls:
                 for tc in response.tool_calls:
                     live.add_tool_result(

@@ -1,6 +1,6 @@
 # ShoreKeeperCode Operations Runbook
 
-Production operations, fault diagnosis, cost governance, and security policy management for `sk` / `sk-core`.
+Production operations, fault diagnosis, timeouts, and security policy management for `sk` / `sk-core`.
 
 ## 1. Daemon Lifecycle & Health Checks
 
@@ -22,13 +22,13 @@ flowchart LR
     RunFail --> Retrieval["retrieval: index unavailable / embed API"]
     RunFail --> Tool["tool: schema / SQL / permission_denied / circuit_open"]
     RunFail --> Model["model: llm_error / run_timeout / max_steps / citation"]
-    RunFail --> State["state: cost_budget_exceeded / token_budget_exceeded / session conflict"]
+    RunFail --> State["state: session conflict / revision mismatch"]
 ```
 
 Useful trace commands:
 
 ```bash
-# Summarize first fault layer, latency, tokens, and USD cost for one run
+# Summarize first fault layer, latency, tokens, and estimated USD cost for one run
 sk trace <run_id> --summary
 
 # Stream live records formatted in terminal color
@@ -41,30 +41,19 @@ sk trace <run_id> --layer llm
 sk trace <run_id> --raw | jq 'select(.fault_layer != null)'
 ```
 
-## 3. Budget & Timeout Governance
+## 3. Memory Authorization, Subagents & Timeouts
 
-Cost and latency limits are enforced uniformly across root runs and spawned subagents via `RunBudgetTracker`:
-
-- `budget.max_cost_usd` (`SK_MAX_COST_USD`, default `1.0`): Hard per-run USD cap.
-- `budget.session_max_cost_usd` (`SK_SESSION_MAX_COST_USD`, default `5.0`): Persistent cumulative cap stored in session `meta.json` (`spent_cost_usd`).
-- `budget.max_total_tokens` (`SK_MAX_TOTAL_TOKENS`, default `200000`): Hard per-run token cap.
-- `budget.warn_ratio` (`SK_BUDGET_WARN_RATIO`, default `0.8`): Single-fire convergence instruction injected into context at 80% consumption.
-- `budget.run_timeout_s` (`SK_RUN_TIMEOUT_S`, default `300`): Whole-run wall-clock timeout via `asyncio.timeout`, failing cleanly with `reason="run_timeout"`.
-
-For custom enterprise/local model pricing, add `[budget.pricing]` to `config.toml`:
-
-```toml
-[budget.pricing]
-"deepseek-chat" = [0.27, 1.10]
-"my-private-model" = [0.0, 0.0]
-```
+- **Default Memory Authorization**: All sessions automatically enable `personal` memory + important memory preloading; project-bound sessions also enable `project` memory automatically. Users can toggle scopes at any time in `/knowledge`.
+- **Unbounded Cost for Long Tasks**: No artificial USD or total-token hard caps interrupt long-running tasks. Token usage and estimated USD cost remain tracked passively in `LlmUsageEvent`, `RunFinishedEvent`, TUI telemetry, and `sk trace --summary`.
+- **Optional Run Timeout**: `agent.run_timeout_s` (`SK_RUN_TIMEOUT_S`, default `0` = unlimited) can be set to enforce a wall-clock timeout via `asyncio.timeout` (failing cleanly with `reason="run_timeout"`), alongside `llm.timeout_s` (`90s`) for per-request HTTP calls.
+- **No Duplicate Subagent Retries**: Exhausted child runs (`exceeded_max_steps`) return `error_type="deterministic_error"` so `invoke_tool` never re-runs the full subagent tree repeatedly.
 
 ## 4. Zero-Trust Permission Policy
 
 1. **Unbypassable Sensitive File Guard**: `.env`, `.env.local`, `.env.production`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `.aws/credentials`, and `.ssh/*` are denied across `read_file`, `write_file`, `db_*`, `grep_search`, `glob_files`, and `bash` (even if `ToolPolicy(default=ALLOW)` is set). Template files (`.env.example`, `.env.sample`, `.env.template`) remain readable.
 2. **Destructive Shell Hard-Deny**: Commands matching `DEFAULT_BASH_DENY_PATTERNS` (`rm -rf /`, `rm -rf ~`, `sudo`, `mkfs`, `curl ... | sh`, fork bombs) and `[permission].bash_deny_patterns` are always denied before evaluation.
 3. **Human Approval & Persistence**: Tools requiring approval (`bash`, `write_file`, `code_exec`, outside-cwd shell commands, and `McpTool(requires_approval=True)`) block until confirmed via TUI modal or `--approval-mode interactive`. Persistent `always` decisions are saved in `~/.shorekeeper/policy.toml`.
-4. **Headless Automation**: `sk run` defaults to `--approval-mode deny` (fail-closed on any `ASK` tool). Use `--approval-mode read-only` for PR reviews or `--approval-mode interactive` in trusted local shells.
+4. **One-Shot CLI Safety (`sk run`)**: `sk run` defaults to `--approval-mode deny` (fail-closed on any `ASK` tool). Use `--approval-mode read-only` for PR reviews or `--approval-mode interactive` in trusted local shells.
 
 ## 5. Logging & Secret Hygiene
 

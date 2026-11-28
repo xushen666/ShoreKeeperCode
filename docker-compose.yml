@@ -14,10 +14,7 @@ services:
       SK_HOST: 0.0.0.0
       SK_PORT: 7437
       SK_LOG_FORMAT: ${SK_LOG_FORMAT:-json}
-      SK_MAX_COST_USD: ${SK_MAX_COST_USD:-1.0}
-      SK_SESSION_MAX_COST_USD: ${SK_SESSION_MAX_COST_USD:-5.0}
-      SK_MAX_TOTAL_TOKENS: ${SK_MAX_TOTAL_TOKENS:-200000}
-      SK_RUN_TIMEOUT_S: ${SK_RUN_TIMEOUT_S:-300}
+      SK_RUN_TIMEOUT_S: ${SK_RUN_TIMEOUT_S:-0}
     volumes:
       - sk_data:/home/sk/.shorekeeper
       - .:/workspace

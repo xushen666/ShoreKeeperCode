@@ -18,7 +18,6 @@ class Session:
     run_ids: list[str] = field(default_factory=list)
     workspace_id: str | None = None
     project_history_start: int | None = None
-    spent_cost_usd: float = 0.0
 
     # 将 Session 转为可写入 meta.json 的普通 dict
     def to_dict(self) -> dict[str, Any]:
@@ -34,8 +33,6 @@ class Session:
         }
         if self.project_history_start is not None:
             data["project_history_start"] = self.project_history_start
-        if self.spent_cost_usd > 0:
-            data["spent_cost_usd"] = round(self.spent_cost_usd, 8)
         return data
 
     # 从 meta.json 的 dict 还原 Session 对象
@@ -51,9 +48,6 @@ class Session:
             or not 0 <= history_start <= len(run_ids)
         ):
             raise ValueError("会话的项目历史起点无效")
-        raw_cost = data.get("spent_cost_usd", 0.0)
-        if isinstance(raw_cost, bool) or not isinstance(raw_cost, (int, float)) or raw_cost < 0:
-            raise ValueError("会话累计成本无效")
         return cls(
             id=str(data["id"]),
             mode=data["mode"],
@@ -64,5 +58,4 @@ class Session:
             run_ids=run_ids,
             workspace_id=workspace_id,
             project_history_start=history_start,
-            spent_cost_usd=float(raw_cost),
         )

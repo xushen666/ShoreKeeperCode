@@ -65,9 +65,22 @@ class KnowledgeService:
         self.worker = worker
         self.recipient = recipient
 
+    # 为未显式配置过权限的新/已有会话自动启用个人记忆（有项目时一并启用项目记忆）与重要记忆预加载
+    def ensure_default_access(self, session_id: str, workspace_id: str | None) -> SessionAccess:
+        if not self._access.has_record(session_id, workspace_id, self.recipient):
+            return self._access.configure(
+                session_id,
+                workspace_id,
+                self.recipient,
+                project=(workspace_id is not None),
+                personal=True,
+                important=True,
+            )
+        return self._access.read(session_id, workspace_id, self.recipient)
+
     # 只为明确授权且范围当前有效的会话运行创建证据状态
     def evidence(self, session: Session) -> EvidenceRun | None:
-        grant = self._access.read(session.id, session.workspace_id, self.recipient)
+        grant = self.ensure_default_access(session.id, session.workspace_id)
         if not grant.scopes:
             return None
         return EvidenceRun(
@@ -77,7 +90,7 @@ class KnowledgeService:
 
     # 为已授权会话构建精简核心记忆注入视图（Profile + 规则 + 主题目录）
     def core_context(self, session: Session) -> str:
-        grant = self._access.read(session.id, session.workspace_id, self.recipient)
+        grant = self.ensure_default_access(session.id, session.workspace_id)
         if not grant.scopes:
             return ""
         return self._memory.build_core_context(grant)
@@ -163,7 +176,7 @@ class KnowledgeService:
         self, session_id: str | None, workspace_id: str | None,
     ) -> KnowledgeManageResult:
         grant = (
-            self._access.read(session_id, workspace_id, self.recipient)
+            self.ensure_default_access(session_id, workspace_id)
             if session_id else SessionAccess()
         )
         return KnowledgeManageResult(
@@ -201,7 +214,7 @@ class KnowledgeService:
             if cmd.scope != "project":
                 raise StoreError("会话历史查询需要项目范围")
             session_id = _required(cmd.session_id, "发起查询的会话")
-            grant = self._access.read(session_id, scope, self.recipient)
+            grant = self.ensure_default_access(session_id, scope)
             if scope not in grant.scopes:
                 raise StoreError("请授权当前会话访问本项目历史")
             history_access = TranscriptAccess(session_id, self.recipient, grant)

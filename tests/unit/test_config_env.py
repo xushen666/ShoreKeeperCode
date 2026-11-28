@@ -140,19 +140,18 @@ def test_llm_budget_env_and_json_logging(tmp_path: Path, monkeypatch: pytest.Mon
     fake_home = tmp_path / "home"
     global_env = fake_home / ".shorekeeper" / ".env"
     global_env.parent.mkdir(parents=True)
-    _write_env(global_env, "SK_LLM_PROVIDER=anthropic\nSK_MAX_COST_USD=2.5\n")
+    _write_env(global_env, "SK_LLM_PROVIDER=anthropic\nSK_RUN_TIMEOUT_S=120\n")
 
     proj_env = tmp_path / ".shorekeeper" / ".env"
     proj_env.parent.mkdir(parents=True)
     _write_env(proj_env, "SK_LLM_PROVIDER=openai_compatible\nSK_LLM_DEFAULT_MODEL=gpt-4o-mini\n")
 
-    _write_env(tmp_path / ".env", "SK_MAX_COST_USD=0.75\n")
+    _write_env(tmp_path / ".env", "SK_RUN_TIMEOUT_S=45.5\n")
 
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("USERPROFILE", str(fake_home))
     for key in (
-        "SK_CONFIG", "SK_LLM_PROVIDER", "SK_LLM_DEFAULT_MODEL",
-        "SK_MAX_COST_USD", "SK_SESSION_MAX_COST_USD", "SK_RUN_TIMEOUT_S",
+        "SK_CONFIG", "SK_LLM_PROVIDER", "SK_LLM_DEFAULT_MODEL", "SK_RUN_TIMEOUT_S",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
@@ -160,7 +159,7 @@ def test_llm_budget_env_and_json_logging(tmp_path: Path, monkeypatch: pytest.Mon
     cfg = get_config()
     assert cfg.llm.provider == "openai_compatible"
     assert cfg.llm.default_model == "gpt-4o-mini"
-    assert cfg.budget.max_cost_usd == 0.75
+    assert cfg.agent.run_timeout_s == 45.5
 
     cfg.logging.file = ""
     cfg.logging.format = "json"

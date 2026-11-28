@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from shorekeeper.core.bus.events import RunFinishedEvent, RunStartedEvent
-from shorekeeper.core.compact.budget import RunBudgetTracker
+from pydantic import BaseModel
+
+from shorekeeper.core.bus.events import LlmUsageEvent, RunFinishedEvent, RunStartedEvent
 from shorekeeper.core.compact.compactor import Compactor
 from shorekeeper.core.config import ShoreKeeperConfig
 from shorekeeper.core.context import ExecutionContext
@@ -130,7 +131,6 @@ class AgentRunner:
         global_context: str = "",
         project_context: str = "",
         root_goal: str = "",
-        budget_tracker: RunBudgetTracker | None = None,
     ) -> ToolRegistry:
         registry = ToolRegistry(tool_whitelist)
         for tool in [
@@ -175,7 +175,6 @@ class AgentRunner:
                     global_context=global_context,
                     project_context=project_context,
                     root_goal=root_goal,
-                    budget_tracker=budget_tracker,
                 )
             )
             registry.register(AgentResultTool(self._task_registry))
@@ -261,16 +260,23 @@ class AgentRunner:
             cancelled = False
             owned_provider: Any = None
             evidence = None
-            budget_tracker = RunBudgetTracker(
-                max_cost_usd=self._config.budget.max_cost_usd,
-                session_max_cost_usd=(
-                    self._config.budget.session_max_cost_usd if session is not None else 0.0
-                ),
-                session_base_cost_usd=session.spent_cost_usd if session is not None else 0.0,
-                max_total_tokens=self._config.budget.max_total_tokens,
-                warn_ratio=self._config.budget.warn_ratio,
-                pricing=dict(self._config.budget.pricing),
-            )
+            total_input_tokens = 0
+            total_output_tokens = 0
+            total_cost_usd = 0.0
+
+            # 被动汇总本轮及子 Agent 的 token 与估算费用，仅作遥测记录，不设硬性截断
+            async def _track_usage(event: BaseModel) -> None:
+                nonlocal total_input_tokens, total_output_tokens, total_cost_usd
+                if isinstance(event, LlmUsageEvent):
+                    total_input_tokens += (
+                        event.input_tokens
+                        + event.cache_read_input_tokens
+                        + event.cache_creation_input_tokens
+                    )
+                    total_output_tokens += event.output_tokens
+                    total_cost_usd = round(total_cost_usd + event.cost_usd, 8)
+
+            bus.subscribe(_track_usage)
             session_id_str = session.id if session is not None else ""
             if self._permission_manager is not None and approval_mode != "default":
                 self._permission_manager.set_session_approval_mode(session_id_str, approval_mode)
@@ -281,11 +287,11 @@ class AgentRunner:
                         if self._knowledge is not None and session is not None else None
                     )
                     provider: LLMProvider
-                    if evidence:
+                    if self._provider is not None:
+                        provider = self._provider
+                    elif evidence:
                         owned_provider = create_llm_provider(self._config.llm, private=True)
                         provider = owned_provider
-                    elif self._provider is not None:
-                        provider = self._provider
                     else:
                         owned_provider = create_llm_provider(self._config.llm)
                         provider = owned_provider
@@ -348,7 +354,6 @@ class AgentRunner:
                     global_context=global_ctx,
                     project_context=project_ctx,
                     root_goal=goal,
-                    budget_tracker=budget_tracker,
                 )
                 if evidence:
                     registry.register(MemorySearchTool(evidence))
@@ -369,15 +374,14 @@ class AgentRunner:
                     compact_threshold=self._config.compaction.auto_threshold,
                     session_id=session_id_str,
                     evidence=evidence,
-                    budget_tracker=budget_tracker,
                 )
-                run_timeout = self._config.budget.run_timeout_s
+                run_timeout = self._config.agent.run_timeout_s
                 async with asyncio.timeout(run_timeout if run_timeout > 0 else None):
                     await loop.run(context)
             except TimeoutError:
                 logging.getLogger(__name__).warning(
                     "agent run timed out run_id=%s timeout_s=%.1f",
-                    run_id, self._config.budget.run_timeout_s,
+                    run_id, self._config.agent.run_timeout_s,
                 )
                 context.mark_failed("run_timeout")
             except asyncio.CancelledError:
@@ -406,9 +410,9 @@ class AgentRunner:
                     reason=context.reason,
                     steps=context.step,
                     ts=_now(),
-                    input_tokens=budget_tracker.input_tokens,
-                    output_tokens=budget_tracker.output_tokens,
-                    cost_usd=budget_tracker.cost_usd,
+                    input_tokens=total_input_tokens,
+                    output_tokens=total_output_tokens,
+                    cost_usd=total_cost_usd,
                 )
             )
 
@@ -423,7 +427,7 @@ class AgentRunner:
             result=context.result,
             reason=context.reason,
             personal_evidence=bool(evidence and evidence.allows_personal),
-            input_tokens=budget_tracker.input_tokens,
-            output_tokens=budget_tracker.output_tokens,
-            cost_usd=budget_tracker.cost_usd,
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            cost_usd=total_cost_usd,
         )

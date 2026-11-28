@@ -35,7 +35,6 @@ def main() -> None:
     init_parser.add_argument("--model", help="Default LLM model name")
     init_parser.add_argument("--base-url", help="Custom OpenAI/Anthropic compatible base URL")
     init_parser.add_argument("--api-key", help="API key to save into .env")
-    init_parser.add_argument("--max-cost-usd", type=float, help="Per-run hard USD budget cap")
     init_parser.add_argument(
         "--non-interactive", action="store_true", help="Skip interactive prompts",
     )
@@ -107,7 +106,6 @@ def main() -> None:
             model=args.model,
             base_url=args.base_url,
             api_key=args.api_key,
-            max_cost_usd=args.max_cost_usd,
             non_interactive=args.non_interactive,
         )
         return

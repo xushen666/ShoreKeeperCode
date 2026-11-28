@@ -14,12 +14,10 @@ import httpx
 from shorekeeper.core.access import AccessStore
 from shorekeeper.core.citation_verifier import extract_citations
 from shorekeeper.core.compact.budget import (
-    RunBudgetTracker,
     estimate_tokens,
     offload_old_tool_results,
 )
-from shorekeeper.core.config import BudgetConfig, ShoreKeeperConfig
-from shorekeeper.core.context import ExecutionContext
+from shorekeeper.core.config import AgentConfig, ShoreKeeperConfig
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.evidence import EvidenceRun
 from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
@@ -42,12 +40,13 @@ from shorekeeper.core.runner import AgentRunner
 from shorekeeper.core.session.state import SessionStateStore
 from shorekeeper.core.session.store import SessionStore
 from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
+from shorekeeper.core.subagent.tool import SpawnAgentTool
 from shorekeeper.core.tools.base import BaseTool, ToolResult
 from shorekeeper.core.tools.builtin.code_exec import CodeExecTool
 from shorekeeper.core.tools.builtin.db_tools import DbQueryTool, DbSchemaTool
 from shorekeeper.core.tools.builtin.glob_files import GlobFilesTool
 from shorekeeper.core.tools.builtin.grep_search import GrepSearchTool
-from shorekeeper.core.tools.builtin.list_dir import ListDirTool
 from shorekeeper.core.tools.builtin.read_file import ReadFileTool
 from shorekeeper.core.tools.guard import ToolRuntimeGuard, wrap_empty_result
 from shorekeeper.core.tools.invocation import invoke_tool
@@ -569,11 +568,11 @@ async def _eval_trace_fault_layers(root: Path) -> EvalCaseOutcome:
     return EvalCaseOutcome("SEC-06", "tools_safety", ok, "五层故障归类准确")
 
 
-# GRD-07：验证单次 Run 美元成本触及上限时触发硬熔断并中止工具执行。
-async def _eval_guard_cost_budget_cap(root: Path) -> EvalCaseOutcome:
+# GRD-07：验证子 Agent 耗尽步数失败返回 deterministic_error，不会被 invoke_tool 重复重跑。
+async def _eval_guard_subagent_no_retry(root: Path) -> EvalCaseOutcome:
     calls = 0
 
-    class _ExpensiveProvider:
+    class _ExhaustingChildProvider:
         model_name = "claude-sonnet-4-6"
 
         async def chat(
@@ -590,32 +589,40 @@ async def _eval_guard_cost_budget_cap(root: Path) -> EvalCaseOutcome:
             calls += 1
             return LlmResponse(
                 stop_reason="tool_use",
-                tool_calls=[ToolCallBlock(id="c1", name="list_dir", input={"path": "."})],
-                text="working",
-                usage=UsageStats(input_tokens=100_000, output_tokens=20_000),
+                tool_calls=[ToolCallBlock(id=f"c{calls}", name="read_file", input={"path": "x.txt"})],
             )
 
+    (root / "x.txt").write_text("hi\n", encoding="utf-8")
+    bus = EventBus()
     reg = ToolRegistry()
-    reg.register(ListDirTool(root))
-    tracker = RunBudgetTracker(max_cost_usd=0.50, session_max_cost_usd=0.0, max_total_tokens=0)
-    loop = AgentLoop(_ExpensiveProvider(), reg, EventBus(), budget_tracker=tracker)
-    ctx = ExecutionContext(
-        run_id="r-budget",
-        goal="expensive",
-        max_steps=5,
-        prefill_messages=[{"role": "user", "content": "hi"}],
+    reg.register(
+        SpawnAgentTool(
+            provider=_ExhaustingChildProvider(),
+            parent_bus=bus,
+            parent_run_id="r-parent",
+            permission_manager=None,
+            max_steps=1,
+            task_registry=BackgroundTaskRegistry(),
+            runs_dir=root / "runs",
+            session_id="s-sub",
+            workspace_root=root,
+        )
     )
-    await loop.run(ctx)
-    ok = (
-        calls == 1
-        and ctx.status == "failed"
-        and ctx.reason == "cost_budget_exceeded"
-        and tracker.cost_usd >= 0.50
+    res = await invoke_tool(
+        reg,
+        ToolCallBlock(
+            id="sp1",
+            name="spawn_agent",
+            input={"description": "sub", "prompt": "read x"},
+        ),
+        bus,
+        "r-parent",
     )
-    return EvalCaseOutcome("GRD-07", "guard", ok, "美元成本上限硬熔断", input_tokens=tracker.input_tokens, output_tokens=tracker.output_tokens)
+    ok = res.is_error and res.error_type == "deterministic_error" and calls == 1
+    return EvalCaseOutcome("GRD-07", "guard", ok, "子Agent步数耗尽零重试拦截", tool_calls=calls)
 
 
-# GRD-08：验证单次 Run 总超时 run_timeout_s 准确中止慢速模型调用并标定超时故障层。
+# GRD-08：验证单次 Run 可选超时 run_timeout_s 准确中止慢速模型调用并标定超时故障层。
 async def _eval_guard_run_timeout(root: Path) -> EvalCaseOutcome:
     class _SlowProvider:
         model_name = "claude-sonnet-4-6"
@@ -633,7 +640,7 @@ async def _eval_guard_run_timeout(root: Path) -> EvalCaseOutcome:
             await asyncio.sleep(0.5)
             return LlmResponse(stop_reason="end_turn", text="too late")
 
-    cfg = ShoreKeeperConfig(budget=BudgetConfig(run_timeout_s=0.05))
+    cfg = ShoreKeeperConfig(agent=AgentConfig(run_timeout_s=0.05))
     runner = AgentRunner(cfg, provider=_SlowProvider(), runs_dir=root / "runs")
     outcome = await runner.run_and_capture("slow task", workspace_root=root)
     fault = classify_fault_layer("run.finished", {"status": outcome.status, "reason": outcome.reason})
@@ -734,7 +741,7 @@ def build_fixed_cases() -> list[EvalCase]:
         EvalCase("GRD-04", "guard", "三种空结果语义区分", _eval_guard_empty_kinds),
         EvalCase("GRD-05", "guard", "相同参数重复调用拦截", _eval_guard_duplicate_loop),
         EvalCase("GRD-06", "guard", "近似重复搜索拦截", _eval_guard_near_duplicate_search),
-        EvalCase("GRD-07", "guard", "美元成本上限硬熔断", _eval_guard_cost_budget_cap),
+        EvalCase("GRD-07", "guard", "子Agent失败零重试拦截", _eval_guard_subagent_no_retry),
         EvalCase("GRD-08", "guard", "Run 级超时硬终止", _eval_guard_run_timeout),
         EvalCase("SEC-01", "tools_safety", "文件搜索与行号证据", _eval_tools_files),
         EvalCase("SEC-02", "tools_safety", "只读SQL与写操作拦截", _eval_tools_db_readonly),
