@@ -29,7 +29,7 @@ async def _ping_check(config: ShoreKeeperConfig) -> None:
 def _is_pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
-    if os.name == "nt":
+    if sys.platform == "win32":
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
@@ -69,7 +69,7 @@ def _running_pid() -> int | None:
 def _spawn_daemon_process() -> subprocess.Popen[bytes]:
     log_path = Path.home() / ".shorekeeper" / "logs" / "daemon-boot.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
+    if sys.platform == "win32":
         proc = subprocess.Popen(
             [sys.executable, "-m", "shorekeeper.core"],
             stdout=subprocess.DEVNULL,
@@ -167,7 +167,7 @@ async def _graceful_shutdown(config: ShoreKeeperConfig, *, wait_s: float = 3.0) 
 
 # 跨平台终止指定 PID 的进程
 def _terminate_pid(pid: int) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             stdout=subprocess.DEVNULL,

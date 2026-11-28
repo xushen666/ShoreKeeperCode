@@ -4,7 +4,7 @@
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-A **personal Coding + Knowledge AI Agent** engineered from scratch in Python/`asyncio`. It pairs a cross-platform daemon/TUI architecture with deterministic runtime guards, multi-provider LLM streaming (Anthropic & OpenAI-compatible), hybrid project/personal RAG memory, zero-trust tool permissions, hard USD/token cost ceilings, and a 5-layer fault trace.
+A **personal Coding + Knowledge AI Agent** built in Python/`asyncio`, refactored and extended for standalone production use. It pairs a cross-platform daemon/TUI architecture with deterministic runtime guards, multi-provider LLM streaming (Anthropic & OpenAI-compatible), hybrid project/personal RAG memory, zero-trust tool permissions, hard USD/token cost ceilings, and a 5-layer fault trace.
 
 ![ShoreKeeperCode TUI Workbench](docs/assets/tui-splash.svg)
 
@@ -154,3 +154,17 @@ make verify   # uv sync + ruff + mypy --strict + unit tests + protocol doc check
 4. **Approximate Fallback Token Costing**: If a third-party OpenAI-compatible server omits `stream_options.include_usage`, token counts and USD costs fall back to local CJK-aware estimation (`estimate_tokens`) and configurable `[budget.pricing]` rates.
 
 See [RUNBOOK.md](RUNBOOK.md) for operations and [WIRE_PROTOCOL.md](WIRE_PROTOCOL.md) for the JSON-RPC schema.
+
+---
+
+## 9. Acknowledgements & License Attribution
+
+ShoreKeeperCode is refactored and extended from **KamaClaude** (originally authored by **程序员Carl**) under the [MIT License](LICENSE).
+
+Key independent extensions and production hardening added by `xushen666`:
+
+- **Standalone Brand, CLI & Cross-Platform Daemon**: Full package/CLI migration (`sk` / `sk-core` / `sk-tui`), `sk init` setup wizard, Windows/POSIX detached daemon auto-launch, and `core.shutdown` graceful RPC termination.
+- **Dual-Protocol LLM Support**: Hardened `AnthropicProvider` with rate-limit/timeout retries alongside a new streaming `OpenAICompatibleProvider` supporting OpenAI, DeepSeek, OpenRouter, and local Ollama.
+- **Dual-Layer Cost & Timeout Ceilings**: Unified `RunBudgetTracker` shared across root runs and spawned subagents, 80% convergence prompt injection, 100% per-run/per-session USD & token circuit breakers, and `asyncio.timeout`-backed `run_timeout_s`.
+- **Zero-Trust Security & Headless Modes**: Non-bypassable sensitive-file hard-`DENY` (`.env`, private keys, cloud credentials), destructive `bash` command blocklist, enforced `McpTool.requires_approval`, and `--approval-mode {deny,interactive,read-only}`.
+- **Deployments, Evals & CI**: `Dockerfile`, `docker-compose.yml`, GitHub Actions CI & read-only PR review workflows, and expanded 28-case deterministic evaluation suite.

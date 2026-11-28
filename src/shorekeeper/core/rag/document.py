@@ -85,11 +85,14 @@ def read_document(
         raise StoreError("无法读取文档") from exc
     if not data or len(data) > _MAX_FILE_BYTES:
         raise StoreError("文档大小必须在 1 字节至 12 MiB 之间")
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NO_WINDOW
     try:
         result = subprocess.run(
             [sys.executable, "-m", "shorekeeper.core.rag.document", target.suffix.lower()],
             input=data, capture_output=True, timeout=_PARSE_TIMEOUT_SECONDS, check=False,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=creationflags,
         )
     except subprocess.TimeoutExpired as exc:
         raise StoreError("文档解析超过 25 秒") from exc
