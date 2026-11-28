@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.memory.access import AccessStore
-from kama_claude.core.memory.evidence import EvidenceError, EvidenceRun
-from kama_claude.core.memory.retrieval import ContextRetriever
-from kama_claude.core.memory.store import MemoryStore
+from shorekeeper.core.memory.access import AccessStore
+from shorekeeper.core.memory.evidence import EvidenceError, EvidenceRun
+from shorekeeper.core.memory.retrieval import ContextRetriever
+from shorekeeper.core.memory.store import MemoryStore
 
 
 # 功能：验证模型授权绑定会话、工作区和接收端，撤回后旧运行的授权失效

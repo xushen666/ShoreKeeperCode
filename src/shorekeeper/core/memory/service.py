@@ -1,0 +1,1 @@
+from shorekeeper.core.knowledge_service import KnowledgeService as KnowledgeService

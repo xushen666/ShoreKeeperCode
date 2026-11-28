@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from kama_claude.cli.commands.trace import summarize_run_trace
-from kama_claude.core.trace.record import TraceRecord, classify_fault_layer
+from shorekeeper.cli.commands.trace import summarize_run_trace
+from shorekeeper.core.trace.record import TraceRecord, classify_fault_layer
 from tests.evals.runner import run_deterministic_evals
 
 

@@ -3,11 +3,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.llm.types import LlmResponse, UsageStats
-from kama_claude.core.trace.provider import TracingProvider
-from kama_claude.core.trace.record import TraceRecord
-from kama_claude.core.trace.writer import TraceWriter
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.llm.types import LlmResponse, UsageStats
+from shorekeeper.core.trace.provider import TracingProvider
+from shorekeeper.core.trace.record import TraceRecord
+from shorekeeper.core.trace.writer import TraceWriter
 
 
 def _make_response(stop_reason: str = "end_turn") -> LlmResponse:

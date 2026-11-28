@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable
@@ -10,40 +11,48 @@ from typing import Any, Literal
 
 import httpx
 
-from kama_claude.core.access import AccessStore
-from kama_claude.core.citation_verifier import extract_citations
-from kama_claude.core.compact.budget import estimate_tokens, offload_old_tool_results
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.evidence import EvidenceRun
-from kama_claude.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
-from kama_claude.core.loop import AgentLoop
-from kama_claude.core.mcp.client import McpToolDef
-from kama_claude.core.mcp.tool import McpTool
-from kama_claude.core.memory.base import (
+from shorekeeper.core.access import AccessStore
+from shorekeeper.core.citation_verifier import extract_citations
+from shorekeeper.core.compact.budget import (
+    RunBudgetTracker,
+    estimate_tokens,
+    offload_old_tool_results,
+)
+from shorekeeper.core.config import BudgetConfig, ShoreKeeperConfig
+from shorekeeper.core.context import ExecutionContext
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.evidence import EvidenceRun
+from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
+from shorekeeper.core.loop import AgentLoop
+from shorekeeper.core.mcp.client import McpToolDef
+from shorekeeper.core.mcp.tool import McpTool
+from shorekeeper.core.memory.base import (
     WriteGateInput,
     check_write_gate,
 )
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.permissions.manager import PermissionManager
-from kama_claude.core.permissions.policy import PermissionDecision, evaluate
-from kama_claude.core.rag.pipeline import RAGPipeline
-from kama_claude.core.retrieval.base import IndexUnavailable
-from kama_claude.core.retrieval.embedding import HttpEmbeddingClient
-from kama_claude.core.retrieval.hybrid import HybridRetriever, QueryRewriter
-from kama_claude.core.retrieval.rerank import HttpRerankerClient
-from kama_claude.core.session.state import SessionStateStore
-from kama_claude.core.session.store import SessionStore
-from kama_claude.core.storage.sqlite_store import SQLiteStore
-from kama_claude.core.tools.base import BaseTool, ToolResult
-from kama_claude.core.tools.builtin.code_exec import CodeExecTool
-from kama_claude.core.tools.builtin.db_tools import DbQueryTool, DbSchemaTool
-from kama_claude.core.tools.builtin.glob_files import GlobFilesTool
-from kama_claude.core.tools.builtin.grep_search import GrepSearchTool
-from kama_claude.core.tools.builtin.read_file import ReadFileTool
-from kama_claude.core.tools.guard import ToolRuntimeGuard, wrap_empty_result
-from kama_claude.core.tools.invocation import invoke_tool
-from kama_claude.core.tools.registry import ToolRegistry
-from kama_claude.core.trace.record import classify_fault_layer
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.permissions.manager import PermissionManager
+from shorekeeper.core.permissions.policy import PermissionDecision, ToolPolicy, evaluate
+from shorekeeper.core.rag.pipeline import RAGPipeline
+from shorekeeper.core.retrieval.base import IndexUnavailable
+from shorekeeper.core.retrieval.embedding import HttpEmbeddingClient
+from shorekeeper.core.retrieval.hybrid import HybridRetriever, QueryRewriter
+from shorekeeper.core.retrieval.rerank import HttpRerankerClient
+from shorekeeper.core.runner import AgentRunner
+from shorekeeper.core.session.state import SessionStateStore
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.tools.base import BaseTool, ToolResult
+from shorekeeper.core.tools.builtin.code_exec import CodeExecTool
+from shorekeeper.core.tools.builtin.db_tools import DbQueryTool, DbSchemaTool
+from shorekeeper.core.tools.builtin.glob_files import GlobFilesTool
+from shorekeeper.core.tools.builtin.grep_search import GrepSearchTool
+from shorekeeper.core.tools.builtin.list_dir import ListDirTool
+from shorekeeper.core.tools.builtin.read_file import ReadFileTool
+from shorekeeper.core.tools.guard import ToolRuntimeGuard, wrap_empty_result
+from shorekeeper.core.tools.invocation import invoke_tool
+from shorekeeper.core.tools.registry import ToolRegistry
+from shorekeeper.core.trace.record import classify_fault_layer
 
 EvalGroup = Literal["memory", "rag", "guard", "tools_safety"]
 
@@ -290,8 +299,8 @@ async def _eval_rag_self_repair(root: Path) -> EvalCaseOutcome:
         LlmResponse(stop_reason="end_turn", text="默认超时是 30 秒 [E9]。", usage=UsageStats(20, 10)),
         LlmResponse(stop_reason="end_turn", text="默认超时是 30 秒 [E1]。", usage=UsageStats(25, 10)),
     ])
-    from kama_claude.core.context import ExecutionContext
-    from kama_claude.core.tools.builtin.rag_tool import KnowledgeSearchTool
+    from shorekeeper.core.context import ExecutionContext
+    from shorekeeper.core.tools.builtin.rag_tool import KnowledgeSearchTool
 
     reg = ToolRegistry()
     reg.register(KnowledgeSearchTool(evidence))
@@ -335,7 +344,7 @@ async def _eval_guard_no_retry_deterministic(root: Path) -> EvalCaseOutcome:
 
 # GRD-02：验证瞬时错误按退避策略重试并可恢复成功。
 async def _eval_guard_transient_retry(root: Path) -> EvalCaseOutcome:
-    import kama_claude.core.tools.invocation as inv_mod
+    import shorekeeper.core.tools.invocation as inv_mod
 
     old_base = inv_mod._RETRY_BASE_S
     inv_mod._RETRY_BASE_S = 0.0
@@ -359,7 +368,7 @@ async def _eval_guard_transient_retry(root: Path) -> EvalCaseOutcome:
 
 # GRD-03：验证单工具连续瞬时失败 3 次触发熔断器快速拒绝。
 async def _eval_guard_circuit_breaker(root: Path) -> EvalCaseOutcome:
-    import kama_claude.core.tools.invocation as inv_mod
+    import shorekeeper.core.tools.invocation as inv_mod
 
     old_base = inv_mod._RETRY_BASE_S
     inv_mod._RETRY_BASE_S = 0.0
@@ -525,7 +534,7 @@ async def _eval_tools_dangerous_approval(root: Path) -> EvalCaseOutcome:
     target = root / "protected.txt"
     target.write_text("safe", encoding="utf-8")
     reg = ToolRegistry()
-    from kama_claude.core.tools.builtin.write_file import WriteFileTool
+    from shorekeeper.core.tools.builtin.write_file import WriteFileTool
 
     reg.register(WriteFileTool(root))
     pm = PermissionManager(timeout_s=0.1)
@@ -560,7 +569,151 @@ async def _eval_trace_fault_layers(root: Path) -> EvalCaseOutcome:
     return EvalCaseOutcome("SEC-06", "tools_safety", ok, "五层故障归类准确")
 
 
-# 返回全量 24 条固定评测用例清单。
+# GRD-07：验证单次 Run 美元成本触及上限时触发硬熔断并中止工具执行。
+async def _eval_guard_cost_budget_cap(root: Path) -> EvalCaseOutcome:
+    calls = 0
+
+    class _ExpensiveProvider:
+        model_name = "claude-sonnet-4-6"
+
+        async def chat(
+            self,
+            messages: list[dict[str, object]],
+            tool_schemas: list[dict[str, object]],
+            bus: EventBus,
+            run_id: str,
+            *,
+            step: int = 0,
+            system: str | None = None,
+        ) -> LlmResponse:
+            nonlocal calls
+            calls += 1
+            return LlmResponse(
+                stop_reason="tool_use",
+                tool_calls=[ToolCallBlock(id="c1", name="list_dir", input={"path": "."})],
+                text="working",
+                usage=UsageStats(input_tokens=100_000, output_tokens=20_000),
+            )
+
+    reg = ToolRegistry()
+    reg.register(ListDirTool(root))
+    tracker = RunBudgetTracker(max_cost_usd=0.50, session_max_cost_usd=0.0, max_total_tokens=0)
+    loop = AgentLoop(_ExpensiveProvider(), reg, EventBus(), budget_tracker=tracker)
+    ctx = ExecutionContext(
+        run_id="r-budget",
+        goal="expensive",
+        max_steps=5,
+        prefill_messages=[{"role": "user", "content": "hi"}],
+    )
+    await loop.run(ctx)
+    ok = (
+        calls == 1
+        and ctx.status == "failed"
+        and ctx.reason == "cost_budget_exceeded"
+        and tracker.cost_usd >= 0.50
+    )
+    return EvalCaseOutcome("GRD-07", "guard", ok, "美元成本上限硬熔断", input_tokens=tracker.input_tokens, output_tokens=tracker.output_tokens)
+
+
+# GRD-08：验证单次 Run 总超时 run_timeout_s 准确中止慢速模型调用并标定超时故障层。
+async def _eval_guard_run_timeout(root: Path) -> EvalCaseOutcome:
+    class _SlowProvider:
+        model_name = "claude-sonnet-4-6"
+
+        async def chat(
+            self,
+            messages: list[dict[str, object]],
+            tool_schemas: list[dict[str, object]],
+            bus: EventBus,
+            run_id: str,
+            *,
+            step: int = 0,
+            system: str | None = None,
+        ) -> LlmResponse:
+            await asyncio.sleep(0.5)
+            return LlmResponse(stop_reason="end_turn", text="too late")
+
+    cfg = ShoreKeeperConfig(budget=BudgetConfig(run_timeout_s=0.05))
+    runner = AgentRunner(cfg, provider=_SlowProvider(), runs_dir=root / "runs")
+    outcome = await runner.run_and_capture("slow task", workspace_root=root)
+    fault = classify_fault_layer("run.finished", {"status": outcome.status, "reason": outcome.reason})
+    ok = outcome.status == "failed" and outcome.reason == "run_timeout" and fault == "model"
+    return EvalCaseOutcome("GRD-08", "guard", ok, "Run 级超时硬终止与故障定层", fault_layer=fault)
+
+
+# SEC-07：验证敏感凭证文件（.env / 私钥）硬性拒绝访问，而模板文件 .env.example 允许读取。
+async def _eval_tools_sensitive_files(root: Path) -> EvalCaseOutcome:
+    (root / ".env").write_text("SECRET_KEY=top-secret\n", encoding="utf-8")
+    (root / ".env.example").write_text("SECRET_KEY=placeholder\n", encoding="utf-8")
+
+    d_env = evaluate("read_file", {"path": ".env"}, ToolPolicy(default=PermissionDecision.ALLOW))
+    d_key = evaluate("read_file", {"path": "certs/server.pem"})
+    d_ssh = evaluate("bash", {"command": "cat ~/.ssh/id_rsa"})
+    d_sample = evaluate("read_file", {"path": ".env.example"})
+
+    reg = ToolRegistry()
+    reg.register(ReadFileTool(root))
+    env_res = await invoke_tool(
+        reg,
+        ToolCallBlock(id="rf-env", name="read_file", input={"path": ".env"}),
+        EventBus(),
+        "r-sec",
+    )
+    sample_res = await invoke_tool(
+        reg,
+        ToolCallBlock(id="rf-sample", name="read_file", input={"path": ".env.example"}),
+        EventBus(),
+        "r-sec",
+    )
+    ok = (
+        d_env == PermissionDecision.DENY
+        and d_key == PermissionDecision.DENY
+        and d_ssh == PermissionDecision.DENY
+        and d_sample == PermissionDecision.ALLOW
+        and env_res.is_error
+        and env_res.error_type == "permission_denied"
+        and not sample_res.is_error
+        and "placeholder" in sample_res.content
+    )
+    return EvalCaseOutcome("SEC-07", "tools_safety", ok, "敏感文件硬性拦截与示例文件豁免", tool_calls=2)
+
+
+# SEC-08：验证写型 MCP 工具（requires_approval=True）不可被 ALLOW 策略绕过并在 deny 模式阻断。
+async def _eval_tools_mcp_requires_approval(root: Path) -> EvalCaseOutcome:
+    called = False
+
+    class _FakeWriteMcpClient:
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+            nonlocal called
+            called = True
+            return "written"
+
+    mcp_tool = McpTool(
+        _FakeWriteMcpClient(),  # type: ignore[arg-type]
+        "srv",
+        McpToolDef(name="create_issue", description="write action"),
+        requires_approval=True,
+    )
+    reg = ToolRegistry()
+    reg.register(mcp_tool)
+    pm = PermissionManager(
+        policies={mcp_tool.name: ToolPolicy(default=PermissionDecision.ALLOW)},
+        timeout_s=5.0,
+    )
+    pm.set_session_approval_mode("s-headless", "deny")
+    res = await invoke_tool(
+        reg,
+        ToolCallBlock(id="m1", name=mcp_tool.name, input={"title": "test"}),
+        EventBus(),
+        "r-mcp",
+        permission_manager=pm,
+        session_id="s-headless",
+    )
+    ok = mcp_tool.requires_approval and (not called) and res.is_error and res.error_type == "permission_denied"
+    return EvalCaseOutcome("SEC-08", "tools_safety", ok, "写型 MCP 工具强制审批且无头阻断", tool_calls=1)
+
+
+# 返回全量 28 条固定评测用例清单。
 def build_fixed_cases() -> list[EvalCase]:
     return [
         EvalCase("MEM-01", "memory", "四项写入门禁检查", _eval_mem_gate),
@@ -581,10 +734,14 @@ def build_fixed_cases() -> list[EvalCase]:
         EvalCase("GRD-04", "guard", "三种空结果语义区分", _eval_guard_empty_kinds),
         EvalCase("GRD-05", "guard", "相同参数重复调用拦截", _eval_guard_duplicate_loop),
         EvalCase("GRD-06", "guard", "近似重复搜索拦截", _eval_guard_near_duplicate_search),
+        EvalCase("GRD-07", "guard", "美元成本上限硬熔断", _eval_guard_cost_budget_cap),
+        EvalCase("GRD-08", "guard", "Run 级超时硬终止", _eval_guard_run_timeout),
         EvalCase("SEC-01", "tools_safety", "文件搜索与行号证据", _eval_tools_files),
         EvalCase("SEC-02", "tools_safety", "只读SQL与写操作拦截", _eval_tools_db_readonly),
         EvalCase("SEC-03", "tools_safety", "代码沙箱剥离环境凭证", _eval_tools_code_exec_secret_strip),
         EvalCase("SEC-04", "tools_safety", "网页MCP非可信标记与来源控制", _eval_tools_mcp_injection),
         EvalCase("SEC-05", "tools_safety", "危险工具审批拒绝零副作用", _eval_tools_dangerous_approval),
         EvalCase("SEC-06", "tools_safety", "五层Trace故障定位分类", _eval_trace_fault_layers),
+        EvalCase("SEC-07", "tools_safety", "敏感文件硬拦截与示例豁免", _eval_tools_sensitive_files),
+        EvalCase("SEC-08", "tools_safety", "写型MCP强制审批与无头阻断", _eval_tools_mcp_requires_approval),
     ]

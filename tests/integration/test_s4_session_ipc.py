@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from kama_claude.core.session.store import SessionStore
+from shorekeeper.core.session.store import SessionStore
 from tests.conftest import daemon_process
 
 
@@ -82,7 +82,7 @@ async def test_session_recovery_over_ipc(tmp_path: Path, free_port: int) -> None
             writer.close()
             await writer.wait_closed()
 
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
     store.append_message(sid, "user", "草稿完成了吗？")
     store.append_message(sid, "assistant", [{"type": "text", "text": "已经完成。"}])
     store.append_message(one_shot, "user", "检查草稿")
@@ -134,7 +134,7 @@ async def test_damaged_session_history_reports_error(tmp_path: Path, free_port: 
         try:
             created = await _send_recv(reader, writer, "session.create", {"mode": "chat"})
             sid = created["result"]["session_id"]
-            store = SessionStore(tmp_path / ".kama" / "sessions")
+            store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
             thread = store.session_dir(sid) / "thread.jsonl"
             damaged = b'{"role":"user","content":"valid"}\n{"role":\n'
             thread.write_bytes(damaged)
@@ -154,7 +154,7 @@ async def test_damaged_session_history_reports_error(tmp_path: Path, free_port: 
 # 功能：验证聊天和一次性运行都能在调用模型前报告 Skill 工具名单错误
 # 设计：在真实 daemon 的项目中放置无效 Skill，核对两个 IPC 入口返回参数错误且没有启动运行
 async def test_invalid_skill_does_not_start_run(tmp_path: Path, free_port: int) -> None:
-    skill_dir = tmp_path / ".kama" / "skills"
+    skill_dir = tmp_path / ".shorekeeper" / "skills"
     skill_dir.mkdir(parents=True)
     (skill_dir / "invalid-tools.md").write_text(
         "---\nname: invalid-tools\nallowed_tools: read_file\n---\n$ARGUMENTS\n",
@@ -174,7 +174,7 @@ async def test_invalid_skill_does_not_start_run(tmp_path: Path, free_port: int) 
                 assert response["error"]["code"] == -32602
                 assert "allowed_tools" in response["error"]["message"]
 
-            store = SessionStore(tmp_path / ".kama" / "sessions")
+            store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
             assert store.session_ids() == [sid]
             assert store.read_history(sid) == []
             assert store.read_meta(sid).run_ids == []

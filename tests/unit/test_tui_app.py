@@ -5,21 +5,21 @@ from io import StringIO
 from rich.console import Console
 from textual.widget import Widget
 
-from kama_claude.tui.app import (
-    KamaTuiApp,
+from shorekeeper.tui.app import (
     LLMStreamBlock,
+    ShoreKeeperTuiApp,
     ToolCallBlock,
     _param_summary,
     _preview,
 )
-from kama_claude.tui.branding import ShoreKeeperBranding
-from kama_claude.tui.widgets import EventRow, ToolCall, ToolGroup
+from shorekeeper.tui.branding import ShoreKeeperBranding
+from shorekeeper.tui.widgets import EventRow, ToolCall, ToolGroup
 
 
 # 功能：验证终端启动后直接展示守岸人欢迎页、输入框与自定义底栏。
 # 设计：用 Textual 实际挂载界面，检查未连上后台时欢迎页可见、输入框禁用且底部提示栏存在。
 async def test_tui_starts_with_splash_and_workbench(free_port: int) -> None:
-    app = KamaTuiApp("127.0.0.1", free_port)
+    app = ShoreKeeperTuiApp("127.0.0.1", free_port)
     async with app.run_test(size=(120, 36)):
         assert app.query_one(ShoreKeeperBranding).display
         assert app.query_one("#prompt").disabled
@@ -44,7 +44,7 @@ def test_param_summary_prefers_key_fields() -> None:
 # 功能：验证 llm.token 事件累积到 AnswerBlock，不连续 token 各自新开一块。
 # 设计：收集追加的 widgets，断言连续 token 复用同一回复块。
 def test_llm_tokens_accumulate_in_block() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
@@ -73,7 +73,7 @@ def test_llm_block_finalize_renders_markdown() -> None:
 # 功能：验证工具调用打断流式文本后，前段文本定稿降级，后续 token 开启新块。
 # 设计：在两段 token 之间插入 bash 工具事件，断言前一段被标记为 narration 并开启新块。
 def test_llm_block_resets_after_non_token_event() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
@@ -97,7 +97,7 @@ def test_llm_block_resets_after_non_token_event() -> None:
 # 功能：验证 run.started 事件追加包含 run_id 与目标的台账事件行。
 # 设计：收集追加的 EventRow 并经 Rich Console 渲染核对关键字段。
 def test_run_started_appends_widget_with_content() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
@@ -117,7 +117,7 @@ def test_run_started_appends_widget_with_content() -> None:
 # 功能：验证 run.finished success 追加带 run-ok 样式和 completed 的事件行。
 # 设计：收集追加的 EventRow，核对类名与渲染文本。
 def test_run_finished_success_shows_completed() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
@@ -135,7 +135,7 @@ def test_run_finished_success_shows_completed() -> None:
 # 功能：验证 run.finished failed 追加带 run-err 样式和失败原因的事件行。
 # 设计：与 success 对称，核对类名与失败原因字段。
 def test_run_finished_failed_shows_red() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
@@ -160,7 +160,7 @@ def test_run_finished_failed_shows_red() -> None:
 # 功能：验证写入/命令工具追加独立 ToolRow，只读工具归入 ToolGroup。
 # 设计：分别发送 bash 与连续两次 read_file 事件，核对挂接的组件类型与完成状态。
 def test_tool_call_started_and_finished() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 
@@ -222,7 +222,7 @@ def test_note_save_tool_block_shows_remembered() -> None:
 # 功能：验证未知事件类型静默忽略且不追加任何 widget。
 # 设计：发送未知事件类型，断言 appended 为空。
 def test_unknown_event_silently_ignored() -> None:
-    app = KamaTuiApp("127.0.0.1", 9999)
+    app = ShoreKeeperTuiApp("127.0.0.1", 9999)
     appended: list[Widget] = []
     app._append = lambda w, **_: appended.append(w)  # type: ignore[method-assign]
 

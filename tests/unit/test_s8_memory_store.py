@@ -4,9 +4,9 @@ from time import perf_counter
 
 import pytest
 
-from kama_claude.core.memory.documents import import_document
-from kama_claude.core.memory.retrieval import ContextRetriever, IndexUnavailable
-from kama_claude.core.memory.store import (
+from shorekeeper.core.memory.documents import import_document
+from shorekeeper.core.memory.retrieval import ContextRetriever, IndexUnavailable
+from shorekeeper.core.memory.store import (
     DocumentChunk,
     MemoryStore,
     MemoryTarget,
@@ -162,9 +162,9 @@ def test_index_failure_preserves_committed_data(tmp_path: Path) -> None:
 # 功能：验证跨语言语义召回、范围过滤、旧向量清理及仅重建当前修订。
 # 设计：使用固定版本的本地模型与持久化 Chroma，查询与原文不共享关键词。
 def test_local_hybrid_search(tmp_path: Path) -> None:
-    configured_model = os.environ.get("KAMA_EMBEDDING_MODEL")
+    configured_model = os.environ.get("SK_EMBEDDING_MODEL")
     if not configured_model:
-        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
     model_dir = Path(configured_model)
     db_path = tmp_path / "memory.db"
     store = MemoryStore(db_path)
@@ -199,9 +199,9 @@ def test_local_hybrid_search(tmp_path: Path) -> None:
 # 功能：验证中英文同义查询、术语定位、活动修订和证据不足。
 # 设计：为二十条查询标明文档和定位，通过实际向量和关键词检索统计召回率与延迟。
 def test_local_retrieval_labeled_queries(tmp_path: Path) -> None:
-    configured_model = os.environ.get("KAMA_EMBEDDING_MODEL")
+    configured_model = os.environ.get("SK_EMBEDDING_MODEL")
     if not configured_model:
-        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
     corpus = {
         "backup": "每天下午五点备份数据库，保留最近七份数据库备份。",
         "release": "Service releases use blue-green deployment. Roll back to the old pool on failure.",

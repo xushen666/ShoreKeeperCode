@@ -6,10 +6,10 @@ from pathlib import Path
 from textual.pilot import Pilot
 from textual.widgets import Input, OptionList
 
-from kama_claude.core.session.store import SessionStore
-from kama_claude.tui.app import (
-    KamaTuiApp,
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.tui.app import (
     SessionPickerScreen,
+    ShoreKeeperTuiApp,
     WorkspacePickerScreen,
     WorkspaceRegisterScreen,
 )
@@ -18,12 +18,12 @@ from tests.integration.test_s75_tui_sessions import _render_widget, _select, _wa
 
 
 # 等待 TUI 完成后台连接并返回当前应用
-async def _ready_picker(pilot: Pilot[None], app: KamaTuiApp) -> None:
+async def _ready_picker(pilot: Pilot[None], app: ShoreKeeperTuiApp) -> None:
     await _wait_connected(pilot, app)
 
 
 # 打开项目选择弹层并选择指定项目或特殊项
-async def _select_workspace(pilot: Pilot[None], app: KamaTuiApp, option_id: str) -> None:
+async def _select_workspace(pilot: Pilot[None], app: ShoreKeeperTuiApp, option_id: str) -> None:
     await _wait_connected(pilot, app)
     if not isinstance(app.screen, WorkspacePickerScreen):
         await pilot.press("ctrl+p")
@@ -40,7 +40,7 @@ async def _select_workspace(pilot: Pilot[None], app: KamaTuiApp, option_id: str)
 
 
 # 通过 TUI 表单登记已有目录并返回实际项目 ID
-async def _register(pilot: Pilot[None], app: KamaTuiApp, name: str, root: Path) -> str:
+async def _register(pilot: Pilot[None], app: ShoreKeeperTuiApp, name: str, root: Path) -> str:
     await _select_workspace(pilot, app, "workspace-register")
     async with asyncio.timeout(5):
         while not isinstance(app.screen, WorkspaceRegisterScreen):
@@ -63,10 +63,10 @@ async def test_tui_registers_and_switches_workspaces(tmp_path: Path, free_port: 
     first_root, second_root = tmp_path / "first", tmp_path / "second"
     first_root.mkdir()
     second_root.mkdir()
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             first_workspace = await _register(pilot, app, "项目甲", first_root)
             await _select(pilot, app, "new")
@@ -101,7 +101,7 @@ async def test_tui_registers_and_switches_workspaces(tmp_path: Path, free_port: 
         assert store.read_meta(second_session).workspace_id == first_workspace
         assert store.read_meta(other_session).workspace_id == second_workspace
 
-        fresh_app = KamaTuiApp("127.0.0.1", free_port)
+        fresh_app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with fresh_app.run_test() as pilot:
             await _select_workspace(pilot, fresh_app, first_workspace)
             await _select(pilot, fresh_app, second_session)
@@ -113,10 +113,10 @@ async def test_tui_registers_and_switches_workspaces(tmp_path: Path, free_port: 
 async def test_tui_binds_an_existing_session(tmp_path: Path, free_port: int) -> None:
     project = tmp_path / "project"
     project.mkdir()
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _select(pilot, app, "new")
             session_id = app._session_id
@@ -145,7 +145,7 @@ async def test_tui_binds_an_existing_session(tmp_path: Path, free_port: int) -> 
 # 功能：登记表单打开时后台断开，界面自动退出弹层并进入断线状态。
 # 设计：停止真实 daemon 使 IPC 关闭，确认项目表单退出且输入框被禁用。
 async def test_tui_closes_workspace_form_on_disconnect(tmp_path: Path, free_port: int) -> None:
-    app = KamaTuiApp("127.0.0.1", free_port)
+    app = ShoreKeeperTuiApp("127.0.0.1", free_port)
     async with app.run_test() as pilot:
         async with daemon_process(tmp_path, free_port):
             await _select_workspace(pilot, app, "workspace-register")

@@ -9,16 +9,16 @@ import pytest
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
-from kama_claude.core.agents.loader import AgentProfileLoader
-from kama_claude.core.bus.events import RunStartedEvent, StepStartedEvent
-from kama_claude.core.config import KamaConfig
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.llm.provider import AnthropicProvider
-from kama_claude.core.runner import AgentRunner
-from kama_claude.core.skills.loader import SkillLoader
-from kama_claude.core.subagent.tool import SpawnAgentTool
-from kama_claude.core.task.manager import TaskManager
-from kama_claude.core.tools.builtin import BashTool, ListDirTool, ReadFileTool, WriteFileTool
+from shorekeeper.core.agents.loader import AgentProfileLoader
+from shorekeeper.core.bus.events import RunStartedEvent, StepStartedEvent
+from shorekeeper.core.config import ShoreKeeperConfig
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.llm.provider import AnthropicProvider
+from shorekeeper.core.runner import AgentRunner
+from shorekeeper.core.skills.loader import SkillLoader
+from shorekeeper.core.subagent.tool import SpawnAgentTool
+from shorekeeper.core.task.manager import TaskManager
+from shorekeeper.core.tools.builtin import BashTool, ListDirTool, ReadFileTool, WriteFileTool
 
 
 # 功能：同时运行的文件工具分别使用自己的项目目录。
@@ -31,7 +31,7 @@ async def test_registry_uses_its_workspace_for_files(tmp_path: Path) -> None:
         root.mkdir()
         (root / "shared.txt").write_text(root.name, encoding="utf-8")
 
-    runner = AgentRunner(KamaConfig())
+    runner = AgentRunner(ShoreKeeperConfig())
     alpha_tools = runner._build_registry(TaskManager(tmp_path / "tasks-a"), workspace_root=alpha)
     beta_tools = runner._build_registry(TaskManager(tmp_path / "tasks-b"), workspace_root=beta)
     alpha_read = alpha_tools.get("read_file")
@@ -87,10 +87,10 @@ async def test_shell_starts_in_workspace(tmp_path: Path) -> None:
 def test_project_loaders_select_workspace_local_configuration(tmp_path: Path) -> None:
     for name in ("alpha", "beta"):
         workspace = tmp_path / name
-        skills = workspace / ".kama" / "skills"
+        skills = workspace / ".shorekeeper" / "skills"
         skills.mkdir(parents=True)
         (skills / "workspace-check.md").write_text(name, encoding="utf-8")
-        profiles = workspace / ".kama" / "agents"
+        profiles = workspace / ".shorekeeper" / "agents"
         profiles.mkdir()
         (profiles / "workspace-check.toml").write_text(
             f'[agent]\nsystem_prompt = "{name}"\n', encoding="utf-8",
@@ -111,14 +111,14 @@ async def test_child_registry_inherits_parent_workspace(tmp_path: Path) -> None:
     workspace = tmp_path / "project"
     workspace.mkdir()
     (workspace / "child.txt").write_text("project child", encoding="utf-8")
-    runner = AgentRunner(KamaConfig())
+    runner = AgentRunner(ShoreKeeperConfig())
     bus = EventBus()
     async with AsyncAnthropic() as client:
         parent = runner._build_registry(
             TaskManager(tmp_path / "tasks"),
             workspace_root=workspace,
             run_id="parent",
-            provider=AnthropicProvider(KamaConfig().llm.default_model, client=client),
+            provider=AnthropicProvider(ShoreKeeperConfig().llm.default_model, client=client),
             bus=bus,
         )
         spawn = parent.get("spawn_agent")
@@ -150,7 +150,7 @@ async def test_run_event_files_are_isolated(tmp_path: Path) -> None:
 
     bus.subscribe(pause_at_model_call)
     async with AsyncAnthropic() as client:
-        config = KamaConfig()
+        config = ShoreKeeperConfig()
         runner = AgentRunner(
             config, bus=bus, runs_dir=tmp_path,
             provider=AnthropicProvider(config.llm.default_model, client=client),

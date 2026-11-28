@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from kama_claude.core.config import get_config
-from kama_claude.core.dreaming.worker import DreamingWorker
-from kama_claude.core.llm.provider import AnthropicProvider, anthropic_recipient
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.memory.store import MemoryStore
+from shorekeeper.core.config import get_config
+from shorekeeper.core.dreaming.worker import DreamingWorker
+from shorekeeper.core.llm.provider import AnthropicProvider, anthropic_recipient
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.memory.store import MemoryStore
 
 
 # 使用当前配置打开真实模型客户端，并在测试后关闭连接
@@ -37,9 +37,9 @@ async def test_real_model_extracts_and_dreams(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, memory_provider: tuple[AnthropicProvider, str],
 ) -> None:
     provider, recipient = memory_provider
-    model_path = os.environ.get("KAMA_EMBEDDING_MODEL")
+    model_path = os.environ.get("SK_EMBEDDING_MODEL")
     if not model_path:
-        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
     store = MemoryStore(tmp_path / "data.db")
     manager = MemoryManager.for_store(store, model_path=Path(model_path))
     busy: set[str] = set()
@@ -52,7 +52,7 @@ async def test_real_model_extracts_and_dreams(
         "For future Redwood demonstrations, I have decided that the project sign color is cobalt.",
         "Recorded the Redwood demonstration decision about the sign color.",
     )
-    caplog.set_level(logging.INFO, logger="kama_claude.core.dreaming")
+    caplog.set_level(logging.INFO, logger="shorekeeper.core.dreaming")
     assert await worker.process_once()
     assert worker.status("demo").error is None, worker.status("demo").error
     assert store.list_memories("demo") == []

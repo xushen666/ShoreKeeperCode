@@ -11,9 +11,9 @@ from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import Button, Checkbox, Input, OptionList, Select, Static, TextArea
 
-from kama_claude.core.session.store import SessionStore
-from kama_claude.tui.app import KamaTuiApp
-from kama_claude.tui.knowledge import CitationList, KnowledgeScreen
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.tui.app import ShoreKeeperTuiApp
+from shorekeeper.tui.knowledge import CitationList, KnowledgeScreen
 from tests.conftest import daemon_process
 from tests.integration.test_s8_workspace_tui import _ready_picker, _register
 from tests.integration.test_s75_tui_sessions import _select
@@ -51,7 +51,7 @@ async def test_terminal_navigates_knowledge_with_keyboard_in_small_window(
     project_root.mkdir()
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
             await _register(pilot, app, "键盘验收项目", project_root)
             await _select(pilot, app, "new")
@@ -98,7 +98,7 @@ async def test_terminal_navigates_knowledge_with_keyboard_in_small_window(
 # 设计：使用真实 daemon 检查初始选择，验证知识库不会影响原有会话列表。
 async def test_terminal_requires_explicit_personal_scope(tmp_path: Path, free_port: int) -> None:
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _ready_picker(pilot, app)
             await pilot.press("ctrl+k")
@@ -114,7 +114,7 @@ async def test_terminal_requires_explicit_personal_scope(tmp_path: Path, free_po
 # 设计：用真实按钮排入两次按压，让第二次事件在面板退出后处理。
 async def test_terminal_can_receive_two_close_events(tmp_path: Path, free_port: int) -> None:
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _ready_picker(pilot, app)
             original = app.screen
@@ -137,7 +137,7 @@ async def test_project_memory_can_be_saved_and_edited(tmp_path: Path, free_port:
     root.mkdir()
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _register(pilot, app, "记忆项目", root)
             await _select(pilot, app, "new")
@@ -171,12 +171,12 @@ async def test_project_memory_can_be_saved_and_edited(tmp_path: Path, free_port:
 async def test_terminal_reviews_note_as_project_memory(tmp_path: Path, free_port: int) -> None:
     root = tmp_path / "project"
     root.mkdir()
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
     source = "先检查生产数据库迁移计划，再安排停机时间。"
     content = "生产数据库的停机安排以迁移计划审查为前提。"
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
             await _register(pilot, app, "笔记项目", root)
             await _select(pilot, app, "new")
@@ -230,7 +230,7 @@ async def test_terminal_imports_and_removes_project_document(tmp_path: Path, fre
     document.write_text("部署前创建独立测试目录。\n", encoding="utf-8")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
             await _register(pilot, app, "资料项目", root)
             await pilot.press("ctrl+k")
@@ -254,15 +254,15 @@ async def test_terminal_imports_and_removes_project_document(tmp_path: Path, fre
 # 功能：从资料页使用统一搜索，能分辨记忆和资料、筛选来源并回到资料页。
 # 设计：保存真实记忆和文档，用实际本地 Embedding 检索并打开文件行号。
 async def test_terminal_searches_both_sources_from_documents(tmp_path: Path, free_port: int) -> None:
-    if not os.environ.get("KAMA_EMBEDDING_MODEL"):
-        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
+    if not os.environ.get("SK_EMBEDDING_MODEL"):
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
     root = tmp_path / "project"
     root.mkdir()
     document = root / "review.txt"
     document.write_text("Cedar rollout：审核截止日期是 12 月 18 日。\n", encoding="utf-8")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 33)) as pilot:
             project = await _register(pilot, app, "搜索项目", root)
             client = app._client
@@ -305,7 +305,7 @@ async def test_terminal_searches_both_sources_from_documents(tmp_path: Path, fre
 @pytest.mark.integration
 async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: int) -> None:
     load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
-    if not os.environ.get("ANTHROPIC_API_KEY") or not os.environ.get("KAMA_EMBEDDING_MODEL"):
+    if not os.environ.get("ANTHROPIC_API_KEY") or not os.environ.get("SK_EMBEDDING_MODEL"):
         pytest.skip("需要模型凭据和本地 Embedding 文件")
 
     root = tmp_path / "project"
@@ -316,7 +316,7 @@ async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: i
                       encoding="utf-8")
 
     async with daemon_process(tmp_path, free_port, with_model=True):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(100, 38)) as pilot:
             await _register(pilot, app, "引用项目", root)
             await _select(pilot, app, "new")

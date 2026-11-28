@@ -9,19 +9,19 @@ import pytest
 from rich.console import Console
 from textual.pilot import Pilot
 
-from kama_claude.core.bus.events import SessionMessageReceivedEvent, SkillInvokedEvent
-from kama_claude.core.llm.types import ToolCallBlock as ToolInvocation
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
-from kama_claude.core.tools.builtin.read_file import ReadFileTool
-from kama_claude.core.tools.builtin.write_file import WriteFileTool
-from kama_claude.core.tools.invocation import invoke_tool
-from kama_claude.core.tools.registry import ToolRegistry
-from kama_claude.tui.app import ChatTextArea, KamaTuiApp, LLMStreamBlock
-from kama_claude.tui.branding import ShoreKeeperBranding
-from kama_claude.tui.knowledge import KnowledgeScreen
-from kama_claude.tui.panels import ApprovalPane
-from kama_claude.tui.widgets import ToolGroup
+from shorekeeper.core.bus.events import SessionMessageReceivedEvent, SkillInvokedEvent
+from shorekeeper.core.llm.types import ToolCallBlock as ToolInvocation
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.tools.builtin.read_file import ReadFileTool
+from shorekeeper.core.tools.builtin.write_file import WriteFileTool
+from shorekeeper.core.tools.invocation import invoke_tool
+from shorekeeper.core.tools.registry import ToolRegistry
+from shorekeeper.tui.app import ChatTextArea, LLMStreamBlock, ShoreKeeperTuiApp
+from shorekeeper.tui.branding import ShoreKeeperBranding
+from shorekeeper.tui.knowledge import KnowledgeScreen
+from shorekeeper.tui.panels import ApprovalPane
+from shorekeeper.tui.widgets import ToolGroup
 from tests.conftest import daemon_process
 from tests.integration.test_s75_tui_sessions import _core_with_event_bus, _select, _wait_connected
 
@@ -39,14 +39,14 @@ async def _wait_for(pilot: Pilot[None], ready: Callable[[], bool]) -> None:
 # 功能：验证启动直达守岸人像素首页与可输入工作台，以及宽窄三栏和已有会话/知识库入口。
 # 设计：由真实 Core 提供磁盘会话，用同一 Pilot 验证 120×36、80×24、60×22 与快捷键恢复流程。
 async def test_tui_workbench_layout_and_history(tmp_path: Path, free_port: int) -> None:
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
     history = Session("s86-old-session", "chat", "closed", "历史会话", _NOW, _NOW)
     store.write_meta(history)
     store.append_message(history.id, "user", "已有会话记录")
     store.append_message(history.id, "assistant", "历史回答正文")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(120, 36)) as pilot:
             await _wait_connected(pilot, app)
             assert "ShoreKeeper" in app.title
@@ -97,7 +97,7 @@ async def test_tui_workbench_readonly_tools_group_and_toggle(tmp_path: Path, fre
     async with _core_with_event_bus(tmp_path, free_port) as core:
         assert core._sessions is not None
         session = await core._sessions.create("chat", "只读分组验收")
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(120, 36)) as pilot:
             await _wait_connected(pilot, app)
             await _select(pilot, app, session.id)
@@ -147,7 +147,7 @@ async def test_tui_workbench_keeps_pending_approval_above_prompt(
     async with _core_with_event_bus(tmp_path, free_port) as core:
         assert core._sessions is not None
         session = await core._sessions.create("chat", "审批验收")
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(120, 36)) as pilot:
             await _wait_connected(pilot, app)
             await _select(pilot, app, session.id)
@@ -209,7 +209,7 @@ async def test_tui_workbench_sidebar_switch_preserves_drafts_and_updates_panels(
         assert core._sessions is not None
         first = await core._sessions.create("chat", "甲会话")
         second = await core._sessions.create("chat", "乙会话")
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test(size=(120, 36)) as pilot:
             await _wait_connected(pilot, app)
             await _select(pilot, app, first.id)

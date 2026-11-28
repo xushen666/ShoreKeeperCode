@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.bus.envelope import INVALID_PARAMS
-from kama_claude.core.transport.socket_client import IpcError, SocketClient
+from shorekeeper.core.bus.envelope import INVALID_PARAMS
+from shorekeeper.core.transport.socket_client import IpcError, SocketClient
 from tests.conftest import daemon_process
 
 

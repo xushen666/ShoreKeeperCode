@@ -6,14 +6,14 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from kama_claude.core.mcp.client import McpToolDef
-from kama_claude.core.mcp.tool import McpTool
-from kama_claude.core.permissions.policy import PermissionDecision, evaluate
-from kama_claude.core.tools.builtin.code_exec import CodeExecTool
-from kama_claude.core.tools.builtin.db_tools import DbQueryTool, DbSchemaTool
-from kama_claude.core.tools.builtin.glob_files import GlobFilesTool
-from kama_claude.core.tools.builtin.grep_search import GrepSearchTool
-from kama_claude.core.tools.builtin.read_file import ReadFileTool
+from shorekeeper.core.mcp.client import McpToolDef
+from shorekeeper.core.mcp.tool import McpTool
+from shorekeeper.core.permissions.policy import PermissionDecision, evaluate
+from shorekeeper.core.tools.builtin.code_exec import CodeExecTool
+from shorekeeper.core.tools.builtin.db_tools import DbQueryTool, DbSchemaTool
+from shorekeeper.core.tools.builtin.glob_files import GlobFilesTool
+from shorekeeper.core.tools.builtin.grep_search import GrepSearchTool
+from shorekeeper.core.tools.builtin.read_file import ReadFileTool
 
 
 # 功能：验证文件检索工具 grep_search、glob_files 与带行号 read_file 正常工作并产出证据。
@@ -58,16 +58,16 @@ async def test_db_tools_readonly_enforcement(tmp_path: Path) -> None:
 # 功能：验证 code_exec 沙箱剥离环境变量中的敏感凭证并捕获超长输出。
 # 设计：临时注入 TEST_API_KEY 并执行 Python 脚本读取，断言打印结果为 MISSING。
 async def test_code_exec_strips_credentials(tmp_path: Path) -> None:
-    os.environ["KAMA_TEST_API_KEY"] = "secret-value-123"
+    os.environ["SK_TEST_API_KEY"] = "secret-value-123"
     try:
         res = await CodeExecTool(tmp_path).invoke({
-            "code": "import os; print(os.environ.get('KAMA_TEST_API_KEY', 'MISSING')); print(6 * 7)",
+            "code": "import os; print(os.environ.get('SK_TEST_API_KEY', 'MISSING')); print(6 * 7)",
         })
         assert not res.is_error
         assert "MISSING" in res.content and "secret-value-123" not in res.content
         assert "42" in res.content and res.evidence[0]["source_type"] == "code_exec"
     finally:
-        os.environ.pop("KAMA_TEST_API_KEY", None)
+        os.environ.pop("SK_TEST_API_KEY", None)
 
 
 # 功能：验证 McpTool 对网页/浏览器工具的来源限制、非可信内容标记与权限默认策略。

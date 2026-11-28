@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.retrieval.base import StoreError
-from kama_claude.core.retrieval.hybrid import HybridRetriever
-from kama_claude.core.storage.sqlite_store import SQLiteStore, add_evidence
+from shorekeeper.core.retrieval.base import StoreError
+from shorekeeper.core.retrieval.hybrid import HybridRetriever
+from shorekeeper.core.storage.sqlite_store import SQLiteStore, add_evidence
 
 
 # 功能：验证失败导入保留旧文档，成功重导和删除立即撤销旧证据。
 # 设计：使用临时项目里的真实 Markdown 文件和解析子进程，直接从活动索引取引用复核。
 def test_rag_pipeline_keeps_parse_failure_atomic(tmp_path: Path) -> None:
-    from kama_claude.core.rag.pipeline import RAGPipeline
+    from shorekeeper.core.rag.pipeline import RAGPipeline
 
     db = SQLiteStore(tmp_path / "memory.db")
     rag = RAGPipeline(db, HybridRetriever(db, tmp_path / "index"))
@@ -48,11 +48,11 @@ def test_rag_pipeline_keeps_parse_failure_atomic(tmp_path: Path) -> None:
 # 功能：验证 RAG 检索及证据回读限制来源类型和授权作用域。
 # 设计：在真实 SQLite 和向量索引上保存关键词重叠的资料与记忆，核对返回的来源 ID。
 def test_rag_pipeline_search_only_returns_authorized_documents(tmp_path: Path) -> None:
-    from kama_claude.core.rag.pipeline import RAGPipeline
+    from shorekeeper.core.rag.pipeline import RAGPipeline
 
-    configured_model = os.environ.get("KAMA_EMBEDDING_MODEL")
+    configured_model = os.environ.get("SK_EMBEDDING_MODEL")
     if not configured_model:
-        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
     db = SQLiteStore(tmp_path / "memory.db")
     rag = RAGPipeline(db, HybridRetriever(db, tmp_path / "index", Path(configured_model)))
     path = tmp_path / "guide.txt"

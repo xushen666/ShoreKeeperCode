@@ -7,15 +7,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kama_claude.core.memory.retrieval import ContextRetriever
-from kama_claude.core.memory.store import DocumentChunk, MemoryStore
-from kama_claude.core.retrieval.base import EvidenceHit, EvidenceRef, SourceKind, content_hash
+from shorekeeper.core.memory.retrieval import ContextRetriever
+from shorekeeper.core.memory.store import DocumentChunk, MemoryStore
+from shorekeeper.core.retrieval.base import EvidenceHit, EvidenceRef, SourceKind, content_hash
 
 
 # 功能：验证 Chroma 按作用域、证据来源及检索文字过滤向量。
 # 设计：使用真实的持久化集合写入相同向量，使结果差异只能来自元数据过滤。
 def test_chroma_query_filters_scopes_and_source_kinds(tmp_path: Path) -> None:
-    from kama_claude.core.storage.chroma_store import ChromaStore
+    from shorekeeper.core.storage.chroma_store import ChromaStore
 
     store = MemoryStore(tmp_path / "memory.db")
     index = ChromaStore(tmp_path / "index", partial(store.invalidate_index, None))
@@ -72,9 +72,9 @@ def test_notes_search_skips_unrelated_pending_index(tmp_path: Path) -> None:
 # 功能：验证后台笔记召回上限为 20 条，在线结果上限保持 5 条。
 # 设计：使用真实的本地 Embedding 和 Chroma，构造超过两个上限的同作用域相关笔记。
 def test_notes_search_has_independent_limit(tmp_path: Path) -> None:
-    configured_model = os.environ.get("KAMA_EMBEDDING_MODEL")
+    configured_model = os.environ.get("SK_EMBEDDING_MODEL")
     if not configured_model:
-        pytest.skip("需要 KAMA_EMBEDDING_MODEL 指向本地 Embedding 文件")
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
     store = MemoryStore(tmp_path / "memory.db")
     expected = {
         store.save_memory("alpha", f"Release checklist item {number}", "fact").memory_id

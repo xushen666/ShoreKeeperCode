@@ -4,7 +4,7 @@
 
 ## Transport
 
-- TCP loopback `127.0.0.1:7437` (override via `KAMA_HOST` / `KAMA_PORT`)
+- TCP loopback `127.0.0.1:7437` (override via `SK_HOST` / `SK_PORT`)
 - Each message is one `\n`-terminated JSON line (NDJSON)
 - Commands use JSON-RPC 2.0 (client → server); Events use `kind=event` envelope (server → client)
 
@@ -102,12 +102,55 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 }
 ```
 
+### CoreShutdownCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "core.shutdown",
+      "default": "core.shutdown",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "CoreShutdownCommand",
+  "type": "object"
+}
+```
+
+### CoreShutdownResult
+
+| Field | Type | Required |
+|---|---|---|
+| `status` | `string` | no |
+
+```json
+{
+  "properties": {
+    "status": {
+      "const": "shutting_down",
+      "default": "shutting_down",
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "title": "CoreShutdownResult",
+  "type": "object"
+}
+```
+
 ### AgentRunCommand
 
 | Field | Type | Required |
 |---|---|---|
 | `type` | `string` | no |
 | `goal` | `string` | yes |
+| `approval_mode` | `string` | no |
 
 ```json
 {
@@ -120,6 +163,16 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
     },
     "goal": {
       "title": "Goal",
+      "type": "string"
+    },
+    "approval_mode": {
+      "default": "default",
+      "enum": [
+        "default",
+        "deny",
+        "read_only"
+      ],
+      "title": "Approval Mode",
       "type": "string"
     }
   },
@@ -1776,6 +1829,9 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `reason` | `string | null` | no |
 | `steps` | `integer` | yes |
 | `ts` | `string` | yes |
+| `input_tokens` | `integer` | no |
+| `output_tokens` | `integer` | no |
+| `cost_usd` | `number` | no |
 
 ```json
 {
@@ -1813,6 +1869,21 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "input_tokens": {
+      "default": 0,
+      "title": "Input Tokens",
+      "type": "integer"
+    },
+    "output_tokens": {
+      "default": 0,
+      "title": "Output Tokens",
+      "type": "integer"
+    },
+    "cost_usd": {
+      "default": 0.0,
+      "title": "Cost Usd",
+      "type": "number"
     }
   },
   "required": [
@@ -2339,6 +2410,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `cache_creation_input_tokens` | `integer` | yes |
 | `context_pct` | `number` | no |
 | `ts` | `string` | yes |
+| `cost_usd` | `number` | no |
 
 ```json
 {
@@ -2377,6 +2449,11 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
     "ts": {
       "title": "Ts",
       "type": "string"
+    },
+    "cost_usd": {
+      "default": 0.0,
+      "title": "Cost Usd",
+      "type": "number"
     }
   },
   "required": [
@@ -2466,7 +2543,7 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
   "type": "log.line",
   "run_id": "20260516-100000-abc123",
   "level": "INFO",
-  "source": "kama_claude.core.loop",
+  "source": "shorekeeper.core.loop",
   "message": "step 1 started",
   "ts": "2026-05-16T10:00:00.001Z"
 }

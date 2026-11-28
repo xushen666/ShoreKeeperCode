@@ -6,20 +6,20 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from kama_claude.core.bus.envelope import HandlerError
-from kama_claude.core.bus.events import SessionMessageReceivedEvent
-from kama_claude.core.config import KamaConfig
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.runner import AgentRunner, RunOutcome
-from kama_claude.core.session.manager import (
+from shorekeeper.core.bus.envelope import HandlerError
+from shorekeeper.core.bus.events import SessionMessageReceivedEvent
+from shorekeeper.core.config import ShoreKeeperConfig
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.runner import AgentRunner, RunOutcome
+from shorekeeper.core.session.manager import (
     SESSION_BUSY,
     SESSION_CLOSED,
     SESSION_NOT_FOUND,
     SESSION_READ_FAILED,
     SessionManager,
 )
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
 
 
 class _Runner:
@@ -83,7 +83,7 @@ async def test_send_message_chat_enters_waiting_and_writes_thread(tmp_path: Path
 
 
 # 功能：验证 one_shot session 在单次消息完成后自动 closed
-# 设计：复用 mock runner 的成功路径，聚焦 mode 对最终状态的影响，保证 kama run 的统一路径正确
+# 设计：复用 mock runner 的成功路径，聚焦 mode 对最终状态的影响，保证 sk run 的统一路径正确
 async def test_one_shot_auto_closes(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     manager = SessionManager(store, lambda: _Runner(), EventBus())  # type: ignore[arg-type]
@@ -121,7 +121,7 @@ async def test_closed_session_rejects_message(tmp_path: Path) -> None:
 async def test_running_session_reports_busy_and_releases_lock(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     bus = EventBus()
-    manager = SessionManager(store, lambda: AgentRunner(KamaConfig(), bus=bus), bus)
+    manager = SessionManager(store, lambda: AgentRunner(ShoreKeeperConfig(), bus=bus), bus)
     session = await manager.create("chat")
     received: asyncio.Future[SessionMessageReceivedEvent] = asyncio.get_running_loop().create_future()
     release = asyncio.Event()
@@ -163,7 +163,7 @@ async def test_saved_run_without_history_remains_closed(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     ts = "2026-11-23T00:00:00+00:00"
     store.write_meta(Session(sid, "chat", "closed", "检查", ts, ts, ["run-saved"]))
-    manager = SessionManager(store, lambda: AgentRunner(KamaConfig()), EventBus())
+    manager = SessionManager(store, lambda: AgentRunner(ShoreKeeperConfig()), EventBus())
 
     with pytest.raises(HandlerError) as history_error:
         await manager.get_history(sid)

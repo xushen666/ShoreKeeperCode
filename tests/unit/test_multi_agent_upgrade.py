@@ -9,27 +9,27 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kama_claude.core.access import AccessStore
-from kama_claude.core.agents.loader import AgentProfileLoader
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.evidence import EvidenceRun
-from kama_claude.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.rag.pipeline import RAGPipeline
-from kama_claude.core.retrieval.embedding import HttpEmbeddingClient
-from kama_claude.core.retrieval.hybrid import HybridRetriever
-from kama_claude.core.storage.sqlite_store import SQLiteStore
-from kama_claude.core.subagent.contracts import (
+from shorekeeper.core.access import AccessStore
+from shorekeeper.core.agents.loader import AgentProfileLoader
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.evidence import EvidenceRun
+from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.rag.pipeline import RAGPipeline
+from shorekeeper.core.retrieval.embedding import HttpEmbeddingClient
+from shorekeeper.core.retrieval.hybrid import HybridRetriever
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.subagent.contracts import (
     ReviewOutput,
     SubagentBudget,
     parse_structured_output,
 )
-from kama_claude.core.subagent.orchestrator import MultiAgentOrchestrator
-from kama_claude.core.subagent.registry import BackgroundTaskRegistry
-from kama_claude.core.subagent.router import recommend_execution_mode
-from kama_claude.core.subagent.tool import AgentResultTool, SpawnAgentTool
-from kama_claude.core.tools.base import BaseTool, ToolResult
-from kama_claude.core.tools.registry import ToolRegistry
+from shorekeeper.core.subagent.orchestrator import MultiAgentOrchestrator
+from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
+from shorekeeper.core.subagent.router import recommend_execution_mode
+from shorekeeper.core.subagent.tool import AgentResultTool, SpawnAgentTool
+from shorekeeper.core.tools.base import BaseTool, ToolResult
+from shorekeeper.core.tools.registry import ToolRegistry
 
 
 # 创建返回固定文本的轻量假模型提供者
@@ -91,7 +91,7 @@ def test_registry_enforces_disallowed_tools() -> None:
 # 设计：在临时工作区写入 custom_scout.toml，核对 tool.description 包含该角色且未知类型报错
 @pytest.mark.asyncio
 async def test_dynamic_role_discovery_and_unknown_rejection(tmp_path: Path) -> None:
-    agents_dir = tmp_path / ".kama" / "agents"
+    agents_dir = tmp_path / ".shorekeeper" / "agents"
     agents_dir.mkdir(parents=True)
     (agents_dir / "custom_scout.toml").write_text(
         '[agent]\ndescription = "定制侦察员"\nsystem_prompt = "查找配置"\n',
@@ -179,7 +179,7 @@ async def test_heterogeneous_model_routing_and_privacy_fallback(tmp_path: Path) 
 # 功能：researcher 角色在授权证据下仅获得只读知识工具，绝不获得写入工具
 # 设计：构造真实 SQLite + AccessStore + EvidenceRun，检查 researcher 子注册表的工具列表
 def test_researcher_gets_readonly_knowledge_tools_only(tmp_path: Path) -> None:
-    sqlite = SQLiteStore(tmp_path / "kama.db")
+    sqlite = SQLiteStore(tmp_path / "shorekeeper.db")
     access = AccessStore(sqlite)
     recipient = "https://api.anthropic.com · claude-sonnet-4-6"
     grant = access.configure("sess-1", None, recipient, project=False, personal=True, important=False)

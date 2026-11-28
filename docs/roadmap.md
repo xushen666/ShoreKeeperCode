@@ -1,6 +1,6 @@
-# KamaClaude 改造路线
+# ShoreKeeperCode 改造路线
 
-KamaClaude 保留 TUI 和本机后台程序，逐步完成记忆体系、RAG、主动任务、多 Agent 编排、多源工具接入与评测安全建设。各阶段有独立的使用场景、测试入口和完成条件。阶段范围变化时更新对应的主文档，开发顺序变化时更新本页。 [项目开发约定](../AGENTS.md)
+ShoreKeeperCode 保留 TUI 和本机后台程序，逐步完成记忆体系、RAG、主动任务、多 Agent 编排、多源工具接入、评测安全建设与全仓开源工程化交付。各阶段有独立的使用场景、测试入口和完成条件。阶段范围变化时更新对应的主文档，开发顺序变化时更新本页。 [项目开发约定](../AGENTS.md)
 
 ## 阶段安排
 
@@ -13,14 +13,15 @@ KamaClaude 保留 TUI 和本机后台程序，逐步完成记忆体系、RAG、�
 | [S10 · 多 Agent 编排](./stages/s10.md) | S7.5 角色与子 Agent，S8 记忆/RAG/`EvidenceRun` 与守卫层，S11 只读检索工具 | 六类角色配置与动态发现、工具黑名单、按角色异构模型路由、只读知识工具注入、并发/派生上限与批量等待、`MultiAgentOrchestrator` 状态机与单/多 Agent 路由。 | 默认单 Agent 优先；只读探查并行批量回收；只读知识子 Agent 无法写入记忆；审查返工达上限终止且无阻断项自动放行。 |
 | [S11 · 五大工具领域接入与统一证据包装](./stages/s11.md) | S7.5 工具审批，S8 运行时守卫与统一 `EvidenceLedger`，现有 MCP 模块 | 内置文件检索、只读数据库、沙箱代码执行工具，复用 `McpServerManager` 接入 Web 搜索与 Playwright 浏览器 MCP，统一输出可核查来源。 | 覆盖搜索、数据库、文件、浏览器、代码执行任务；只读 SQL 拦截写语句；审批拒绝后零副作用。 |
 | [S12 · 固定评测集、Trace 定位与安全回归](./stages/s12.md) | S8 记忆/RAG/容错，S11 五大工具与现有权限和 Trace | 固定评测集与量化报告、五层故障 Trace 定位、危险工具人工确认清单与安全回归测试。 | 每次回归统计成功率、成本与延迟；Trace 指明故障所属层；三类安全攻击拦截通过。 |
+| [S13 · 品牌独立化、生产护栏与多形态交付](./stages/s13.md) | S7.5–S12 全部核心能力 | 全仓品牌独立化与历史前缀清理、双层成本与超时熔断、合法 JSON 日志、双协议模型、严格权限边界、跨平台 Daemon 自动拉起与配置向导、Docker / CI / PR Review 与完整文档 | 全仓历史前缀扫描为 0；`ruff`/`mypy`/单测/集成测试全过；28/28 固定评测集与成本/安全红线全部拦截通过。 |
 
-重构按两步推进：第一步完成 [S8](./stages/s8.md) 中的 Memory、RAG、运行时容错和统一引用；第二步依次推进 [S11](./stages/s11.md) 五大工具领域接入与 [S12](./stages/s12.md) 固定评测集与安全回归。
+重构按两步推进：第一步完成 [S8](./stages/s8.md) 中的 Memory、RAG、运行时容错和统一引用；第二步依次推进 [S11](./stages/s11.md) 五大工具领域接入与 [S12](./stages/s12.md) 固定评测集与安全回归；随后通过 [S13](./stages/s13.md) 完成开源产品化、预算与权限护栏及多形态部署交付。
 
 ## 模块关系
 
 ```mermaid
 flowchart LR
-    TUI["本地 TUI"] <--> Core["kama-core：会话与 IPC"]
+    TUI["本地 TUI / CLI"] <--> Core["sk-core：会话与 IPC"]
     Trigger["手动、定时与文件事件"] --> Jobs["S9：Job 和检查点"]
     Jobs --> Core
     Core --> Run["AgentRunner & 守卫层"]

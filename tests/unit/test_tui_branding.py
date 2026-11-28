@@ -4,7 +4,7 @@ from io import StringIO
 from rich.console import Console
 from textual.app import App, ComposeResult
 
-from kama_claude.tui.branding import ShoreKeeperBranding, render_branding, render_portrait
+from shorekeeper.tui.branding import ShoreKeeperBranding, render_branding, render_portrait
 
 
 # 功能：验证静态与极窄模式保留可读标题、角色名称与命令引导。

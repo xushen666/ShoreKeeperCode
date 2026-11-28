@@ -15,7 +15,7 @@ from tests.evals.runner import compare_baseline, run_deterministic_evals  # noqa
 
 # 执行固定评测集并打印量化指标与失败定位摘要。
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run KamaClaude fixed evaluation suite")
+    parser = argparse.ArgumentParser(description="Run ShoreKeeperCode fixed evaluation suite")
     parser.add_argument(
         "--mode", choices=("deterministic",), default="deterministic",
         help="Evaluation execution mode",

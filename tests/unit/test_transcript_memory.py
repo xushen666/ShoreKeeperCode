@@ -1,12 +1,12 @@
 from pathlib import Path
 
-from kama_claude.core.access import AccessStore
-from kama_claude.core.bus.events import RunFinishedEvent, RunStartedEvent
-from kama_claude.core.events.writer import EventWriter
-from kama_claude.core.memory.base import MemorySource
-from kama_claude.core.memory.layers.transcripts import TranscriptAccess, TranscriptMemory
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
+from shorekeeper.core.access import AccessStore
+from shorekeeper.core.bus.events import RunFinishedEvent, RunStartedEvent
+from shorekeeper.core.events.writer import EventWriter
+from shorekeeper.core.memory.base import MemorySource
+from shorekeeper.core.memory.layers.transcripts import TranscriptAccess, TranscriptMemory
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
 
 _TIME = "2026-11-25T00:00:00+00:00"
 

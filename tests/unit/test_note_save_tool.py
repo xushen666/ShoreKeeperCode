@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from kama_claude.core.session.store import SessionStore
-from kama_claude.core.tools.builtin.note_save import NoteSaveTool
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.tools.builtin.note_save import NoteSaveTool
 
 
 # 功能：验证 note_save 正常调用会把 content 写入 notes.md
@@ -28,5 +28,5 @@ async def test_note_save_rejects_empty_content(tmp_path: Path) -> None:
     result = await tool.invoke({"content": "   "})
 
     assert result.is_error
-    assert result.error_type == "runtime_error"
+    assert result.error_type == "schema_error"
     assert store.read_notes("sess-1") == ""

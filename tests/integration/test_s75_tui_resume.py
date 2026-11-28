@@ -10,8 +10,8 @@ from dotenv import load_dotenv
 from textual.pilot import Pilot
 from textual.widgets import Static, TextArea
 
-from kama_claude.core.session.store import SessionStore
-from kama_claude.tui.app import KamaTuiApp
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.tui.app import ShoreKeeperTuiApp
 from tests.conftest import daemon_process
 from tests.integration.test_s75_tui_sessions import _render_widget, _select
 
@@ -42,10 +42,10 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
     marker = "cedar-73821"
     first_message = f"Remember the value {marker} for this conversation. Reply with only OK."
     next_message = "What exact value did I ask you to remember? Reply with only that value."
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
 
     async with daemon_process(tmp_path, free_port, with_model=True):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _select(pilot, app, "new")
             session_id = app._session_id
@@ -68,7 +68,7 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
     previous_run_ids = list(store.read_meta(session_id).run_ids)
 
     async with daemon_process(tmp_path, free_port, with_model=True):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _select(pilot, app, session_id)
             prompt = app.query_one("#prompt", TextArea)

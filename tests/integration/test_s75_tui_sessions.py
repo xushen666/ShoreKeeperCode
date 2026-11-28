@@ -10,26 +10,26 @@ from rich.console import Console
 from textual.pilot import Pilot
 from textual.widgets import OptionList, Static
 
-from kama_claude.core.app import CoreApp
-from kama_claude.core.bus.events import LlmTokenEvent, RunStartedEvent, SessionMessageReceivedEvent
-from kama_claude.core.config import KamaConfig
-from kama_claude.core.llm.types import ToolCallBlock
-from kama_claude.core.permissions.manager import PermissionManager
-from kama_claude.core.runner import AgentRunner
-from kama_claude.core.session.manager import SessionManager
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
-from kama_claude.core.tools.builtin.write_file import WriteFileTool
-from kama_claude.core.tools.invocation import invoke_tool
-from kama_claude.core.tools.registry import ToolRegistry
-from kama_claude.core.transport.ipc_broadcaster import IpcEventBroadcaster
-from kama_claude.core.transport.socket_server import SocketServer
-from kama_claude.core.workspace import WorkspaceStore
-from kama_claude.tui.app import (
+from shorekeeper.core.app import CoreApp
+from shorekeeper.core.bus.events import LlmTokenEvent, RunStartedEvent, SessionMessageReceivedEvent
+from shorekeeper.core.config import ShoreKeeperConfig
+from shorekeeper.core.llm.types import ToolCallBlock
+from shorekeeper.core.permissions.manager import PermissionManager
+from shorekeeper.core.runner import AgentRunner
+from shorekeeper.core.session.manager import SessionManager
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.tools.builtin.write_file import WriteFileTool
+from shorekeeper.core.tools.invocation import invoke_tool
+from shorekeeper.core.tools.registry import ToolRegistry
+from shorekeeper.core.transport.ipc_broadcaster import IpcEventBroadcaster
+from shorekeeper.core.transport.socket_server import SocketServer
+from shorekeeper.core.workspace import WorkspaceStore
+from shorekeeper.tui.app import (
     ChatTextArea,
-    KamaTuiApp,
     LLMStreamBlock,
     SessionPickerScreen,
+    ShoreKeeperTuiApp,
 )
 from tests.conftest import daemon_process
 
@@ -37,7 +37,7 @@ _NOW = "2026-11-23T08:00:00+00:00"
 
 
 # 等待 TUI 完成后台连接与事件订阅
-async def _wait_connected(pilot: Pilot[None], app: KamaTuiApp) -> None:
+async def _wait_connected(pilot: Pilot[None], app: ShoreKeeperTuiApp) -> None:
     async with asyncio.timeout(5):
         while app._client is None:
             await pilot.pause(0.02)
@@ -45,7 +45,7 @@ async def _wait_connected(pilot: Pilot[None], app: KamaTuiApp) -> None:
 
 
 # 通过 Ctrl+O 打开会话选择弹层并选中指定会话（或新建会话）
-async def _select(pilot: Pilot[None], app: KamaTuiApp, session_id: str) -> None:
+async def _select(pilot: Pilot[None], app: ShoreKeeperTuiApp, session_id: str) -> None:
     await _wait_connected(pilot, app)
     if not isinstance(app.screen, SessionPickerScreen):
         await pilot.press("ctrl+o")
@@ -84,7 +84,7 @@ def _render_widget(widget: Static) -> str:
 # 功能：验证结束与退出的状态差异，以及旧聊天和一次性运行的历史可读性。
 # 设计：在实际存储中准备历史，启动真实 daemon，通过 Textual 按键操作并核对持久化状态。
 async def test_tui_open_close_reopen_and_disconnect(tmp_path: Path, free_port: int) -> None:
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
     chat = Session("sess-old-chat", "chat", "closed", "旧消息", _NOW, _NOW)
     once = Session("sess-old-run", "one_shot", "closed", "一次性任务", _NOW, _NOW)
     store.write_meta(chat)
@@ -94,7 +94,7 @@ async def test_tui_open_close_reopen_and_disconnect(tmp_path: Path, free_port: i
     store.append_message(once.id, "user", "一次性任务的消息")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _select(pilot, app, chat.id)
             prompt = app.query_one(ChatTextArea)
@@ -133,7 +133,7 @@ async def test_tui_open_close_reopen_and_disconnect(tmp_path: Path, free_port: i
 # 功能：验证终端报告历史读取失败并允许选择其他会话。
 # 设计：令真实存储含损坏记录，再检查终端错误、另一会话的历史和原始文件。
 async def test_tui_reports_invalid_history(tmp_path: Path, free_port: int) -> None:
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
     broken = Session("sess-broken", "chat", "active", "损坏的记录", _NOW, _NOW)
     good = Session("sess-good", "chat", "active", "正常的记录", _NOW, _NOW)
     store.write_meta(broken)
@@ -143,7 +143,7 @@ async def test_tui_reports_invalid_history(tmp_path: Path, free_port: int) -> No
     store.append_message(good.id, "user", "仍可打开此历史")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _select(pilot, app, broken.id)
             assert any(
@@ -157,14 +157,14 @@ async def test_tui_reports_invalid_history(tmp_path: Path, free_port: int) -> No
 # 功能：验证会话索引无法读取时仍允许用户主动新建会话。
 # 设计：保存损坏的会话元数据，检查弹层错误提示和新会话成功建立后的磁盘状态。
 async def test_tui_allows_new_session_when_list_fails(tmp_path: Path, free_port: int) -> None:
-    store = SessionStore(tmp_path / ".kama" / "sessions")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
     broken = Session("sess-broken", "chat", "active", "损坏的记录", _NOW, _NOW)
     store.write_meta(broken)
     meta = store.session_dir(broken.id) / "meta.json"
     meta.write_text("{\n", encoding="utf-8")
 
     async with daemon_process(tmp_path, free_port):
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _wait_connected(pilot, app)
             await pilot.press("ctrl+o")
@@ -187,7 +187,7 @@ async def test_tui_allows_new_session_when_list_fails(tmp_path: Path, free_port:
 async def _core_with_event_bus(home: Path, port: int) -> AsyncIterator[CoreApp]:
     core = CoreApp()
     bus = core._bus
-    config = KamaConfig(port=port)
+    config = ShoreKeeperConfig(port=port)
     permissions = PermissionManager(timeout_s=60)
     core._permission_manager = permissions
     core._workspaces = WorkspaceStore(home / "workspaces.db")
@@ -222,7 +222,7 @@ async def test_tui_isolates_events_and_pending_approvals(tmp_path: Path, free_po
         assert core._sessions is not None
         first = await core._sessions.create("chat", "甲会话")
         second = await core._sessions.create("chat", "乙会话")
-        app = KamaTuiApp("127.0.0.1", free_port)
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
         async with app.run_test() as pilot:
             await _select(pilot, app, second.id)
             await core._bus.publish(SessionMessageReceivedEvent(
@@ -266,7 +266,7 @@ async def test_tui_isolates_events_and_pending_approvals(tmp_path: Path, free_po
                 assert app.approval.has_class("-open")
                 await pilot.press("ctrl+q")
 
-                reconnected = KamaTuiApp("127.0.0.1", free_port)
+                reconnected = ShoreKeeperTuiApp("127.0.0.1", free_port)
                 async with reconnected.run_test() as new_pilot:
                     await _select(new_pilot, reconnected, first.id)
                     assert not reconnected.approval.has_class("-open")

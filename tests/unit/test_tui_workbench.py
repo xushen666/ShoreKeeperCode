@@ -6,8 +6,8 @@ from rich.console import Console, RenderableType
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 
-from kama_claude.core.bus.commands import McpServerSummary, SessionListItem
-from kama_claude.tui.panels import (
+from shorekeeper.core.bus.commands import McpServerSummary, SessionListItem
+from shorekeeper.tui.panels import (
     ApprovalPane,
     ChangesPanel,
     McpPanel,
@@ -17,7 +17,7 @@ from kama_claude.tui.panels import (
     StatusPanel,
     TasksPanel,
 )
-from kama_claude.tui.widgets import ToolCall, ToolGroup, ToolRow
+from shorekeeper.tui.widgets import ToolCall, ToolGroup, ToolRow
 
 
 class PanelsTestApp(App[None]):

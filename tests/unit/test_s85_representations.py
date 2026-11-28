@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.access import AccessStore, SessionAccess
-from kama_claude.core.evidence import EvidenceError, EvidenceRun
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.memory.store import (
+from shorekeeper.core.access import AccessStore, SessionAccess
+from shorekeeper.core.evidence import EvidenceError, EvidenceRun
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.memory.store import (
     MemoryStore,
     MemoryTarget,
     NoteRef,
@@ -14,8 +14,8 @@ from kama_claude.core.memory.store import (
     SuggestionDraft,
     content_hash,
 )
-from kama_claude.core.rag.pipeline import RAGPipeline
-from kama_claude.core.retrieval.hybrid import HybridRetriever
+from shorekeeper.core.rag.pipeline import RAGPipeline
+from shorekeeper.core.retrieval.hybrid import HybridRetriever
 
 
 # 功能：验证主题经过审核才进入独立检索，且笔记修订会立即移除旧主题证据。
@@ -89,7 +89,7 @@ def test_theme_review_and_derivative_removal(tmp_path: Path) -> None:
 # 功能：验证真实混合检索、跨作用域拒绝、重要偏好预加载和派生主题引用失效。
 # 设计：固定中英文笔记与主题，以独立会话授权运行真实 ONNX 和 Chroma，检查来源 ID 与引用编号。
 async def test_theme_retrieval_and_shared_run_budget(tmp_path: Path) -> None:
-    model = os.environ.get("KAMA_EMBEDDING_MODEL")
+    model = os.environ.get("SK_EMBEDDING_MODEL")
     if not model:
         pytest.skip("需要本地 multilingual-e5-small 模型")
     store = MemoryStore(tmp_path / "data.db")

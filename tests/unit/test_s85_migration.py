@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.access import AccessStore, SessionAccess
-from kama_claude.core.dreaming.worker import DreamingWorker
-from kama_claude.core.memory.base import SuggestionDraft
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.rag.pipeline import DocumentStore
-from kama_claude.core.retrieval.base import StoreError
-from kama_claude.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.access import AccessStore, SessionAccess
+from shorekeeper.core.dreaming.worker import DreamingWorker
+from shorekeeper.core.memory.base import SuggestionDraft
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.rag.pipeline import DocumentStore
+from shorekeeper.core.retrieval.base import StoreError
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
 
 _SCOPE = "legacy-project"
 _RECIPIENT = "http://127.0.0.1:11434/v1/ · 本地模型"

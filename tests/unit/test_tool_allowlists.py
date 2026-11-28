@@ -7,20 +7,20 @@ import pytest
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
-from kama_claude.core.agents.loader import AgentProfileLoader
-from kama_claude.core.bus.events import PermissionRequestedEvent
-from kama_claude.core.config import KamaConfig
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.llm.provider import AnthropicProvider
-from kama_claude.core.llm.types import ToolCallBlock
-from kama_claude.core.permissions.manager import PermissionManager
-from kama_claude.core.runner import AgentRunner
-from kama_claude.core.skills.loader import SkillLoader
-from kama_claude.core.subagent.registry import BackgroundTaskRegistry
-from kama_claude.core.subagent.tool import SpawnAgentTool
-from kama_claude.core.task.manager import TaskManager
-from kama_claude.core.tools.invocation import invoke_tool
-from kama_claude.core.tools.registry import ToolRegistry
+from shorekeeper.core.agents.loader import AgentProfileLoader
+from shorekeeper.core.bus.events import PermissionRequestedEvent
+from shorekeeper.core.config import ShoreKeeperConfig
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.llm.provider import AnthropicProvider
+from shorekeeper.core.llm.types import ToolCallBlock
+from shorekeeper.core.permissions.manager import PermissionManager
+from shorekeeper.core.runner import AgentRunner
+from shorekeeper.core.skills.loader import SkillLoader
+from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
+from shorekeeper.core.subagent.tool import SpawnAgentTool
+from shorekeeper.core.task.manager import TaskManager
+from shorekeeper.core.tools.invocation import invoke_tool
+from shorekeeper.core.tools.registry import ToolRegistry
 
 
 # 创建使用真实运行依赖的子 Agent 工具
@@ -41,9 +41,9 @@ def _spawn_tool(provider: AnthropicProvider, bus: EventBus, runs_dir: Path) -> S
 def _load_registries(
     workspace: Path, provider: AnthropicProvider, configured_tools: list[str] | None,
 ) -> tuple[ToolRegistry, ToolRegistry]:
-    skills_dir = workspace / ".kama" / "skills"
+    skills_dir = workspace / ".shorekeeper" / "skills"
     skills_dir.mkdir(parents=True)
-    agents_dir = workspace / ".kama" / "agents"
+    agents_dir = workspace / ".shorekeeper" / "agents"
     agents_dir.mkdir(parents=True)
     skill_entry = "" if configured_tools is None else f"allowed_tools: {json.dumps(configured_tools)}\n"
     agent_entry = "" if configured_tools is None else f"allowed_tools = {json.dumps(configured_tools)}\n"
@@ -57,7 +57,7 @@ def _load_registries(
     profile = AgentProfileLoader().load("local")
     assert profile is not None
     bus = EventBus()
-    main = AgentRunner(KamaConfig())._build_registry(
+    main = AgentRunner(ShoreKeeperConfig())._build_registry(
         TaskManager(workspace / "root-tasks"),
         run_id="parent",
         provider=provider,
@@ -81,7 +81,7 @@ async def test_tool_allowlists_control_schemas_and_invocation(
     target.write_text("原始内容", encoding="utf-8")
     async with AsyncAnthropic() as client:
         registries = _load_registries(
-            tmp_path, AnthropicProvider(KamaConfig().llm.default_model, client=client),
+            tmp_path, AnthropicProvider(ShoreKeeperConfig().llm.default_model, client=client),
             configured_tools,
         )
 
@@ -117,7 +117,7 @@ async def test_listed_write_file_requires_approval(
     monkeypatch.chdir(tmp_path)
     async with AsyncAnthropic() as client:
         registries = _load_registries(
-            tmp_path, AnthropicProvider(KamaConfig().llm.default_model, client=client), ["write_file"],
+            tmp_path, AnthropicProvider(ShoreKeeperConfig().llm.default_model, client=client), ["write_file"],
         )
 
     target = tmp_path / "target.txt"
@@ -157,7 +157,7 @@ async def test_spawn_agent_rejects_invalid_profile_before_starting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    profile_dir = tmp_path / ".kama" / "agents"
+    profile_dir = tmp_path / ".shorekeeper" / "agents"
     profile_dir.mkdir(parents=True)
     (profile_dir / "local.toml").write_text(
         '[agent]\nallowed_tools = [{name = "write_file"}]\n', encoding="utf-8",
@@ -165,7 +165,7 @@ async def test_spawn_agent_rejects_invalid_profile_before_starting(
     runs_dir = tmp_path / "runs"
     async with AsyncAnthropic() as client:
         tool = _spawn_tool(
-            AnthropicProvider(KamaConfig().llm.default_model, client=client), EventBus(), runs_dir,
+            AnthropicProvider(ShoreKeeperConfig().llm.default_model, client=client), EventBus(), runs_dir,
         )
         result = await tool.invoke({
             "description": "测试配置", "prompt": "写入文件", "subagent_type": "local",

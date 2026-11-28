@@ -29,19 +29,21 @@ async def daemon_process(
     env = os.environ.copy()
     if not with_model:
         env.pop("ANTHROPIC_API_KEY", None)
+        env.pop("OPENAI_API_KEY", None)
+        env.pop("SK_LLM_API_KEY", None)
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
-    env["KAMA_CONFIG"] = str(home / "config.toml")
-    env["KAMA_HOST"] = "127.0.0.1"
-    env["KAMA_PORT"] = str(port)
-    env["KAMA_LOG_FILE"] = ""
-    env["KAMA_LOG_LEVEL"] = "WARNING"
-    env["KAMA_TRACE_ENABLED"] = "1" if with_trace else "0"
+    env["SK_CONFIG"] = str(home / "config.toml")
+    env["SK_HOST"] = "127.0.0.1"
+    env["SK_PORT"] = str(port)
+    env["SK_LOG_FILE"] = ""
+    env["SK_LOG_LEVEL"] = "WARNING"
+    env["SK_TRACE_ENABLED"] = "1" if with_trace else "0"
     if with_trace:
-        env["KAMA_TRACE_FILE"] = str(home / "trace.jsonl")
-        env["KAMA_TRACE_INCLUDE_LLM_PAYLOAD"] = "1"
+        env["SK_TRACE_FILE"] = str(home / "trace.jsonl")
+        env["SK_TRACE_INCLUDE_LLM_PAYLOAD"] = "1"
 
-    proc = subprocess.Popen([sys.executable, "-m", "kama_claude.core"], cwd=home, env=env)
+    proc = subprocess.Popen([sys.executable, "-m", "shorekeeper.core"], cwd=home, env=env)
 
     try:
         deadline = time.monotonic() + 20.0

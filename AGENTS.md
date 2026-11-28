@@ -4,7 +4,7 @@
 
 **用户每次在消息中提到 `AGENTS.md`，必须重新读取本文件全文。** 以当前文件为准。
 
-修改代码或运行项目检查前，查阅 [AGENT.md](AGENT.md) 中的编码、测试和协议文档约定。约定冲突时，以本文件为准。
+代码检查、测试、注释与协议文档约束统一以本文件为准。
 
 ## 阶段开发文档
 
@@ -53,3 +53,21 @@
 - Python 文件开头禁止添加模块 docstring 或 shebang。注释使用中文，术语保留英文，控制注释数量。
 - 需要执行脚本时，先把脚本写入文件再调用。禁止在 Bash 命令中内联长命令、多行命令或长 Python 脚本。执行脚本同样遵守源代码编辑规则。
 - 实现、运行、测试并迭代，直到所需功能正确运行。验证由实施者完成，禁止把测试交给用户。实现和测试必须使用真实行为，禁止使用 mock、假实现或专为通过测试而编写的规避逻辑。
+- 所有函数必须紧邻 `def` 或 `async def` 上方编写一行中文单行注释，说明函数职责；禁止多行 docstring。
+- 所有测试函数（`def test_*` / `async def test_*`）必须紧邻定义上方编写两行中文注释：`# 功能：...` 说明验证的不变式或行为，`# 设计：...` 说明测试设计、边界条件与断言理由。
+
+## 常用检查与协议约定
+
+```bash
+uv sync
+uv run ruff check src tests scripts
+uv run mypy src
+uv run pytest tests/unit -v
+uv run pytest tests/integration -v
+uv run python scripts/gen_protocol_doc.py --check
+uv run python scripts/run_evals.py --mode deterministic
+```
+
+- 入口命令为 `sk`（CLI 与 TUI 默认入口）、`sk-core`（常驻守护进程）和 `sk-tui`（Textual 工作台）。`sk-tui` 为主要交互界面，`sk` CLI 服务于批处理、运维排查与自动化流程。
+- 变更 `src/shorekeeper/core/bus/` 中的 Pydantic 契约模型后，必须重新执行 `uv run python scripts/gen_protocol_doc.py` 同步生成 `WIRE_PROTOCOL.md`。
+- 四层配置优先级：内建默认值 → `~/.shorekeeper/config.toml` → `.shorekeeper/config.toml` → `~/.shorekeeper/.env` → `.shorekeeper/.env` / `.env` → 系统环境变量（`SK_*`）。

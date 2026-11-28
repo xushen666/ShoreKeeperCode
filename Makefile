@@ -1,4 +1,4 @@
-.PHONY: lint test integration-test docs verify-s0
+.PHONY: lint test integration-test eval docs verify
 
 lint:
 	uv run ruff check src tests scripts
@@ -10,13 +10,16 @@ test:
 integration-test:
 	uv run pytest tests/integration -v
 
+eval:
+	uv run python scripts/run_evals.py --mode deterministic --baseline docs/evals-baseline.json
+
 docs:
 	uv run python scripts/gen_protocol_doc.py
 
-verify-s0:
-	uv sync --frozen
+verify:
+	uv sync
 	uv run ruff check src tests scripts
 	uv run mypy src
 	uv run pytest tests/unit -v
-	uv run pytest tests/integration -k ping -v
 	uv run python scripts/gen_protocol_doc.py --check
+	uv run python scripts/run_evals.py --mode deterministic --baseline docs/evals-baseline.json

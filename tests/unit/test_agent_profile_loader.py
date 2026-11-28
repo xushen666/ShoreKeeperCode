@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from kama_claude.core.agents.loader import AgentProfileLoader
+from shorekeeper.core.agents.loader import AgentProfileLoader
 
 
 # 功能：内建 planner 角色配置应能被 AgentProfileLoader 加载
@@ -64,9 +64,9 @@ model = "claude-sonnet-4-6"
 
 
 # 功能：项目本地角色配置应覆盖内建同名配置
-# 设计：在 .kama/agents/ 中写入同名 TOML，monkeypatch cwd，断言加载到本地版本
+# 设计：在 .shorekeeper/agents/ 中写入同名 TOML，monkeypatch cwd，断言加载到本地版本
 def test_project_overrides_builtin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    local_agents = tmp_path / ".kama" / "agents"
+    local_agents = tmp_path / ".shorekeeper" / "agents"
     local_agents.mkdir(parents=True)
     (local_agents / "planner.toml").write_text(
         '[agent]\ndescription = "local planner"\nsystem_prompt = "local prompt"\n'
@@ -88,7 +88,7 @@ def test_profile_preserves_optional_allowed_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, expected: list[str] | None,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    profile_dir = tmp_path / ".kama" / "agents"
+    profile_dir = tmp_path / ".shorekeeper" / "agents"
     profile_dir.mkdir(parents=True)
     (profile_dir / "local.toml").write_text(f"[agent]\n{entry}", encoding="utf-8")
 
@@ -104,7 +104,7 @@ def test_profile_rejects_invalid_allowed_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    profile_dir = tmp_path / ".kama" / "agents"
+    profile_dir = tmp_path / ".shorekeeper" / "agents"
     profile_dir.mkdir(parents=True)
     (profile_dir / "planner.toml").write_text(
         f"[agent]\nallowed_tools = {value}\n", encoding="utf-8",
@@ -120,7 +120,7 @@ def test_list_all_merges_and_parses_extended_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    local_dir = tmp_path / ".kama" / "agents"
+    local_dir = tmp_path / ".shorekeeper" / "agents"
     local_dir.mkdir(parents=True)
     (local_dir / "explorer.toml").write_text(
         '[agent]\ndescription = "custom explorer"\nsystem_prompt = "scan"\n'
@@ -158,7 +158,7 @@ def test_profile_rejects_invalid_extended_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field_line: str, pattern: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    local_dir = tmp_path / ".kama" / "agents"
+    local_dir = tmp_path / ".shorekeeper" / "agents"
     local_dir.mkdir(parents=True)
     (local_dir / "bad.toml").write_text(f"[agent]\n{field_line}", encoding="utf-8")
 

@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from anthropic import AsyncAnthropic
 
-from kama_claude.core.dreaming.pipeline import _parse_suggestions
-from kama_claude.core.dreaming.worker import DreamingWorker
-from kama_claude.core.llm.provider import AnthropicProvider
-from kama_claude.core.memory.base import MemorySource
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.memory.store import MemoryStore
-from kama_claude.core.memory.worker import MemoryWorker
+from shorekeeper.core.dreaming.pipeline import _parse_suggestions
+from shorekeeper.core.dreaming.worker import DreamingWorker
+from shorekeeper.core.llm.provider import AnthropicProvider
+from shorekeeper.core.memory.base import MemorySource
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.memory.store import MemoryStore
+from shorekeeper.core.memory.worker import MemoryWorker
 
 _RECIPIENT = "http://127.0.0.1:11434/v1/ · 本地模型"
 

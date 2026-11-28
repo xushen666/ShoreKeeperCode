@@ -6,13 +6,13 @@ from typing import Any
 import pytest
 from dotenv import load_dotenv
 
-from kama_claude.core.bus.events import RunFinishedEvent, RunStartedEvent
-from kama_claude.core.events.writer import EventWriter
-from kama_claude.core.memory.store import MemoryStore
-from kama_claude.core.session.model import Session
-from kama_claude.core.session.store import SessionStore
-from kama_claude.core.storage.sqlite_store import SQLiteStore
-from kama_claude.core.transport.socket_client import IpcError, SocketClient
+from shorekeeper.core.bus.events import RunFinishedEvent, RunStartedEvent
+from shorekeeper.core.events.writer import EventWriter
+from shorekeeper.core.memory.store import MemoryStore
+from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.transport.socket_client import IpcError, SocketClient
 from tests.conftest import daemon_process
 from tests.integration.test_s8_workspaces import _connected
 
@@ -56,7 +56,7 @@ async def test_knowledge_ipc_reviews_topic_and_resolves_note_sources(
         })
         topic = reviewed["items"][0]
         assert topic["id"] != note["id"]
-        db = SQLiteStore(tmp_path / ".kama" / "memory" / "data.db")
+        db = SQLiteStore(tmp_path / ".shorekeeper" / "memory" / "data.db")
         hit, = db.keyword_search((project,), ("representation",), "SQLite", 1)
         ref = hit.ref.model_dump(mode="json")
         result = await client.send_command("knowledge.manage", {
@@ -97,7 +97,7 @@ async def _write_history_turn(
 async def test_knowledge_ipc_reads_explicit_historical_session(tmp_path: Path, free_port: int) -> None:
     async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
         project = await _register(client, tmp_path / "project")
-        sessions = SessionStore(tmp_path / ".kama" / "sessions")
+        sessions = SessionStore(tmp_path / ".shorekeeper" / "sessions")
         timestamp = "2026-11-25T00:00:00+00:00"
         session = Session("sess-history-fixture", "chat", "active", "", timestamp, timestamp)
         await _write_history_turn(sessions, session, "before-binding", "SQLite 归属前问题")
@@ -149,7 +149,7 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
             "category": "decision",
         })
         record = result["items"][0]
-        store = MemoryStore(tmp_path / ".kama" / "memory" / "data.db")
+        store = MemoryStore(tmp_path / ".shorekeeper" / "memory" / "data.db")
         ref = store.keyword_search((first,), "memory", "orion", 1)[0].ref.model_dump(mode="json")
         with pytest.raises(IpcError, match="不属于"):
             await client.send_command("knowledge.manage", {
@@ -196,7 +196,7 @@ async def test_real_model_uses_authorized_knowledge(
     tmp_path: Path, free_port: int, kind: str,
 ) -> None:
     load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
-    if not os.environ.get("ANTHROPIC_API_KEY") or not os.environ.get("KAMA_EMBEDDING_MODEL"):
+    if not os.environ.get("ANTHROPIC_API_KEY") or not os.environ.get("SK_EMBEDDING_MODEL"):
         pytest.skip("需要模型凭据和本地 Embedding 文件")
 
     marker = "retrieved-payload-734091"
@@ -322,7 +322,7 @@ async def test_real_model_uses_authorized_knowledge(
         assert marker in hit["items"][0]["content"]
         if kind == "memory":
             assert hit["items"][0]["sources"][0]["run_id"] == finished["run_id"]
-        store = SessionStore(tmp_path / ".kama" / "sessions")
+        store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
         history = store.session_dir(sid) / "thread.jsonl"
         event_log = store.runs_dir(sid) / run_id / "events.jsonl"
         await asyncio.sleep(0.15)

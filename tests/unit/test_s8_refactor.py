@@ -6,36 +6,36 @@ from pathlib import Path
 import httpx
 import pytest
 
-from kama_claude.core.access import AccessStore
-from kama_claude.core.citation_verifier import CitationVerifier, extract_citations
-from kama_claude.core.compact.budget import estimate_tokens, offload_old_tool_results
-from kama_claude.core.config import get_config
-from kama_claude.core.dreaming.pipeline import parse_suggestions_tolerant
-from kama_claude.core.dreaming.worker import DreamingWorker
-from kama_claude.core.events.bus import EventBus
-from kama_claude.core.evidence import EvidenceRun
-from kama_claude.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
-from kama_claude.core.loop import AgentLoop
-from kama_claude.core.memory.base import MemorySource, WriteGateInput, check_write_gate
-from kama_claude.core.memory.manager import MemoryManager
-from kama_claude.core.rag.pipeline import RAGPipeline
-from kama_claude.core.retrieval.base import IndexUnavailable
-from kama_claude.core.retrieval.embedding import HttpEmbeddingClient
-from kama_claude.core.retrieval.hybrid import HybridRetriever, QueryRewriter
-from kama_claude.core.retrieval.rerank import HttpRerankerClient
-from kama_claude.core.session.state import SessionStateStore
-from kama_claude.core.session.store import SessionStore
-from kama_claude.core.storage.sqlite_store import SQLiteStore
-from kama_claude.core.tools.base import BaseTool, ToolResult
-from kama_claude.core.tools.guard import ToolRuntimeGuard, wrap_empty_result
-from kama_claude.core.tools.invocation import invoke_tool
-from kama_claude.core.tools.registry import ToolRegistry
+from shorekeeper.core.access import AccessStore
+from shorekeeper.core.citation_verifier import CitationVerifier, extract_citations
+from shorekeeper.core.compact.budget import estimate_tokens, offload_old_tool_results
+from shorekeeper.core.config import get_config
+from shorekeeper.core.dreaming.pipeline import parse_suggestions_tolerant
+from shorekeeper.core.dreaming.worker import DreamingWorker
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.evidence import EvidenceRun
+from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
+from shorekeeper.core.loop import AgentLoop
+from shorekeeper.core.memory.base import MemorySource, WriteGateInput, check_write_gate
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.rag.pipeline import RAGPipeline
+from shorekeeper.core.retrieval.base import IndexUnavailable
+from shorekeeper.core.retrieval.embedding import HttpEmbeddingClient
+from shorekeeper.core.retrieval.hybrid import HybridRetriever, QueryRewriter
+from shorekeeper.core.retrieval.rerank import HttpRerankerClient
+from shorekeeper.core.session.state import SessionStateStore
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.tools.base import BaseTool, ToolResult
+from shorekeeper.core.tools.guard import ToolRuntimeGuard, wrap_empty_result
+from shorekeeper.core.tools.invocation import invoke_tool
+from shorekeeper.core.tools.registry import ToolRegistry
 
 
 # 功能：验证 Config 支持 [retrieval] 小节和环境变量覆盖且保持 TOML 校验。
 # 设计：临时目录写 TOML 和 .env，断言外部 API 配置被正确加载。
 def test_retrieval_config_from_toml_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    toml_path = tmp_path / "kama.toml"
+    toml_path = tmp_path / "shorekeeper.toml"
     toml_path.write_text(
         '[retrieval]\nembedding_api_url = "https://emb.example/v1/embeddings"\n'
         'embedding_model = "text-emb"\nrerank_api_url = "https://rerank.example/v1/rerank"\n'
@@ -43,8 +43,8 @@ def test_retrieval_config_from_toml_and_env(tmp_path: Path, monkeypatch: pytest.
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("KAMA_CONFIG", str(toml_path))
-    monkeypatch.setenv("KAMA_EMBEDDING_API_KEY", "secret-key")
+    monkeypatch.setenv("SK_CONFIG", str(toml_path))
+    monkeypatch.setenv("SK_EMBEDDING_API_KEY", "secret-key")
     cfg = get_config()
     assert cfg.retrieval.embedding_api_url == "https://emb.example/v1/embeddings"
     assert cfg.retrieval.embedding_api_key == "secret-key"
@@ -248,8 +248,8 @@ async def test_guard_and_citation_self_repair(tmp_path: Path) -> None:
     grant = access_store.configure("s1", "alpha", "rec", True, False, False)
     evidence = EvidenceRun(MemoryManager(db, retriever), rag, access_store, "s1", "alpha", "rec", grant)
 
-    from kama_claude.core.context import ExecutionContext
-    from kama_claude.core.tools.builtin.rag_tool import KnowledgeSearchTool
+    from shorekeeper.core.context import ExecutionContext
+    from shorekeeper.core.tools.builtin.rag_tool import KnowledgeSearchTool
 
     class _StubLLM:
         def __init__(self) -> None:

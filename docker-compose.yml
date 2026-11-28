@@ -1,0 +1,48 @@
+services:
+  sk-core:
+    build: .
+    container_name: shorekeeper-core
+    ports:
+      - "127.0.0.1:7437:7437"
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SK_LLM_PROVIDER: ${SK_LLM_PROVIDER:-auto}
+      SK_LLM_DEFAULT_MODEL: ${SK_LLM_DEFAULT_MODEL:-claude-sonnet-4-6}
+      SK_LLM_BASE_URL: ${SK_LLM_BASE_URL:-}
+      SK_LLM_API_KEY: ${SK_LLM_API_KEY:-}
+      SK_HOST: 0.0.0.0
+      SK_PORT: 7437
+      SK_LOG_FORMAT: ${SK_LOG_FORMAT:-json}
+      SK_MAX_COST_USD: ${SK_MAX_COST_USD:-1.0}
+      SK_SESSION_MAX_COST_USD: ${SK_SESSION_MAX_COST_USD:-5.0}
+      SK_MAX_TOTAL_TOKENS: ${SK_MAX_TOTAL_TOKENS:-200000}
+      SK_RUN_TIMEOUT_S: ${SK_RUN_TIMEOUT_S:-300}
+    volumes:
+      - sk_data:/home/sk/.shorekeeper
+      - .:/workspace
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('127.0.0.1',7437),2); s.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  sk-cli:
+    build: .
+    profiles: ["cli"]
+    depends_on:
+      sk-core:
+        condition: service_healthy
+    environment:
+      SK_HOST: sk-core
+      SK_PORT: 7437
+    volumes:
+      - sk_data:/home/sk/.shorekeeper
+      - .:/workspace
+    entrypoint: ["sk"]
+    stdin_open: true
+    tty: true
+
+volumes:
+  sk_data:
