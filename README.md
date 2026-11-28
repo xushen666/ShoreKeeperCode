@@ -4,98 +4,98 @@
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-A **personal Coding + Knowledge AI Agent** built in Python/`asyncio`, refactored and extended for standalone production use. It pairs a cross-platform daemon/TUI architecture with deterministic runtime guards, multi-provider LLM streaming (Anthropic & OpenAI-compatible), hybrid project/personal RAG memory, zero-trust tool permissions, hard USD/token cost ceilings, and a 5-layer fault trace.
+一个基于 Python / `asyncio` 构建的**个人编程与个人知识 AI Agent**，围绕生产级可用性进行了系统化重构与扩展。项目采用跨平台守护进程与终端工作台（TUI）分离架构，内置确定性运行时护栏、双协议大模型流式接入（Anthropic 与 OpenAI 兼容协议）、项目/个人双域混合 RAG 记忆、零信任工具权限边界、双层美元与 Token 成本熔断以及五层故障 Trace 定位系统。
 
 ![ShoreKeeperCode TUI Workbench](docs/assets/tui-splash.svg)
 
 ---
 
-## 1. Target Users, Tasks & Success Criteria
+## 1. 目标用户、核心任务与量化成功标准
 
-| Dimension | Definition |
-|---|---|
-| **Target Users** | Solo developers, engineers onboarding unfamiliar repositories, and power users building a local-first personal knowledge + coding assistant. |
-| **Core Tasks** | (1) Multi-file codebase exploration, targeted editing, and shell/Python verification; (2) Project-scoped & personal memory recall across sessions with inline verified citations (`[Ek]`); (3) Headless CI/PR read-only code review. |
-| **Quantitative Success Criteria** | **28/28** deterministic evaluation cases passing (`pass_rate = 1.0`) covering memory write-gates, RAG grounding, runtime loop/circuit-breaker guards, USD cost & timeout caps, sensitive-file denials, and MCP approval isolation; **0** leaked `.env`/key reads; **100%** run events traced into 5 fault layers. |
+| 维度 | 说明 |
+| --- | --- |
+| **目标用户** | 个人开发者、需要快速上手陌生代码仓库的工程师，以及希望在本地构建“编程助手 + 个人长期记忆库”的效率型用户。 |
+| **核心任务** | 1）多文件代码定位、源码读取、定向编辑以及命令行/Python 测试验证；<br>2）跨会话的项目知识与个人记忆检索，答复强制附带可点击核验的内联引用（`[Ek]`）；<br>3）无头模式下的 CI 与 PR 只读自动代码审查。 |
+| **量化成功标准** | **28/28** 项固定确定性评测全部通过（`pass_rate = 100%`），完整覆盖四层记忆写入门禁、RAG 引用防幻觉、循环与熔断器守卫、美元成本与超时硬停、敏感文件硬拒绝以及 MCP 写审批隔离；**0** 泄漏 `.env`/私钥文件；**100%** 运行事件按五层故障模型记录 Trace。 |
 
 ---
 
-## 2. System Architecture
+## 2. 系统架构
 
-ShoreKeeperCode decouples a persistent local JSON-RPC 2.0 daemon (`sk-core`) from thin clients (`sk` Textual TUI, `sk chat`, `sk run` CLI) over loopback NDJSON TCP (`127.0.0.1:7437`):
+ShoreKeeperCode 将常驻本地的 JSON-RPC 2.0 守护进程（`sk-core`）与轻量客户端（`sk` Textual TUI、`sk chat`、`sk run` CLI）解耦，两者通过本机回环 NDJSON TCP（`127.0.0.1:7437`）双向通信：
 
 ```mermaid
 flowchart TB
-    User["User (TUI / CLI / GitHub Action)"] --> CLI["sk / sk-tui"]
-    CLI <-->|"NDJSON JSON-RPC 2.0 + Push Events (127.0.0.1:7437)"| Core["sk-core Daemon (CoreApp)"]
-    Core --> SessionMgr["SessionManager + Compactor"]
-    Core --> Knowledge["KnowledgeService (Hybrid RAG + DreamingWorker)"]
-    Core --> Perm["PermissionManager (4-Tier Policy + Hard Deny)"]
-    Core --> Trace["TraceWriter (daemon.jsonl · 5 Fault Layers)"]
-    SessionMgr --> Runner["AgentRunner (RunBudgetTracker + Timeout + TraceProvider)"]
-    Runner --> Loop["AgentLoop (ReAct + ToolRuntimeGuard + Retry)"]
-    Loop --> LLM["LLM Factory (AnthropicProvider / OpenAICompatibleProvider)"]
-    Loop --> Tools["Builtin Tools + Subagents + McpServerManager"]
+    User["用户入口（TUI / CLI / GitHub Actions）"] --> CLI["sk / sk-tui"]
+    CLI <-->|"NDJSON JSON-RPC 2.0 + 事件推送 (127.0.0.1:7437)"| Core["sk-core 守护进程 (CoreApp)"]
+    Core --> SessionMgr["SessionManager + Compactor（上下文压缩）"]
+    Core --> Knowledge["KnowledgeService（混合 RAG + 后台记忆整理）"]
+    Core --> Perm["PermissionManager（四级策略 + 敏感边界硬拒绝）"]
+    Core --> Trace["TraceWriter (daemon.jsonl · 五层故障定界)"]
+    SessionMgr --> Runner["AgentRunner（RunBudgetTracker + 超时 + TraceProvider）"]
+    Runner --> Loop["AgentLoop（ReAct 循环 + 工具运行时守卫 + 重试）"]
+    Loop --> LLM["LLM 工厂（AnthropicProvider / OpenAICompatibleProvider）"]
+    Loop --> Tools["内置五大领域工具 + 子 Agent + McpServerManager"]
 ```
 
 ---
 
-## 3. Reliability, Observability & Cost Control
+## 3. 可靠性、可观测性与成本控制
 
-- **Structured JSON Logging (`SK_LOG_FORMAT=json`)**: Single-line serialized JSON records with rotating log files (`~/.shorekeeper/logs/core.log`) and silenced HTTP client debug noise.
-- **5-Layer Fault Trace (`sk trace`)**: Every IPC command, runtime event, and LLM request/response is recorded in `~/.shorekeeper/traces/daemon.jsonl` and auto-classified into `prompt`, `retrieval`, `tool`, `model`, or `state`. Summarize any run with `sk trace <run_id> --summary`.
-- **Exponential Backoff Retries**:
-  - **LLM streaming (`AnthropicProvider` & `OpenAICompatibleProvider`)**: Retries transient connection, timeout, rate-limit, and 5xx errors (`1s → 2s → 4s`) before emitting duplicate tokens.
-  - **Tool execution (`invoke_tool`)**: Retries retryable tool failures with exponential backoff while fast-failing deterministic `schema_error`, `invalid_sql`, `not_found`, and `permission_denied` errors; trips a circuit breaker on consecutive tool failures and breaks duplicate tool loops.
-- **Dual Timeouts**:
-  - `llm.timeout_s` (`90s` default): Per-model-request HTTP timeout.
-  - `budget.run_timeout_s` (`300s` default): End-to-end wall-clock timeout per run via `asyncio.timeout`, failing cleanly with `reason="run_timeout"`.
-- **Dual USD & Token Cost Ceilings (`RunBudgetTracker`)**:
-  - Tracks input, output, and cache-read/write tokens across **parent + all spawned subagents**.
-  - Injects a single-fire `[Budget Warning]` convergence prompt at `80%` consumption (`budget.warn_ratio`).
-  - Hard circuit-breaks at `100%` of `budget.max_cost_usd` (`$1.00`), `budget.session_max_cost_usd` (`$5.00`, persisted in session `meta.json`), or `budget.max_total_tokens` (`200,000`).
+- **结构化 JSON 日志（`SK_LOG_FORMAT=json`）**：通过 `json.dumps` 输出合法单行 JSON 日志，自动轮转写入 `~/.shorekeeper/logs/core.log`，并屏蔽底层 HTTP/SDK 冗余调试噪音。
+- **五层故障 Trace（`sk trace`）**：全量 IPC 指令、运行时事件与 LLM 请求/响应均持久化至 `~/.shorekeeper/traces/daemon.jsonl`，并自动归类为 `prompt`、`retrieval`、`tool`、`model`、`state` 五个层级；执行 `sk trace <run_id> --summary` 即可输出首次故障层、耗时、Token 与美元费用摘要。
+- **指数退避错误重试**：
+  - **大模型流式重试（`AnthropicProvider` 与 `OpenAICompatibleProvider`）**：遇到连接中断、超时、限流及 5xx 错误时自动按 `1s → 2s → 4s` 退避重试，且保证首轮流式文本不重复推送。
+  - **工具调用重试与熔断（`invoke_tool` + `ToolRuntimeGuard`）**：仅对瞬时网络/限流错误退避重试，对 `schema_error`、`invalid_sql`、`not_found`、`permission_denied` 等确定性错误零重试快速失败；单工具连续失败自动触发熔断器（`circuit_open`），重复/近似搜索死循环自动注入收敛引导（`loop_detected`）。
+- **双层超时控制**：
+  - `llm.timeout_s`（默认 `90s`）：单次大模型 HTTP 请求超时。
+  - `budget.run_timeout_s`（默认 `300s`）：基于 `asyncio.timeout` 的整次 Run 端到端超时保护，超时后以 `reason="run_timeout"` 干净中止。
+- **双层美元与 Token 成本硬上限（`RunBudgetTracker`）**：
+  - 统一计量**主 Agent 与所有递归子 Agent** 的输入、输出及 Prompt Cache 读写 Token 费用。
+  - 达到配额 `80%`（`budget.warn_ratio`）时自动注入一次 `[Budget Warning]` 收敛提示。
+  - 达到 `100%` `budget.max_cost_usd`（默认 `$1.00`）、`budget.session_max_cost_usd`（默认 `$5.00`，累计费用持久化在会话 `meta.json`）或 `budget.max_total_tokens`（默认 `200,000`）时立即硬熔断并阻断后续工具调用。
 
 ---
 
-## 4. Permission Boundaries & Human Confirmation
+## 4. 零信任权限边界与人工确认机制
 
 ```mermaid
 flowchart TD
-    Call["Tool Call"] --> HardDeny{"Tier 0: Sensitive Path or Destructive Bash?"}
-    HardDeny -- Yes --> Block["Hard DENY (Non-bypassable)"]
-    HardDeny -- No --> HeadlessMode{"Headless Mode?"}
-    HeadlessMode -- "read_only & Write/Shell/MCP-Write" --> Block
-    HeadlessMode -- "default / interactive / read_only-safe" --> ForceAsk{"outside-cwd or McpTool.requires_approval?"}
-    ForceAsk -- Yes --> ModeCheck{"approval_mode == deny?"}
-    ForceAsk -- No --> Cache["Tier 3-6: Session/Policy Cache, Allow Patterns, Default"]
-    Cache -- ALLOW --> Execute["Execute Tool"]
+    Call["发起工具调用"] --> HardDeny{"Tier 0：命中敏感文件或高危 Bash 命令？"}
+    HardDeny -- 是 --> Block["硬拒绝 DENY（任何配置或缓存均不可绕过）"]
+    HardDeny -- 否 --> HeadlessMode{"检查当前无头模式"}
+    HeadlessMode -- "read_only 且为写/Shell/MCP 写工具" --> Block
+    HeadlessMode -- "default / interactive / read_only 只读工具" --> ForceAsk{"目录外操作或 McpTool.requires_approval？"}
+    ForceAsk -- 是 --> ModeCheck{"approval_mode == deny？"}
+    ForceAsk -- 否 --> Cache["Tier 3-6：会话缓存 / 持久化策略 / 白名单 / 工具默认值"]
+    Cache -- ALLOW --> Execute["放行执行"]
     Cache -- ASK --> ModeCheck
     Cache -- DENY --> Block
-    ModeCheck -- Yes --> Block
-    ModeCheck -- No --> Human["Human Confirmation (TUI Modal / CLI y-a-n-d Prompt)"]
-    Human -- "Allow Once / Always" --> Execute
-    Human -- "Deny / Timeout" --> Block
+    ModeCheck -- 是 --> Block
+    ModeCheck -- 否 --> Human["弹出人工确认（TUI 审批弹窗 / CLI y-a-n-d 交互确认）"]
+    Human -- "允许一次 / 始终允许" --> Execute
+    Human -- "拒绝 / 审批超时" --> Block
 ```
 
-- **Sensitive File Protection**: `.env`, `.env.local`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `.aws/credentials`, and `.ssh/*` are blocked across all file, DB, search, glob, and shell tools (`.env.example` / `.env.sample` remain readable).
-- **Workspace Confinement & Sandbox**: `read_file`, `write_file`, `glob_files`, `grep_search`, and `db_*` enforce strict relative path containment; `code_exec` strips host environment credentials and temp-isolates execution; SQL tools enforce read-only SQLite URI mode (`?mode=ro` + `PRAGMA query_only = ON`).
-- **Headless Safety**: `sk run` defaults to `--approval-mode deny`, failing closed rather than hanging or auto-approving writes; CI workflows use `--approval-mode read-only`.
+- **敏感凭证硬隔离**：`.env`、`.env.local`、`*.pem`、`*.key`、`id_rsa`、`id_ed25519`、`.aws/credentials`、`.ssh/*` 在 `read_file`、`write_file`、`glob_files`、`grep_search`、`db_*` 与 `bash` 中一律硬性拒绝（`.env.example` / `.env.sample` 等示例模板保持可读）。
+- **工作区沙箱与只读安全网**：文件工具严格限制在相对工作区边界内（拦截 `..` 与符号链接逃逸）；`code_exec` 在执行子进程前自动剥离宿主敏感环境变量；SQLite 工具强制采用只读 URI（`?mode=ro` + `PRAGMA query_only = ON`）并拦截全部写语句。
+- **无头模式默认安全底线**：`sk run` 默认采用 `--approval-mode deny`，遇到需要确认的敏感或写操作时立即快速失败，绝不挂起等待或自动放行；CI 自动审查使用 `--approval-mode read-only`。
 
 ---
 
-## 5. Quickstart & Multi-Provider Setup
+## 5. 快速上手与多模型配置
 
-### Install & Run (`uv` recommended)
+### 安装与启动（推荐使用 `uv`）
 
 ```bash
 git clone https://github.com/xushen666/ShoreKeeperCode.git
 cd ShoreKeeperCode
 uv sync
-uv run sk init          # Interactive wizard -> writes ~/.shorekeeper/{config.toml,.env}
-uv run sk               # Auto-starts sk-core daemon & launches the interactive TUI
+uv run sk init          # 交互式配置向导 -> 生成 ~/.shorekeeper/{config.toml,.env}
+uv run sk               # 自动在后台拉起 sk-core 并打开全屏 TUI 工作台
 ```
 
-To install `sk`, `sk-core`, and `sk-tui` globally on your `PATH`:
+如果需要将 `sk`、`sk-core`、`sk-tui` 安装到全局 `PATH` 直接随处调用：
 
 ```bash
 uv tool install .
@@ -103,68 +103,68 @@ sk init
 sk
 ```
 
-### Supported LLM Providers
+### 支持的模型与 Key 配置
 
-ShoreKeeperCode supports both **Anthropic** and **OpenAI-compatible** protocols (`openai_compatible`) with automatic provider routing by model prefix (`claude-*` → Anthropic; `gpt-*` / `deepseek*` / `qwen*` / `ollama/*` → OpenAI-compatible) or explicit `[llm].provider`:
+ShoreKeeperCode 同时支持 **Anthropic 原生协议** 与 **OpenAI 兼容协议**（`openai_compatible`），支持按模型名前缀自动路由（`claude-*` 自动走 Anthropic；`gpt-*` / `deepseek*` / `qwen*` / `ollama/*` 自动走 OpenAI 兼容接口），也可通过 `[llm].provider` 显式指定：
 
-| Provider | Env / `.shorekeeper/.env` | Model Example |
-|---|---|---|
+| 模型服务商 | 环境变量 / `.shorekeeper/.env` 配置示例 | 模型名示例 |
+| --- | --- | --- |
 | **Anthropic Claude** | `ANTHROPIC_API_KEY=sk-ant-...` | `claude-sonnet-4-6` |
-| **OpenAI** | `OPENAI_API_KEY=sk-...` | `gpt-4o-mini`, `gpt-4.1` |
-| **DeepSeek** | `SK_LLM_PROVIDER=openai_compatible`, `SK_LLM_BASE_URL=https://api.deepseek.com/v1`, `SK_LLM_API_KEY=...` | `deepseek-chat` |
-| **Local Ollama** | `SK_LLM_PROVIDER=openai_compatible`, `SK_LLM_BASE_URL=http://127.0.0.1:11434/v1` | `qwen2.5-coder:7b` |
+| **OpenAI** | `OPENAI_API_KEY=sk-...` | `gpt-4o-mini`、`gpt-4.1` |
+| **DeepSeek** | `SK_LLM_PROVIDER=openai_compatible`、`SK_LLM_BASE_URL=https://api.deepseek.com/v1`、`SK_LLM_API_KEY=...` | `deepseek-chat` |
+| **本地 Ollama** | `SK_LLM_PROVIDER=openai_compatible`、`SK_LLM_BASE_URL=http://127.0.0.1:11434/v1` | `qwen2.5-coder:7b` |
 
-Configuration resolution priority (highest first): **OS env vars (`SK_*`) → `./.env` → `./.shorekeeper/.env` → `~/.shorekeeper/.env` → `./.shorekeeper/config.toml` → `~/.shorekeeper/config.toml` → built-in defaults**. See [.env.example](.env.example).
-
----
-
-## 6. Deployment Modes
-
-| Mode | Command / File | Use Case |
-|---|---|---|
-| **Interactive TUI Workbench** | `sk` (or `sk tui`) | Full-screen 3-pane Textual UI, live token/cost telemetry, session resume, inline permission cards, `@file` & `/skill` completion. |
-| **Headless Automation CLI** | `sk run "analyze src/" --approval-mode deny` | Scriptable CI/cron execution with fail-closed approvals (`deny`, `read-only`, `interactive`). |
-| **CLI Multi-Turn Chat** | `sk chat` | Terminal REPL with interactive `y/a/n/d` approvals. |
-| **Persistent Daemon** | `sk core start \| status \| stop` | Background daemon shared across TUI and CLI windows (`~/.shorekeeper/sk-core.pid`). |
-| **Docker & Compose** | `docker compose up -d sk-core` | Isolated containerized daemon + persistent `sk_data` volume ([Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml)). |
-| **GitHub Actions CI & PR Review** | [.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/agent-review.yml](.github/workflows/agent-review.yml) | Automated lint/type/protocol/eval gates + read-only USD-capped PR review (`--approval-mode read-only`). |
+配置覆盖优先级（从高到低）：**系统环境变量（`SK_*`） → `./.env` → `./.shorekeeper/.env` → `~/.shorekeeper/.env` → `./.shorekeeper/config.toml` → `~/.shorekeeper/config.toml` → 代码内置默认值**。完整模板见 [.env.example](.env.example)。
 
 ---
 
-## 7. Extending Tools, Skills, Subagents & MCP Servers
+## 6. 多形态部署方式
 
-- **Built-in Tools**: Subclass `BaseTool` in `src/shorekeeper/core/tools/builtin/`, define `name`, `description`, Pydantic `params_model`, `input_schema`, `async def invoke()`, register in `DEFAULT_POLICIES` (`src/shorekeeper/core/permissions/policy.py`), and register in `AgentRunner._build_registry()`.
-- **Custom Slash Skills**: Drop Markdown files with YAML frontmatter (`name`, `description`, `allowed_tools`) into `.shorekeeper/skills/<name>.md` or `~/.shorekeeper/skills/<name>.md`, then invoke with `/<name> [args]`.
-- **Custom Subagents**: Define specialized subagent profiles (`allowed_tools`, `model`, `max_steps`, `system_prompt`) in `.shorekeeper/agents/<role>.yaml`; the parent agent automatically discovers and spawns them via `spawn_agent` while sharing the unified `RunBudgetTracker`.
-- **MCP Servers**: Add `[[mcp.servers]]` entries (`stdio` or `tcp`) in `config.toml`; mark mutating tools in `write_tools = [...]` so `requires_approval = True` forces human/headless gating.
+| 部署形态 | 启动命令 / 配置文件 | 适用场景 |
+| --- | --- | --- |
+| **全屏交互 TUI 工作台** | `sk`（或 `sk tui`） | 三栏界面、实时 Token/成本监控、历史会话恢复、弹窗人工审批、`@file` 与 `/skill` 补全。 |
+| **无头自动化 CLI** | `sk run "analyze src/" --approval-mode deny` | 脚本批处理、定时任务与安全 CI 执行（支持 `deny` / `read-only` / `interactive` 三档审批）。 |
+| **终端多轮对话 REPL** | `sk chat` | 纯命令行交互对话，实时触发 `y/a/n/d` 审批提示。 |
+| **后台常驻守护进程** | `sk core start \| status \| stop`（或 `sk stop`） | 跨窗口共享状态、会话与持久化 RAG 索引（Windows/Linux/macOS 通用）。 |
+| **Docker 与 Compose** | `docker compose up -d sk-core` | 容器隔离运行的无头守护进程与持久化 `sk_data` 卷（[Dockerfile](Dockerfile)、[docker-compose.yml](docker-compose.yml)）。 |
+| **GitHub Actions CI 与 PR 审查** | [.github/workflows/ci.yml](.github/workflows/ci.yml)、[.github/workflows/agent-review.yml](.github/workflows/agent-review.yml) | 自动执行代码规范、严格类型、协议文档校验与 28 项评测门禁；支持 PR 只读有限预算审查。 |
 
 ---
 
-## 8. Development, Verification & Honest Limitations
+## 7. 如何扩展工具、Skills、子 Agent 与 MCP 服务
+
+- **扩展内置工具**：在 `src/shorekeeper/core/tools/builtin/` 下继承 `BaseTool`，声明 `name`、`description`、Pydantic `params_model`、`input_schema` 及异步 `invoke()`；并在 `src/shorekeeper/core/permissions/policy.py` 的 `DEFAULT_POLICIES` 和 `AgentRunner._build_registry()` 完成注册。
+- **自定义斜杠 Skills**：将带 YAML Frontmatter（`name`、`description`、`allowed_tools`）的 Markdown 文件放入 `.shorekeeper/skills/<name>.md` 或 `~/.shorekeeper/skills/<name>.md`，即可在对话中通过 `/<name> [参数]` 调用。
+- **自定义子 Agent 角色**：在 `.shorekeeper/agents/<role>.yaml` 中声明 `allowed_tools`、`model`、`max_steps` 与系统提示词；父 Agent 会自动发现并调用 `spawn_agent` 分派子任务，所有开销自动汇入父运行的 `RunBudgetTracker`。
+- **接入 MCP 服务器**：在 `config.toml` 中添加 `[[mcp.servers]]`（支持 `stdio` 或 `tcp`）；通过 `write_tools = [...]` 标记高危写工具后，`McpTool.requires_approval = True` 会强制触发不可绕过的人工审批或无头阻断。
+
+---
+
+## 8. 开发验证与已知限制
 
 ```bash
-make verify   # uv sync + ruff + mypy --strict + unit tests + protocol doc check + 28 deterministic evals
+make verify   # 依次运行 uv sync + ruff + mypy --strict + 全量单测 + 协议同源检查 + 28 项评测基线对比
 ```
 
-### Known Limitations
+### 已知限制
 
-1. **Non-containerized Shell**: `bash` runs directly as a subprocess with pattern-based hard denies and human confirmation rather than an OS container/VM jail; in untrusted automation, always use `--approval-mode deny` or `read-only`, or run inside Docker.
-2. **Heuristic Regex Guards**: `DEFAULT_BASH_DENY_PATTERNS` and `OUTSIDE_CWD_HEURISTICS` catch common destructive commands and path escapes, not obfuscated shell eval chains (`base64 -d | sh`).
-3. **Optional External Embedding/Rerank**: Without configured embedding/rerank APIs, hybrid RAG gracefully operates on local SQLite BM25/FTS + lexical scoring instead of dense semantic vectors.
-4. **Approximate Fallback Token Costing**: If a third-party OpenAI-compatible server omits `stream_options.include_usage`, token counts and USD costs fall back to local CJK-aware estimation (`estimate_tokens`) and configurable `[budget.pricing]` rates.
+1. **Shell 非容器级隔离**：`bash` 工具以本地子进程方式运行并依赖静态规则与人工确认防护，未启用 OS 级容器沙箱；处理不可信仓库或无人值守场景时，请始终使用 `--approval-mode deny` / `read-only` 或直接通过 Docker 部署。
+2. **正则启发式拦截边界**：`DEFAULT_BASH_DENY_PATTERNS` 与 `OUTSIDE_CWD_HEURISTICS` 能拦截常见危险命令与路径穿越，但无法穷尽诸如混淆解码执行（`base64 -d | sh`）的绕过手法。
+3. **向量检索外置依赖**：未配置 `SK_EMBEDDING_API_URL` 与 `SK_RERANK_API_URL` 时，混合 RAG 会自动降级为纯本地 SQLite BM25/FTS 与词法检索。
+4. **流式用量兜底估算**：当第三方 OpenAI 兼容服务端未返回 `stream_options.include_usage` 时，系统会依据本地中英文混排规则（`estimate_tokens`）和 `[budget.pricing]` 单价表进行近似计费。
 
-See [RUNBOOK.md](RUNBOOK.md) for operations and [WIRE_PROTOCOL.md](WIRE_PROTOCOL.md) for the JSON-RPC schema.
+更多运维排障细节见 [RUNBOOK.md](RUNBOOK.md)，IPC 协议规范见 [WIRE_PROTOCOL.md](WIRE_PROTOCOL.md)。
 
 ---
 
-## 9. Acknowledgements & License Attribution
+## 9. 致谢与开源协议说明
 
-ShoreKeeperCode is refactored and extended from **KamaClaude** (originally authored by **程序员Carl**) under the [MIT License](LICENSE).
+ShoreKeeperCode 基于 **程序员Carl** 原创开源的 **KamaClaude** 项目在 [MIT License](LICENSE) 协议下进行扩展与独立重构（双版权保留：`Copyright (c) 2026 程序员Carl` & `Copyright (c) 2026 xushen666`）。
 
-Key independent extensions and production hardening added by `xushen666`:
+`xushen666` 在本仓库完成的主要独立扩展与工程化加固包括：
 
-- **Standalone Brand, CLI & Cross-Platform Daemon**: Full package/CLI migration (`sk` / `sk-core` / `sk-tui`), `sk init` setup wizard, Windows/POSIX detached daemon auto-launch, and `core.shutdown` graceful RPC termination.
-- **Dual-Protocol LLM Support**: Hardened `AnthropicProvider` with rate-limit/timeout retries alongside a new streaming `OpenAICompatibleProvider` supporting OpenAI, DeepSeek, OpenRouter, and local Ollama.
-- **Dual-Layer Cost & Timeout Ceilings**: Unified `RunBudgetTracker` shared across root runs and spawned subagents, 80% convergence prompt injection, 100% per-run/per-session USD & token circuit breakers, and `asyncio.timeout`-backed `run_timeout_s`.
-- **Zero-Trust Security & Headless Modes**: Non-bypassable sensitive-file hard-`DENY` (`.env`, private keys, cloud credentials), destructive `bash` command blocklist, enforced `McpTool.requires_approval`, and `--approval-mode {deny,interactive,read-only}`.
-- **Deployments, Evals & CI**: `Dockerfile`, `docker-compose.yml`, GitHub Actions CI & read-only PR review workflows, and expanded 28-case deterministic evaluation suite.
+- **独立品牌体系、CLI 与跨平台守护进程**：完成包名与入口重命名（`sk` / `sk-core` / `sk-tui`），新增 `sk init` 配置向导、Windows/POSIX 跨平台后台自动拉起以及 `core.shutdown` 优雅停机协议。
+- **双协议模型路由**：在加固 `AnthropicProvider` 退避重试的同时，新增基于官方 SDK 流式实现的 `OpenAICompatibleProvider`（兼容 OpenAI、DeepSeek、OpenRouter 与本地 Ollama）。
+- **双层预算与运行超时**：实现主/子 Agent 共享的 `RunBudgetTracker`、`80%` 收敛提醒、`100%` 单次与跨轮会话美元/Token 硬熔断以及 `asyncio.timeout` 整次运行超时。
+- **零信任权限与无头模式补全**：落地面向文件/数据库/搜索/Shell 全链路的敏感凭证硬拒绝 `DENY`、危险命令黑名单、不可绕过的 `McpTool.requires_approval` 强制审批以及 `sk run --approval-mode {deny,interactive,read-only}`。
+- **多形态部署、CI 与评测扩展**：新增容器化支持（`Dockerfile` / `docker-compose.yml`）、Linux/macOS 跨平台 CI 与只读 PR 审查工作流，并将固定确定性评测集扩充至 28 项。
