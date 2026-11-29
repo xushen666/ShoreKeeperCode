@@ -1,0 +1,6 @@
+node_modules/
+.astro/
+dist/
+dist-release/
+playwright-report/
+test-results/

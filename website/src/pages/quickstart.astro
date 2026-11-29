@@ -1,0 +1,43 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import CommandBlock from '../components/CommandBlock.astro';
+import { installCommands, projectName, siteHref } from '../site.js';
+
+const description = '从源码安装 ShoreKeeperCode、配置模型并完成第一次终端代码阅读任务。';
+---
+<BaseLayout title={`快速开始 · ${projectName}`} description={description}>
+  <div class="shell reader">
+    <article class="reading-main">
+      <h1>快速开始</h1>
+      <p class="lede">从源码安装，在终端里完成第一次代码阅读任务。</p>
+      <section class="guide-section" id="requirements">
+        <h2>准备环境</h2>
+        <p>需要 Git、<code>uv</code>、Python 3.12 或 3.13，以及可用的模型端点。先确认终端能运行 <code>git --version</code> 和 <code>uv --version</code>。</p>
+        <a href={siteHref('/docs/models/')}>查看模型与配置</a>
+      </section>
+      <section class="guide-section" id="installation">
+        <h2>安装并打开工作台</h2>
+        <p>在终端逐条执行以下命令。<code>sk init</code> 会询问协议、模型名、服务地址和所需凭证。配置完成后，用最后一条命令打开工作台。</p>
+        <CommandBlock id="install-command" command={installCommands.join('\n')} label="源码安装与启动命令" />
+      </section>
+      <section class="guide-section" id="first-task">
+        <h2>完成第一次任务</h2>
+        <p>在工作台按 <kbd>Ctrl</kbd> + <kbd>P</kbd> 选择或登记仓库。确认当前会话绑定该工作区，再发送下面这项任务。</p>
+        <blockquote>只读取 README.md 和 pyproject.toml，说明项目的命令入口并列出对应文件。</blockquote>
+        <p>在回复中查看文件路径，并在工具记录中核对读取过的文件。</p>
+      </section>
+      <section class="guide-section" id="startup-help">
+        <h2>遇到启动问题</h2>
+        <p>在源码目录用 <code>uv run sk ping</code> 检查守护进程。模型请求失败时，检查协议、端点地址、模型名与凭证。</p>
+        <div class="inline-links"><a href={siteHref('/docs/operations/')}>架构与排障</a><a href={siteHref('/docs/models/')}>模型与配置</a></div>
+      </section>
+    </article>
+    <nav class="quick-aside" aria-label="快速开始目录">
+      <h2>在本页</h2>
+      <a href="#requirements">准备环境</a>
+      <a href="#installation">安装并打开工作台</a>
+      <a href="#first-task">完成第一次任务</a>
+      <a href="#startup-help">遇到启动问题</a>
+    </nav>
+  </div>
+</BaseLayout>

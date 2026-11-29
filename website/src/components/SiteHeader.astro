@@ -1,0 +1,25 @@
+---
+import { repository, siteHref } from '../site.js';
+
+const { path } = Astro.props;
+const homeHref = siteHref('/');
+const quickstartHref = siteHref('/quickstart/');
+const docsHref = siteHref('/docs/');
+const documentationState = path === docsHref ? 'page' : path.startsWith(docsHref) ? 'location' : undefined;
+---
+<header class="site-header">
+  <div class="shell header-inner">
+    <a class="brand" href={homeHref} aria-current={path === homeHref ? 'page' : undefined}><span>ShoreKeeper</span><span>Code</span></a>
+    <div class="header-actions">
+      <nav id="site-nav" aria-label="主导航">
+        <a href={quickstartHref} aria-current={path === quickstartHref ? 'page' : undefined}>快速开始</a>
+        <a href={docsHref} aria-current={documentationState}>技术文档</a>
+        <a class="github-link" href={repository}>GitHub</a>
+      </nav>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式">
+        <span class="theme-symbol" aria-hidden="true"></span>
+      </button>
+      <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button>
+    </div>
+  </div>
+</header>

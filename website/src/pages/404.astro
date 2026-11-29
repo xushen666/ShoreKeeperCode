@@ -1,0 +1,13 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { projectName, siteHref } from '../site.js';
+---
+<BaseLayout title={`页面未找到 · ${projectName}`} description="返回 ShoreKeeperCode 首页，查看快速开始和技术文档。" notFound>
+  <div class="shell reader">
+    <article class="reading-main">
+      <h1>页面未找到</h1>
+      <p class="lede">请检查地址，或回到首页查找内容。</p>
+      <div class="actions"><a class="button primary" href={siteHref('/')}>返回首页</a></div>
+    </article>
+  </div>
+</BaseLayout>

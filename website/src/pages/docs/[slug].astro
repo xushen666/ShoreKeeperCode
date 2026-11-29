@@ -1,0 +1,25 @@
+---
+import DocsLayout from '../../layouts/DocsLayout.astro';
+import { topics } from '../../site.js';
+import * as workbench from '../../content/workbench.md';
+import * as models from '../../content/models.md';
+import * as knowledge from '../../content/knowledge.md';
+import * as tools from '../../content/tools.md';
+import * as operations from '../../content/operations.md';
+
+export function getStaticPaths() {
+  const documents = { workbench, models, knowledge, tools, operations };
+
+  return topics.map(({ slug }) => ({
+    params: { slug },
+    props: { document: documents[slug] },
+  }));
+}
+
+const { document } = Astro.props;
+const { Content, frontmatter, getHeadings } = document;
+const headings = getHeadings().filter((heading) => heading.depth === 2);
+---
+<DocsLayout title={frontmatter.title} description={frontmatter.description} slug={Astro.params.slug} headings={headings}>
+  <div class="prose"><Content /></div>
+</DocsLayout>

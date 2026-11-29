@@ -1,0 +1,12 @@
+---
+import DocsLayout from '../../layouts/DocsLayout.astro';
+import { siteHref, topics } from '../../site.js';
+---
+<DocsLayout title="技术文档" description="按任务选择专题，了解 ShoreKeeperCode 的用法和运行边界。">
+  <a class="intro-link" href={siteHref('/quickstart/')}>首次使用从快速开始入手</a>
+  <ul class="topic-list">
+    {topics.map((topic) => (
+      <li><a href={siteHref(`/docs/${topic.slug}/`)}>{topic.title}</a><p>{topic.summary}</p></li>
+    ))}
+  </ul>
+</DocsLayout>
