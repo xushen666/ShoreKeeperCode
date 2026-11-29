@@ -1,25 +1,25 @@
 ---
 import DocsLayout from '../../layouts/DocsLayout.astro';
-import { topics } from '../../site.js';
-import * as workbench from '../../content/workbench.md';
-import * as models from '../../content/models.md';
-import * as knowledge from '../../content/knowledge.md';
-import * as tools from '../../content/tools.md';
-import * as operations from '../../content/operations.md';
+import { documents } from '../../documents.js';
+import { siteHref, topics } from '../../site.js';
 
 export function getStaticPaths() {
-  const documents = { workbench, models, knowledge, tools, operations };
-
-  return topics.map(({ slug }) => ({
-    params: { slug },
-    props: { document: documents[slug] },
+  return topics.map((topic) => ({
+    params: { slug: topic.slug },
+    props: { topic },
   }));
 }
 
-const { document } = Astro.props;
-const { Content, frontmatter, getHeadings } = document;
-const headings = getHeadings().filter((heading) => heading.depth === 2);
+const { topic } = Astro.props;
+const related = topic.documents.map((path) => documents.find(({ route }) => route === `/docs/${path}/`));
+if (related.some((document) => !document)) {
+  throw new Error(`专题缺少对应的公开文档：${topic.slug}`);
+}
 ---
-<DocsLayout title={frontmatter.title} description={frontmatter.description} slug={Astro.params.slug} headings={headings}>
-  <div class="prose"><Content /></div>
+<DocsLayout title={topic.title} description={topic.summary} slug={topic.slug}>
+  <ul class="topic-list">
+    {related.map(({ route, document: { frontmatter } }) => (
+      <li><a href={siteHref(route)}>{frontmatter.title}</a><p>{frontmatter.description}</p></li>
+    ))}
+  </ul>
 </DocsLayout>

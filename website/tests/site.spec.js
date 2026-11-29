@@ -1,5 +1,7 @@
+import { readdirSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { documentRoute, documentSections } from '../src/document-paths.mjs';
 
 const docsRoutes = [
   'docs/workbench/',
@@ -8,7 +10,14 @@ const docsRoutes = [
   'docs/tools/',
   'docs/operations/',
 ];
-const routes = ['./', 'quickstart/', 'docs/', ...docsRoutes];
+const publishedRoutes = documentSections.flatMap(({ key }) => {
+  const section = new URL(`../../docs/${key}/`, import.meta.url);
+  return readdirSync(section, { recursive: true })
+    .map((file) => documentRoute(`docs/${key}/${file.replaceAll('\\', '/')}`))
+    .filter(Boolean)
+    .map((route) => route.slice(1));
+});
+const routes = ['./', 'quickstart/', 'docs/', ...docsRoutes, ...publishedRoutes];
 const missingRoute = 'docs/not-a-topic/';
 const siteUrl = process.env.SITE_URL ? new URL(process.env.SITE_URL) : null;
 if (siteUrl && !siteUrl.pathname.endsWith('/')) siteUrl.pathname += '/';
@@ -19,10 +28,10 @@ const viewports = [
   { name: 'mobile', width: 390, height: 844 },
 ];
 
-test('静态构建支持直接打开八条路由', async ({ page, baseURL }) => {
+test('静态构建支持直接打开旧入口和公开文档', async ({ page, baseURL }) => {
   const failures = [];
   const siteOrigin = new URL(baseURL).origin;
-  page.on('pageerror', (error) => failures.push(error.message));
+  page.on('pageerror', (error) => failures.push(`${page.url()}: ${error.message}`));
   page.on('response', (response) => {
     if (new URL(response.url()).origin === siteOrigin && response.status() >= 400) {
       failures.push(`${response.status()} ${response.url()}`);
@@ -35,6 +44,8 @@ test('静态构建支持直接打开八条路由', async ({ page, baseURL }) => 
     await expect(page).toHaveURL(new URL(route, baseURL).href);
     await expect(page.locator('main h1')).toBeVisible();
     await expect(page).toHaveTitle(/ShoreKeeperCode/);
+    const diagrams = await page.locator('pre[data-mermaid-source], .doc-diagram').count();
+    await expect(page.locator('.doc-diagram > svg'), route).toHaveCount(diagrams);
   }
 
   expect(failures).toEqual([]);
@@ -43,6 +54,24 @@ test('静态构建支持直接打开八条路由', async ({ page, baseURL }) => 
 test('未定义的路由返回 HTTP 404', async ({ request }) => {
   const response = await request.get(missingRoute);
   expect(response.status()).toBe(404);
+});
+
+test('官网从仓库 Markdown 展示架构正文和引用', async ({ page, baseURL }) => {
+  await page.goto('docs/');
+  await page.getByRole('link', { name: '系统架构总览' }).click();
+  await expect(page).toHaveURL(new URL('docs/architecture/overview/', baseURL).href);
+  const article = page.locator('main article');
+  await expect(article.getByRole('heading', { level: 1 })).toHaveCount(1);
+  await expect(article.getByRole('heading', { level: 1 })).toHaveText('系统架构总览');
+  await expect(article.getByRole('link', { name: '一次运行如何完成' })).toHaveAttribute(
+    'href', new URL('docs/architecture/runtime/', baseURL).pathname,
+  );
+  await expect(article.getByRole('link', { name: 'Ping 命令' })).toHaveAttribute(
+    'href', 'https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/cli/commands/ping.py',
+  );
+  await expect(article.locator('.doc-diagram svg')).toBeVisible();
+  await page.getByRole('link', { name: '从一次握手找到进程边界' }).click();
+  await expect(article.locator(':target')).toHaveText('从一次握手找到进程边界');
 });
 
 test('全站同源链接和锚点在构建产物中有效', async ({ page, request, baseURL }) => {
@@ -297,7 +326,7 @@ for (const viewport of viewports) {
       }
       await page.screenshot({ path: testInfo.outputPath('homepage.png'), fullPage: true });
 
-      for (const route of ['./', 'quickstart/', 'docs/', 'docs/tools/']) {
+      for (const route of ['./', 'quickstart/', 'docs/', 'docs/tools/', 'docs/architecture/overview/']) {
         await page.goto(route);
         const dimensions = await page.evaluate(() => ({
           full: document.documentElement.scrollWidth,
@@ -312,7 +341,7 @@ for (const viewport of viewports) {
 for (const colorScheme of ['light', 'dark']) {
   test(`${colorScheme} 各类页面通过 axe 无障碍检查`, async ({ page }) => {
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-    for (const route of ['./', 'quickstart/', 'docs/', 'docs/knowledge/']) {
+    for (const route of ['./', 'quickstart/', 'docs/', 'docs/knowledge/', 'docs/architecture/overview/']) {
       await page.goto(route);
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
       const result = await new AxeBuilder({ page })
