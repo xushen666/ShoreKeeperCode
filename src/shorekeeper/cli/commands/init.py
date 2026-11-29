@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import os
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ def _render_config_toml(
     base_url: str,
     run_timeout_s: float = 0.0,
 ) -> str:
-    base_line = f'base_url = "{base_url}"\n' if base_url else '# base_url = ""\n'
+    base_line = f"base_url = {json.dumps(base_url)}\n" if base_url else '# base_url = ""\n'
     return (
         '# ShoreKeeperCode configuration (managed by `sk init`)\n\n'
         '[core]\n'
@@ -29,8 +30,8 @@ def _render_config_toml(
         'max_steps = 20\n'
         f'run_timeout_s = {run_timeout_s}\n\n'
         '[llm]\n'
-        f'provider = "{provider}"\n'
-        f'default_model = "{model}"\n'
+        f"provider = {json.dumps(provider)}\n"
+        f"default_model = {json.dumps(model)}\n"
         f"{base_line}"
         'timeout_s = 90.0\n\n'
         '[permission]\n'
@@ -129,7 +130,7 @@ def cmd_init(
             "Base URL (blank for official)", default_base
         ).strip()
     else:
-        resolved_base = ""
+        resolved_base = default_base
 
     resolved_key = api_key or ""
     if not resolved_key and interactive:
@@ -139,9 +140,16 @@ def cmd_init(
             resolved_key = ""
 
     target_dir = (Path.cwd() / ".shorekeeper") if local else (Path.home() / ".shorekeeper")
-    target_dir.mkdir(parents=True, exist_ok=True)
     config_path = target_dir / "config.toml"
     env_path = target_dir / ".env"
+    if interactive and (config_path.exists() or env_path.exists()):
+        ans = _prompt_with_default(
+            f"Configuration already exists in {target_dir}. Overwrite? [y/N]", "n"
+        ).strip().lower()
+        if ans not in {"y", "yes"}:
+            print("Aborted without modifying existing configuration.")
+            return
+    target_dir.mkdir(parents=True, exist_ok=True)
 
     config_path.write_text(
         _render_config_toml(

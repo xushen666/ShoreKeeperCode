@@ -7,11 +7,13 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ValidationError
 
 from shorekeeper.core.bus.envelope import (
     INTERNAL_ERROR,
+    INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
@@ -42,6 +44,16 @@ def get_connection_writer() -> asyncio.StreamWriter:
     return _writer_var.get()
 
 _MAX_LINE_BYTES = 64 * 1024 * 1024  # 64 MB per frame，兼容 MCP 大文件工具结果
+_WRITER_LOCKS: WeakKeyDictionary[asyncio.StreamWriter, asyncio.Lock] = WeakKeyDictionary()
+
+
+# 获取绑定到指定 StreamWriter 的异步写锁，防止响应与广播交错写入或并发 drain 崩溃
+def writer_lock(writer: asyncio.StreamWriter) -> asyncio.Lock:
+    lock = _WRITER_LOCKS.get(writer)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WRITER_LOCKS[writer] = lock
+    return lock
 
 
 class SocketServer:
@@ -51,6 +63,7 @@ class SocketServer:
         port: int,
         broadcaster: IpcEventBroadcaster | None = None,
         trace: TraceWriter | None = None,
+        on_disconnect: Callable[[asyncio.StreamWriter], None] | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -59,6 +72,7 @@ class SocketServer:
         self._server: asyncio.AbstractServer | None = None
         self._broadcaster = broadcaster
         self._trace = trace
+        self._on_disconnect = on_disconnect
         self._active_writers: set[asyncio.StreamWriter] = set()
 
     # 注册一个方法名对应的命令处理函数
@@ -115,6 +129,11 @@ class SocketServer:
             self._active_writers.discard(writer)
             if self._broadcaster is not None:
                 self._broadcaster.unsubscribe(writer)
+            if self._on_disconnect is not None:
+                try:
+                    self._on_disconnect(writer)
+                except Exception:
+                    logger.exception("on_disconnect callback failed peer=%s", peer)
             try:
                 writer.close()
             except Exception:
@@ -130,7 +149,7 @@ class SocketServer:
         while True:
             try:
                 line = await reader.readline()
-            except asyncio.LimitOverrunError:
+            except (ValueError, asyncio.LimitOverrunError):
                 await self._send(writer, make_error(None, INVALID_REQUEST, "Request too large"))
                 return
 
@@ -192,7 +211,7 @@ class SocketServer:
         except ValidationError as e:
             await self._send(
                 writer,
-                make_error(req.id, INVALID_REQUEST, "Invalid params", None if private else str(e)),
+                make_error(req.id, INVALID_PARAMS, "Invalid params", None if private else str(e)),
                 private=private,
             )
             return
@@ -212,12 +231,13 @@ class SocketServer:
         except (ConnectionResetError, BrokenPipeError, OSError):
             logger.debug("client disconnected before response for %s", req.method)
 
-    # 将 pydantic 消息序列化为 JSON 行并写入流，随后刷新缓冲区
+    # 将 pydantic 消息序列化为 JSON 行并加锁写入流，随后刷新缓冲区
     async def _send(
         self, writer: asyncio.StreamWriter, msg: BaseModel, *, private: bool = False,
     ) -> None:
-        writer.write(msg.model_dump_json().encode() + b"\n")
-        await writer.drain()
+        async with writer_lock(writer):
+            writer.write(msg.model_dump_json().encode() + b"\n")
+            await writer.drain()
         if self._trace is not None:
             kind = "error" if isinstance(msg, JsonRpcError) else "response"
             client_id = str(writer.get_extra_info("peername", "<unknown>"))

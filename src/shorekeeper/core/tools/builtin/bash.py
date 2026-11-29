@@ -84,7 +84,7 @@ class BashTool(BaseTool):
             return ToolResult(
                 content=f"[exit {returncode}]\n{output}",
                 is_error=True,
-                error_type="runtime_error",
+                error_type="deterministic_error",
             )
         rendered = output or "[no output]"
         return ToolResult(

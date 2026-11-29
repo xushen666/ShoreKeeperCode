@@ -110,7 +110,7 @@ class CodeExecTool(BaseTool):
             return ToolResult(
                 content=summary,
                 is_error=True,
-                error_type="runtime_error",
+                error_type="deterministic_error",
                 status="error",
             )
         return ToolResult(

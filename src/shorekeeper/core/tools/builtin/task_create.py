@@ -47,4 +47,4 @@ class TaskCreateTool(BaseTool):
             task = self._manager.create(subject, description, blocked_by)
             return ToolResult(content=json.dumps(task.to_dict(), ensure_ascii=False))
         except ValueError as exc:
-            return ToolResult(content=str(exc), is_error=True, error_type="runtime_error")
+            return ToolResult(content=str(exc), is_error=True, error_type="deterministic_error")

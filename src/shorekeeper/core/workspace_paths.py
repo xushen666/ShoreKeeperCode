@@ -36,8 +36,8 @@ def is_sensitive_path(path: Path) -> bool:
         return True
     if path.suffix.lower() in _SENSITIVE_EXTENSIONS:
         return True
-    parent_parts = [part.lower() for part in path.parts[:-1]]
-    return any(part in _SENSITIVE_DIRS for part in parent_parts)
+    all_parts = [part.lower() for part in path.parts]
+    return any(part in _SENSITIVE_DIRS for part in all_parts)
 
 
 # 拒绝读写敏感密钥或环境变量文件，并抛出 PermissionError

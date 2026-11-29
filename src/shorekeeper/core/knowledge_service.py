@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +56,16 @@ def _document_item(record: DocumentRecord) -> dict[str, Any]:
 class KnowledgeService:
     # 组装会话授权、搜索、资料管理和后台任务入口
     def __init__(
-        self, memory: MemoryManager, rag: RAGPipeline, retriever: HybridRetriever,
-        access: AccessStore, worker: DreamingWorker, recipient: str,
+        self,
+        memory: MemoryManager,
+        rag: RAGPipeline,
+        retriever: HybridRetriever,
+        access: AccessStore,
+        worker: DreamingWorker,
+        recipient: str,
+        *,
+        evidence_max_hits: int = 15,
+        evidence_max_bytes: int = 24_576,
     ) -> None:
         self._memory = memory
         self._rag = rag
@@ -64,6 +73,8 @@ class KnowledgeService:
         self._access = access
         self.worker = worker
         self.recipient = recipient
+        self._evidence_max_hits = evidence_max_hits
+        self._evidence_max_bytes = evidence_max_bytes
 
     # 为未显式配置过权限的新/已有会话自动启用个人记忆（有项目时一并启用项目记忆）与重要记忆预加载
     def ensure_default_access(self, session_id: str, workspace_id: str | None) -> SessionAccess:
@@ -78,6 +89,10 @@ class KnowledgeService:
             )
         return self._access.read(session_id, workspace_id, self.recipient)
 
+    # 在未归属会话绑定项目时平滑迁移既有授权记录，避免重开用户已关闭的权限
+    def migrate_session_workspace(self, session_id: str, workspace_id: str) -> None:
+        self._access.migrate_workspace(session_id, workspace_id, self.recipient)
+
     # 只为明确授权且范围当前有效的会话运行创建证据状态
     def evidence(self, session: Session) -> EvidenceRun | None:
         grant = self.ensure_default_access(session.id, session.workspace_id)
@@ -86,6 +101,8 @@ class KnowledgeService:
         return EvidenceRun(
             self._memory, self._rag, self._access, session.id, session.workspace_id,
             self.recipient, grant,
+            max_hits=self._evidence_max_hits,
+            max_bytes=self._evidence_max_bytes,
         )
 
     # 为已授权会话构建精简核心记忆注入视图（Profile + 规则 + 主题目录）
@@ -98,6 +115,8 @@ class KnowledgeService:
     # 汇总当前作用域中的索引状态供终端显示
     def _index_status(self, scope: str) -> str:
         status = self._retriever.index_status(scope)
+        if self._retriever.lexical_only:
+            return f"索引可用（{status.indexed} 条 · SQLite FTS5 词法模式，未配置向量模型）"
         if status.pending or status.awaiting_delete:
             return f"索引待重建（待写入 {status.pending}，待清理 {status.awaiting_delete}）"
         return f"索引可用（{status.indexed} 条）"
@@ -269,10 +288,13 @@ class KnowledgeService:
                 index_status=self._index_status(scope),
             )
         if action == "import":
-            document = await asyncio.to_thread(
-                self._rag.ingest, scope, Path(_required(cmd.path, "文件路径")),
-                project_root=workspace_root if cmd.scope == "project" else None,
-            )
+            try:
+                document = await asyncio.to_thread(
+                    self._rag.ingest, scope, Path(_required(cmd.path, "文件路径")),
+                    project_root=workspace_root if cmd.scope == "project" else None,
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StoreError("文档分块定位冲突，无法写入索引") from exc
             return await self._updated(scope, [_document_item(document)])
         if action == "remove_document":
             self._rag.remove(
@@ -300,7 +322,22 @@ class KnowledgeService:
                 ))
             return KnowledgeManageResult(items=[self._evidence_item(hit) for hit in hits])
         if action == "source":
-            ref = EvidenceRef.model_validate(_required(cmd.ref, "来源引用"))
+            raw_ref = _required(cmd.ref, "来源引用")
+            if isinstance(raw_ref, dict) and (
+                "source_type" in raw_ref or raw_ref.get("source_kind") == "tool"
+            ):
+                locator = str(raw_ref.get("locator") or raw_ref.get("uri") or "")
+                uri = str(raw_ref.get("uri") or locator or "tool")
+                source_type = str(raw_ref.get("source_type") or "tool")
+                return KnowledgeManageResult(items=[{
+                    "id": locator or uri,
+                    "title": f"工具一手观测（{source_type}）",
+                    "content": f"来源定位：{locator or uri}（一手工具观测无需额外检索验证）",
+                    "scope": scope,
+                    "locator": locator,
+                    "ref": dict(raw_ref),
+                }])
+            ref = EvidenceRef.model_validate(raw_ref)
             hit = (
                 self._rag.resolve((scope,), ref) if ref.source_kind == "knowledge"
                 else self._memory.resolve(SessionAccess(scopes=(scope,)), ref)
@@ -309,7 +346,7 @@ class KnowledgeService:
                 raise StoreError("该来源不可访问，或其修订已变化")
             history = None
             if cmd.session_id and cmd.scope == "project":
-                grant = self._access.read(cmd.session_id, scope, self.recipient)
+                grant = self.ensure_default_access(cmd.session_id, scope)
                 if scope in grant.scopes:
                     history = TranscriptAccess(cmd.session_id, self.recipient, grant)
             item = await asyncio.to_thread(self._evidence_item, hit, history)

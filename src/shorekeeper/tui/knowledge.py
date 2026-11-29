@@ -189,7 +189,7 @@ class KnowledgeScreen(ModalScreen[None]):
         self._session_id = session_id
         self._citation = citation
         self._scope = "project" if workspace is not None else ""
-        if citation and citation["scope"] == "personal":
+        if citation and citation.get("scope") == "personal":
             self._scope = "personal"
         self._view: str = "search" if citation else initial_view
         self._main_view = "memories"
@@ -201,6 +201,7 @@ class KnowledgeScreen(ModalScreen[None]):
         self._note_source: str | None = None
         self._recipient: str | None = None
         self._history_offset = 0
+        self._confirm_action: tuple[str, str] | None = None
 
     # 显示作用域、管理列表、编辑器及分别保存的模型授权
     def compose(self) -> ComposeResult:
@@ -336,13 +337,13 @@ class KnowledgeScreen(ModalScreen[None]):
         title = "引用来源" if self._citation is not None else _PAGE_TITLES[self._view]
         self.query_one("#knowledge-page-title", Static).update(title)
         self.query_one("#knowledge-page-header").disabled = editing
-        self.query_one("#knowledge-back", Button).display = self._view == "search"
+        self.query_one("#knowledge-back", Button).display = self._view in {"search", "notes"}
         settings = self.query_one("#knowledge-settings", Button)
-        settings.display = not standalone
+        settings.display = True
         settings.disabled = editing
         settings.label = "返回知识库" if self._view == "status" else "授权设置"
         tabs = self.query_one("#knowledge-tabs")
-        tabs.display = not standalone
+        tabs.display = True
         tabs.disabled = editing
         for view, label in _PAGES.items():
             tab = self.query_one(f"#knowledge-tab-{view}", Button)
@@ -429,6 +430,7 @@ class KnowledgeScreen(ModalScreen[None]):
         for field in ("project", "personal", "important"):
             checkbox = self.query_one(f"#knowledge-auth-{field}", Checkbox)
             checkbox.value = bool(getattr(result, field))
+        self._sync_important_auth_checkbox()
         automation = result.automation or {}
         self.query_one("#knowledge-auto", Checkbox).value = bool(automation.get("enabled"))
         next_dream_at = automation.get("next_dream_at")
@@ -448,8 +450,25 @@ class KnowledgeScreen(ModalScreen[None]):
         self.query_one("#knowledge-authorize", Button).disabled = not self._recipient
         self.query_one("#knowledge-save-auto", Button).disabled = not self._recipient
 
+    # 当项目与个人记忆授权均未开启时，自动取消并禁用重要偏好预加载
+    def _sync_important_auth_checkbox(self) -> None:
+        has_scope = (
+            self.query_one("#knowledge-auth-project", Checkbox).value
+            or self.query_one("#knowledge-auth-personal", Checkbox).value
+        )
+        important_cb = self.query_one("#knowledge-auth-important", Checkbox)
+        important_cb.disabled = not has_scope
+        if not has_scope:
+            important_cb.value = False
+
+    # 切换授权范围复选框时联动重要偏好开关
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id in {"knowledge-auth-project", "knowledge-auth-personal"}:
+            self._sync_important_auth_checkbox()
+
     # 按当前视图显示记录摘要和已选中的候选
     def _set_rows(self, rows: list[dict[str, Any]]) -> None:
+        self._confirm_action = None
         self._rows = rows
         self._draw_rows()
         self._selected = None
@@ -468,13 +487,13 @@ class KnowledgeScreen(ModalScreen[None]):
                 label = _OPERATION_LABELS.get(operation, operation)
                 content = f"{label} · {row['content'] or row['reason']}"
             elif self._view == "search":
-                kind = row["ref"]["source_kind"]
+                kind = (row.get("ref") or {}).get("source_kind", "")
                 if kind == "memory":
                     content = f"记忆 · {row['content']}"
                 elif kind == "representation":
                     content = f"主题 · {row['title']}"
                 else:
-                    content = f"资料 · {row['title']}"
+                    content = f"资料 · {row.get('title', '')}"
             elif self._view == "history":
                 content = row["content"]
             else:
@@ -491,6 +510,7 @@ class KnowledgeScreen(ModalScreen[None]):
 
     # 更新当前记录详情和适用操作
     def _selection_changed(self) -> None:
+        self._confirm_action = None
         row = self._selected
         detail = row
         if row and row["id"] in self._drafts:
@@ -536,6 +556,7 @@ class KnowledgeScreen(ModalScreen[None]):
 
     # 返回主页签并保留已选择的范围和查询文字
     async def _show_page(self, view: str) -> None:
+        self._confirm_action = None
         self._citation = None
         self._view = view
         self._history_offset = 0
@@ -748,15 +769,34 @@ class KnowledgeScreen(ModalScreen[None]):
         elif action == "knowledge-save":
             await self._save_editor()
         elif action == "knowledge-delete" and row is not None:
+            key = (action, str(row.get("id", "")))
+            if self._confirm_action != key:
+                self._confirm_action = key
+                self._feedback("再次点击「删除」以确认永久删除当前记忆。")
+                return
+            self._confirm_action = None
             await self._mutate("delete", "记忆已删除。", id=row["id"],
                                expected_revision=row.get("revision"))
         elif action == "knowledge-remove-document" and row is not None:
+            key = (action, str(row.get("id", "")))
+            if self._confirm_action != key:
+                self._confirm_action = key
+                self._feedback("再次点击「移除」以确认删除当前资料索引。")
+                return
+            self._confirm_action = None
             await self._mutate("remove_document", "资料已移除。", id=row["id"],
                                expected_revision=row.get("revision"))
         elif row and action in {
             "knowledge-disable-representation", "knowledge-delete-representation",
         }:
             remove = action == "knowledge-delete-representation"
+            if remove:
+                key = (action, str(row.get("id", "")))
+                if self._confirm_action != key:
+                    self._confirm_action = key
+                    self._feedback("再次点击「删除」以确认永久删除当前主题。")
+                    return
+                self._confirm_action = None
             await self._mutate(
                 "delete_representation" if remove else "disable_representation",
                 "主题已删除。" if remove else "主题已停用。",

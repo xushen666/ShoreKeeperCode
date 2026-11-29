@@ -44,9 +44,14 @@ class GlobFilesTool(BaseTool):
         target = resolve_workspace_path(Path(parsed.path), self._workspace_root)
         ensure_not_sensitive_path(target)
         root = self._workspace_root.resolve() if self._workspace_root else Path.cwd().resolve()
+        target_abs = target.resolve()
         found: list[str] = []
-        for candidate in sorted(target.glob(parsed.pattern)):
-            if any(part in _SKIP_DIRS or part.startswith(".venv") for part in candidate.parts):
+        for candidate in sorted(target_abs.glob(parsed.pattern)):
+            try:
+                rel_parts = candidate.relative_to(target_abs).parts
+            except ValueError:
+                rel_parts = candidate.parts
+            if any(part in _SKIP_DIRS or part.startswith(".venv") for part in rel_parts):
                 continue
             try:
                 resolved = candidate.resolve(strict=True)

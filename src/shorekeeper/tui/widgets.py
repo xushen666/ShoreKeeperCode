@@ -19,10 +19,17 @@ from shorekeeper.tui.theme import S_ADD, S_DIM, S_ERROR, S_LABEL, S_MOTION, S_ST
 READONLY = {
     "read_file",
     "list_dir",
+    "grep_search",
+    "glob_files",
+    "db_schema",
+    "db_query",
     "task_get",
     "task_list",
     "memory_search",
+    "episode_search",
     "knowledge_search",
+    "document_read_section",
+    "session_state",
 }
 MUTATING = {
     "write_file",
@@ -78,10 +85,17 @@ def metric_of(tool_name: str, content: str, *, is_error: bool) -> str:
     return f"{count} 行" if count > 1 else ""
 
 
-# 将 bash 拼接格式的输出拆分为易读的多行文本
+# 将 bash 新旧格式的输出拆分为易读的多行文本
 def humanize(tool_name: str, content: str) -> str:
     if tool_name != "bash":
         return content
+    if content.startswith("[exit "):
+        first, _, rest = content.partition("\n")
+        exit_num = first.removeprefix("[exit ").rstrip("]").strip()
+        body = rest.strip()
+        if body:
+            return f"{body}\n退出码 {exit_num}"
+        return f"退出码 {exit_num}"
     body, sep, code = content.rpartition(",returncode:")
     if not sep:
         return content.removeprefix("stdout:")

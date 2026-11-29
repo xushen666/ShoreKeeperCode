@@ -239,7 +239,22 @@ class ChatTextArea(TextArea):
             self.query = query
             super().__init__()
 
-    # 检测输入开头的 / 命令与末尾的 @ 文件引用
+    # 计算当前光标所在行的 @ 文件引用片段（返回起始列与查询串）
+    def _mention_span(self) -> tuple[int, int, int, str] | None:
+        row, col = self.cursor_location
+        lines = self.text.splitlines()
+        line_text = lines[row] if 0 <= row < len(lines) else ""
+        before = line_text[:col]
+        if not before:
+            return None
+        last_space = before.rfind(" ")
+        token_start = last_space + 1
+        token = before[token_start:]
+        if token.startswith("@"):
+            return row, token_start, col, token[1:]
+        return None
+
+    # 检测输入开头的 / 命令与光标位置的 @ 文件引用
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         text = self.text
         if text.startswith("/") and " " not in text and "\n" not in text:
@@ -247,16 +262,25 @@ class ChatTextArea(TextArea):
             return
         self.post_message(ChatTextArea.SlashChanged(query=None))
 
-        if "\n" not in text:
-            token = text.rsplit(" ", 1)[-1]
-            if token.startswith("@") and len(token) >= 1:
-                self.post_message(ChatTextArea.MentionChanged(query=token[1:]))
-                return
+        span = self._mention_span()
+        if span is not None:
+            self.post_message(ChatTextArea.MentionChanged(query=span[3]))
+            return
         self.post_message(ChatTextArea.MentionChanged(query=None))
 
-    # Enter 发送消息或确认补全；Shift/Alt/Super+Enter 与 Ctrl+J 换行
+    # Enter 发送消息或确认补全；Shift/Alt/Super+Enter 与 Ctrl+J 换行；左栏选会话时直通 Enter/Esc
     async def _on_key(self, event: events.Key) -> None:
         key = event.key
+        sessions_panel = getattr(self.app, "p_sessions", None)
+        if sessions_panel is not None and getattr(sessions_panel, "picking", False):
+            if key in ("enter", "escape"):
+                event.stop()
+                event.prevent_default()
+                app_confirm = getattr(self.app, "_handle_session_pick_key", None)
+                if callable(app_confirm):
+                    app_confirm(key)
+                return
+
         popup: SlashCompleteWidget | None = None
         try:
             popup = self.app.query_one(SlashCompleteWidget)
@@ -524,6 +548,7 @@ class ShoreKeeperTuiApp(App[None]):
         Binding("ctrl+k", "show_knowledge", "记忆与知识库", priority=True),
         Binding("ctrl+e", "close_session", "结束会话", priority=True),
         Binding("ctrl+r", "reopen_session", "继续此会话", priority=True),
+        Binding("ctrl+x", "cancel_run", "中断运行", priority=True),
         Binding("ctrl+y", "copy_answer", "复制回答", priority=True),
         Binding("ctrl+up", "session_prev", "上一会话", priority=True),
         Binding("ctrl+down", "session_next", "下一会话", priority=True),
@@ -582,10 +607,10 @@ class ShoreKeeperTuiApp(App[None]):
         self._busy = False
         self._last_context_pct = 0.0
         self._session_cost_usd = 0.0
+        self._resume_session_id: str | None = None
 
         self._current_llm: AnswerBlock | None = None
-        self._tool_group: ToolGroup | None = None
-        self._tool_group_started = 0.0
+        self._tool_groups: dict[int, tuple[ToolGroup, float]] = {}
         self._pending_tools: dict[str, tuple[ToolCall, ToolGroup | ToolRow]] = {}
         self._pending_tool_blocks: dict[str, ToolRow] = {}
         self._pending_permissions: dict[str, dict[str, Any]] = {}
@@ -897,20 +922,37 @@ class ShoreKeeperTuiApp(App[None]):
             self.query_one("#main", Vertical).mount(popup, before="#input-panel")
             popup.set_query(query)
 
-    # 将选中的命令或文件路径填回输入框
+    # 将选中的命令或文件路径填回输入框（按当前行光标位置精确替换 @ 片段）
     def on_slash_complete_widget_selected(self, event: SlashCompleteWidget.Selected) -> None:
         prompt = self._prompt()
         if prompt is not None and self._can_send():
             if event.mode == "slash":
                 prompt.text = f"/{event.value} "
+                prompt.move_cursor(prompt.document.end)
             else:
-                head, sep, _ = prompt.text.rpartition(" ")
-                prefix = f"{head} " if sep else ""
-                prompt.text = f"{prefix}@{event.value} "
-            prompt.move_cursor(prompt.document.end)
+                span = prompt._mention_span()
+                if span is not None:
+                    row, start_col, col, _ = span
+                    prompt.replace(f"@{event.value} ", (row, start_col), (row, col))
+                else:
+                    head, sep, _ = prompt.text.rpartition(" ")
+                    prefix = f"{head} " if sep else ""
+                    prompt.text = f"{prefix}@{event.value} "
+                    prompt.move_cursor(prompt.document.end)
         self._remove_popup()
 
-    # 拦截审批按键及左栏会话快速选择取消键
+    # 响应左栏选会话的 Enter 确认或 Esc 取消
+    def _handle_session_pick_key(self, key: str) -> None:
+        if key == "escape":
+            self.p_sessions.set_picking(False)
+            return
+        if key == "enter":
+            target = self.p_sessions.current
+            self.p_sessions.set_picking(False)
+            if target is not None:
+                self.run_worker(self._handle_session_choice(target.session_id), name="pick_session")
+
+    # 拦截审批按键、运行中断 Esc 以及左栏会话快速选择键
     async def on_key(self, event: events.Key) -> None:
         if self.screen is not self.screen_stack[0]:
             return
@@ -927,9 +969,16 @@ class ShoreKeeperTuiApp(App[None]):
                 if self.approval.process_key(event.key):
                     event.stop()
                     return
-        if event.key == "escape" and self.p_sessions.picking:
-            self.p_sessions.set_picking(False)
+        if self.p_sessions.picking and event.key in ("escape", "enter"):
+            self._handle_session_pick_key(event.key)
             event.stop()
+            return
+        if event.key == "escape" and self._busy and not self.approval.has_class("-open"):
+            try:
+                self.query_one(SlashCompleteWidget)
+            except NoMatches:
+                await self.action_cancel_run()
+                event.stop()
 
     # 打开项目切换与登记弹层
     async def action_show_workspaces(self) -> None:
@@ -1149,6 +1198,19 @@ class ShoreKeeperTuiApp(App[None]):
         if isinstance(event.option_list, CitationList):
             self._show_knowledge(event.option_list.citations[event.option_index])
 
+    # 中断当前会话正在执行的运行与待审批请求
+    async def action_cancel_run(self) -> None:
+        client = self._client
+        if client is None or self._session_id is None:
+            return
+        if not self._busy and not self._pending_permissions:
+            return
+        self._flash("正在中断运行…")
+        try:
+            await client.send_command("session.cancel", {"session_id": self._session_id})
+        except (IpcError, OSError) as exc:
+            self._append_event(SYM["error"], Text(f"中断运行失败。{exc}", style=S_ERROR))
+
     # 结束当前聊天会话
     async def action_close_session(self) -> None:
         if self._session_id is not None and self._can_send():
@@ -1199,7 +1261,7 @@ class ShoreKeeperTuiApp(App[None]):
         self._last_context_pct = 0.0
         self._session_cost_usd = 0.0
         self._current_llm = None
-        self._tool_group = None
+        self._tool_groups.clear()
         self._pending_tools.clear()
         self._pending_tool_blocks.clear()
         self._pending_permissions.clear()
@@ -1321,7 +1383,9 @@ class ShoreKeeperTuiApp(App[None]):
         self._remove_popup()
 
         if content.startswith("/"):
-            cmd = content.split()[0]
+            parts = content.split(None, 1)
+            cmd = parts[0]
+            arg = parts[1].strip() if len(parts) > 1 else ""
             if cmd in {
                 "/workspace",
                 "/resume",
@@ -1334,7 +1398,7 @@ class ShoreKeeperTuiApp(App[None]):
                 "/mcp",
                 "/help",
             }:
-                self.run_worker(self._run_builtin_command(client, cmd), name="builtin_cmd")
+                self.run_worker(self._run_builtin_command(client, cmd, arg), name="builtin_cmd")
                 return
 
         self._busy = True
@@ -1343,7 +1407,7 @@ class ShoreKeeperTuiApp(App[None]):
         self.run_worker(self._submit_user_message(client, content), name="send_message")
 
     # 执行内建斜杠命令
-    async def _run_builtin_command(self, client: SocketClient, cmd: str) -> None:
+    async def _run_builtin_command(self, client: SocketClient, cmd: str, arg: str = "") -> None:
         if cmd == "/workspace":
             await self.action_show_workspaces()
             return
@@ -1375,7 +1439,7 @@ class ShoreKeeperTuiApp(App[None]):
             await self._show_mcp_detail(client)
             return
         if cmd == "/help":
-            summary = "  ".join(f"/{name}" for name, _ in self._slash_items[:9])
+            summary = "  ".join(f"/{name}" for name, _ in self._slash_items)
             self._append_event(SYM["idle"], Text(f"可用命令: {summary}", style=S_DIM))
             return
         if cmd == "/compact":
@@ -1384,7 +1448,7 @@ class ShoreKeeperTuiApp(App[None]):
                 return
             self._busy = True
             self._refresh_chat()
-            await self._do_compact(client, self._session_id)
+            await self._do_compact(client, self._session_id, focus=arg)
 
     # 在对话流中横排展示高清守岸人形象与当前运行概况
     def _show_about(self) -> None:
@@ -1462,12 +1526,14 @@ class ShoreKeeperTuiApp(App[None]):
         await self._do_send_message(client, session_id, content)
 
     # 在 worker 中执行手动上下文压缩
-    async def _do_compact(self, client: SocketClient, session_id: str) -> None:
+    async def _do_compact(
+        self, client: SocketClient, session_id: str, *, focus: str = "",
+    ) -> None:
         if self._is_current_view(client, session_id):
             self._append_event(SYM["compact"], Text("正在压缩上下文…", style=S_DIM))
         try:
             result = await client.send_command(
-                "session.compact", {"session_id": session_id, "focus": ""},
+                "session.compact", {"session_id": session_id, "focus": focus},
             )
         except (IpcError, OSError) as exc:
             if self._is_current_view(client, session_id):
@@ -1535,14 +1601,14 @@ class ShoreKeeperTuiApp(App[None]):
             self._busy = result.session.busy
             self._session_status = result.session.status
 
-    # 提交审批面板的用户决策到后台 permission.respond
+    # 提交审批面板的用户决策到后台 permission.respond，若后端已过期则立即解锁面板
     async def on_approval_pane_decided(self, msg: ApprovalPane.Decided) -> None:
         client = self._client
         if client is None or msg.tool_use_id not in self._pending_permissions:
             return
         self.approval.set_submitting(True)
         try:
-            await client.send_command(
+            res = await client.send_command(
                 "permission.respond",
                 {"tool_use_id": msg.tool_use_id, "decision": msg.decision},
             )
@@ -1551,6 +1617,14 @@ class ShoreKeeperTuiApp(App[None]):
                 self.approval.set_submitting(False)
                 self.approval.focus()
                 self._append_event(SYM["error"], Text(f"提交审批失败。{exc}", style=S_ERROR))
+            return
+        if isinstance(res, dict) and (res.get("ok") is False or res.get("status") == "expired"):
+            self._pending_permissions.pop(msg.tool_use_id, None)
+            self._show_next_approval()
+            self._append_event(
+                SYM["ask"], Text("该审批请求已在后台超时或失效，已解锁界面。", style=S_WARN),
+            )
+            self._refresh_chat()
 
     # 向当前会话内容区追加控件并执行粘性底部滚动
     def _append(self, widget: Widget, *, container: Widget | None = None) -> None:
@@ -1599,12 +1673,20 @@ class ShoreKeeperTuiApp(App[None]):
                 self._transcript.append(text)
             self._current_llm = None
 
-    # 关闭正在进行的连续只读工具组
-    def _close_tool_group(self) -> None:
-        if self._tool_group is not None:
-            elapsed = int((time.monotonic() - self._tool_group_started) * 1000)
-            self._tool_group.close(elapsed)
-            self._tool_group = None
+    # 关闭指定容器（主对话区或子 Agent 块）内正在进行的连续只读工具组
+    def _close_tool_group(self, container: Widget | None = None) -> None:
+        key = id(container) if container is not None else 0
+        entry = self._tool_groups.pop(key, None)
+        if entry is not None:
+            group, started = entry
+            elapsed = int((time.monotonic() - started) * 1000)
+            group.close(elapsed)
+
+    # 关闭全部容器上尚未收起的连续只读工具组
+    def _close_all_tool_groups(self) -> None:
+        for key in list(self._tool_groups):
+            group, started = self._tool_groups.pop(key)
+            group.close(int((time.monotonic() - started) * 1000))
 
     # 安全获取多行输入框，未挂载时返回 None
     def _prompt(self) -> ChatTextArea | None:
@@ -1718,12 +1800,20 @@ class ShoreKeeperTuiApp(App[None]):
                         self._workspaces = []
                     await self._refresh_sessions()
                     await self._refresh_mcp(client)
+                    if self._resume_session_id is not None:
+                        resume_id = self._resume_session_id
+                        self._resume_session_id = None
+                        if any(row.session_id == resume_id for row in self._session_rows):
+                            try:
+                                await self._open_session(client, resume_id)
+                            except (IpcError, OSError, ValueError):
+                                pass
                     await self._refresh_memory_summary()
                     self._refresh_chat()
                 else:
                     self._replay_run_id = None
                     self._break_llm()
-                    self._close_tool_group()
+                    self._close_all_tool_groups()
                     self._state = "replay"
                     self._refresh_chrome()
                 await loop_task
@@ -1742,6 +1832,8 @@ class ShoreKeeperTuiApp(App[None]):
 
             while len(self.screen_stack) > 1:
                 await self.pop_screen()
+            if self._session_id is not None:
+                self._resume_session_id = self._session_id
             await self._reset_to_home()
             self._refresh_chat()
             await asyncio.sleep(2)
@@ -1792,7 +1884,7 @@ class ShoreKeeperTuiApp(App[None]):
         container, rule = self._event_target(event)
 
         if event_type == "llm.token":
-            self._close_tool_group()
+            self._close_tool_group(container)
             token = str(event.get("token") or "")
             if self._current_llm is None:
                 block = AnswerBlock(rule_char=rule)
@@ -1810,7 +1902,7 @@ class ShoreKeeperTuiApp(App[None]):
             tool_name = str(event.get("tool_name") or "")
             params = event.get("params") or {}
 
-            self.p_tasks.on_tool(tool_name, params)
+            self.p_tasks.on_tool(tool_name, params, tool_use_id=tool_use_id)
             if tool_name == "write_file":
                 self.p_changes.start_write(
                     tool_use_id, str(params.get("path") or ""), str(params.get("content") or ""),
@@ -1818,15 +1910,19 @@ class ShoreKeeperTuiApp(App[None]):
             self.p_mcp.record_tool_call(tool_name)
 
             call = ToolCall(name=tool_name, params=params)
-            if is_readonly(tool_name) and container is None:
-                if self._tool_group is None:
-                    self._tool_group = ToolGroup(rule_char=rule)
-                    self._tool_group_started = time.monotonic()
-                    self._append(self._tool_group)
-                self._tool_group.add(call)
-                self._pending_tools[tool_use_id] = (call, self._tool_group)
+            if is_readonly(tool_name):
+                gkey = id(container) if container is not None else 0
+                entry = self._tool_groups.get(gkey)
+                if entry is None:
+                    group = ToolGroup(rule_char=rule)
+                    self._tool_groups[gkey] = (group, time.monotonic())
+                    self._append(group, container=container)
+                else:
+                    group = entry[0]
+                group.add(call)
+                self._pending_tools[tool_use_id] = (call, group)
             else:
-                self._close_tool_group()
+                self._close_tool_group(container)
                 row = ToolRow(call, rule_char=rule)
                 self._append(row, container=container)
                 self._pending_tools[tool_use_id] = (call, row)
@@ -1835,12 +1931,14 @@ class ShoreKeeperTuiApp(App[None]):
 
         if event_type in ("tool.call_finished", "tool.call_failed"):
             tool_use_id = str(event.get("tool_use_id") or "")
+            tool_name = str(event.get("tool_name") or "")
             elapsed_ms = int(event.get("elapsed_ms") or 0)
             is_error = event_type == "tool.call_failed"
             output = str(
                 event.get("error_message") if is_error else event.get("output") or ""
             )
             self.p_changes.finish_write(tool_use_id, failed=is_error)
+            self.p_tasks.finish_tool(tool_use_id, tool_name, output, is_error=is_error)
             found = self._pending_tools.get(tool_use_id)
             if found is not None:
                 call, holder = found
@@ -1855,6 +1953,44 @@ class ShoreKeeperTuiApp(App[None]):
                     holder.set_result(output, elapsed_ms, is_error=is_error)
                 else:
                     holder._repaint()
+            return
+
+        # 遥测与步骤元事件不打断或过早定稿正在进行的模型回复块
+        if event_type == "step.started":
+            if is_main_run:
+                step = int(event.get("step") or 0)
+                self.p_memory.set_step(step)
+            return
+
+        if event_type == "step.finished":
+            return
+
+        if event_type == "llm.model_selected":
+            if is_main_run:
+                self._model = str(event.get("model") or "")
+                self._refresh_chrome()
+            return
+
+        if event_type == "llm.usage":
+            if is_main_run:
+                pct = float(event.get("context_pct") or 0.0)
+                step_cost = float(event.get("cost_usd") or 0.0)
+                self._last_context_pct = pct
+                self._session_cost_usd = round(self._session_cost_usd + step_cost, 8)
+                self.p_memory.set_usage(
+                    int(event.get("input_tokens") or 0),
+                    int(event.get("output_tokens") or 0),
+                    pct,
+                    self._session_cost_usd,
+                )
+                self._refresh_chrome()
+            return
+
+        if event_type == "log.line":
+            level = str(event.get("level") or "INFO")
+            style = S_ERROR if level == "ERROR" else (S_WARN if level == "WARNING" else S_DIM)
+            msg = f"{level}  {event.get('source', '')}  {event.get('message', '')}".strip()
+            self._append_event(SYM["idle"], Text(msg, style=style), gutter_style=style)
             return
 
         self._break_llm()
@@ -1897,30 +2033,6 @@ class ShoreKeeperTuiApp(App[None]):
                 header.append(f"  {_preview(goal, 84)}", style=S_DIM)
             self._append_event(SYM["idle"], header, classes="run-header")
 
-        elif event_type == "step.started":
-            if is_main_run:
-                step = int(event.get("step") or 0)
-                self.p_memory.set_step(step)
-
-        elif event_type == "llm.model_selected":
-            if is_main_run:
-                self._model = str(event.get("model") or "")
-                self._refresh_chrome()
-
-        elif event_type == "llm.usage":
-            if is_main_run:
-                pct = float(event.get("context_pct") or 0.0)
-                step_cost = float(event.get("cost_usd") or 0.0)
-                self._last_context_pct = pct
-                self._session_cost_usd = round(self._session_cost_usd + step_cost, 8)
-                self.p_memory.set_usage(
-                    int(event.get("input_tokens") or 0),
-                    int(event.get("output_tokens") or 0),
-                    pct,
-                    self._session_cost_usd,
-                )
-                self._refresh_chrome()
-
         elif event_type == "skill.invoked":
             skill_name = str(event.get("skill_name") or "")
             arguments = str(event.get("arguments") or "")
@@ -1931,7 +2043,7 @@ class ShoreKeeperTuiApp(App[None]):
             self._append_event(SYM["done"], line, container=container, rule_char=rule)
 
         elif event_type == "subagent.started":
-            self._close_tool_group()
+            self._close_tool_group(container)
             desc = str(event.get("description") or "")
             sub_block = SubagentBlock(desc)
             self._subagent_blocks[run_id] = sub_block
@@ -1941,13 +2053,15 @@ class ShoreKeeperTuiApp(App[None]):
         elif event_type == "subagent.finished":
             status = str(event.get("status") or "")
             done_sub = self._subagent_blocks.pop(run_id, None)
+            if done_sub is not None:
+                self._close_tool_group(done_sub.body)
             start = self._subagent_start_times.pop(run_id, None)
             elapsed_s = time.monotonic() - start if start is not None else None
             if done_sub is not None:
                 done_sub.finish(status, elapsed_s)
 
         elif event_type == "run.finished":
-            self._close_tool_group()
+            self._close_all_tool_groups()
             if is_main_run:
                 self._pending_tools.clear()
                 self._pending_tool_blocks.clear()
@@ -1988,7 +2102,7 @@ class ShoreKeeperTuiApp(App[None]):
             self._refresh_chrome()
 
         elif event_type == "permission.requested":
-            self._close_tool_group()
+            self._close_tool_group(container)
             tool_use_id = str(event.get("tool_use_id") or "")
             if tool_use_id in self._pending_permissions:
                 return
@@ -2002,6 +2116,8 @@ class ShoreKeeperTuiApp(App[None]):
             )
             if self.approval.active_tool_use_id is None:
                 self._show_next_approval()
+            else:
+                self._update_approval_queue_title()
             self._refresh_chat()
 
         elif event_type in ("permission.granted", "permission.denied"):
@@ -2027,13 +2143,17 @@ class ShoreKeeperTuiApp(App[None]):
                 )
                 if self.approval.active_tool_use_id == tool_use_id:
                     self._show_next_approval()
+                else:
+                    self._update_approval_queue_title()
                 self._refresh_chat()
 
-        elif event_type == "log.line":
-            level = str(event.get("level") or "INFO")
-            style = S_ERROR if level == "ERROR" else (S_WARN if level == "WARNING" else S_DIM)
-            msg = f"{level}  {event.get('source', '')}  {event.get('message', '')}".strip()
-            self._append_event(SYM["idle"], Text(msg, style=style), gutter_style=style)
+    # 当新审批入队或完成时同步刷新当前审批框标题中的排队计数
+    def _update_approval_queue_title(self) -> None:
+        if self.approval.active_tool_use_id is None:
+            return
+        base, _, _ = str(self.approval.border_title).partition(" (")
+        count = len(self._pending_permissions)
+        self.approval.border_title = f"{base} ({count} 项待审)" if count > 1 else base
 
     # 打开队列中最早的一条待审批请求，队列为空则收起审批面板
     def _show_next_approval(self) -> None:

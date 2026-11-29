@@ -20,10 +20,18 @@ def _now() -> str:
 
 
 class SessionStore:
-    # 初始化 session 文件存储根目录
-    def __init__(self, root: Path) -> None:
+    # 初始化 session 文件存储根目录并记录工具结果截断配置
+    def __init__(
+        self,
+        root: Path,
+        *,
+        tool_result_limit: int | None = None,
+        tool_result_keep: int | None = None,
+    ) -> None:
         self._root = root.expanduser()
         self._root.mkdir(parents=True, exist_ok=True)
+        self._tool_result_limit = tool_result_limit
+        self._tool_result_keep = tool_result_keep
 
     # 返回指定 session 的目录路径
     def session_dir(self, sid: str) -> Path:
@@ -168,7 +176,12 @@ class SessionStore:
             if 0 <= offset <= len(raw):
                 raw = [*summary_msgs, *raw[offset:]]
         messages = self._trim_orphan_tool_use(raw)
-        return truncate_tool_results(messages)
+        kwargs: dict[str, int] = {}
+        if self._tool_result_limit is not None:
+            kwargs["limit"] = self._tool_result_limit
+        if self._tool_result_keep is not None:
+            kwargs["keep"] = self._tool_result_keep
+        return truncate_tool_results(messages, **kwargs)
 
     # 读取非破坏性压缩检查点（消息偏移量和摘要消息对）
     def _read_checkpoint(self, sid: str) -> tuple[int, list[dict[str, Any]]] | None:
@@ -204,35 +217,74 @@ class SessionStore:
             )
             staged.replace(directory / "compaction_checkpoint.json")
 
-    # 移除未配对的工具调用，保留同一消息中的文本和之后的消息
+    # 移除未配对的 tool_use 与孤儿 tool_result，并规范化相邻同角色消息
     def _trim_orphan_tool_use(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        pending: set[str] = set()
+        seen_uses: set[str] = set()
+        paired_uses: set[str] = set()
+        orphan_results: set[str] = set()
         for msg in messages:
             content = msg.get("content")
-            if isinstance(content, list):
-                if msg.get("role") == "assistant":
-                    for block in content:
-                        if block.get("type") == "tool_use":
-                            pending.add(str(block.get("id", "")))
-                elif msg.get("role") == "user":
-                    for block in content:
-                        if block.get("type") == "tool_result":
-                            pending.discard(str(block.get("tool_use_id", "")))
-        if not pending:
+            if not isinstance(content, list):
+                continue
+            role = msg.get("role")
+            if role == "assistant":
+                for block in content:
+                    if block.get("type") == "tool_use":
+                        seen_uses.add(str(block.get("id", "")))
+            elif role == "user":
+                for block in content:
+                    if block.get("type") == "tool_result":
+                        tid = str(block.get("tool_use_id", ""))
+                        if tid in seen_uses:
+                            paired_uses.add(tid)
+                        else:
+                            orphan_results.add(tid)
+
+        orphan_uses = seen_uses - paired_uses
+        if not orphan_uses and not orphan_results:
             return messages
 
-        logger.warning("trim orphan tool_use blocks from thread")
+        logger.warning("trim orphan tool_use/tool_result blocks from thread")
         cleaned: list[dict[str, Any]] = []
         for msg in messages:
+            role = msg.get("role", "user")
             content = msg["content"]
-            if msg["role"] == "assistant" and isinstance(content, list):
+            if role == "assistant" and isinstance(content, list) and orphan_uses:
                 content = [
                     block for block in content
-                    if block.get("type") != "tool_use" or str(block.get("id", "")) not in pending
+                    if (
+                        block.get("type") != "tool_use"
+                        or str(block.get("id", "")) not in orphan_uses
+                    )
                 ]
                 if not content:
                     continue
-            cleaned.append({"role": msg["role"], "content": content})
+            elif role == "user" and isinstance(content, list) and orphan_results:
+                content = [
+                    block for block in content
+                    if (
+                        block.get("type") != "tool_result"
+                        or str(block.get("tool_use_id", "")) not in orphan_results
+                    )
+                ]
+                if not content:
+                    continue
+            if cleaned and cleaned[-1]["role"] == role:
+                prev = cleaned[-1]["content"]
+                if isinstance(prev, str) and isinstance(content, str):
+                    merged = f"{prev}\n\n{content}" if prev and content else (prev or content)
+                    cleaned[-1]["content"] = merged
+                else:
+                    prev_blocks = (
+                        [{"type": "text", "text": prev}] if isinstance(prev, str) else list(prev)
+                    )
+                    cur_blocks = (
+                        [{"type": "text", "text": content}]
+                        if isinstance(content, str) else list(content)
+                    )
+                    cleaned[-1]["content"] = [*prev_blocks, *cur_blocks]
+                continue
+            cleaned.append({"role": role, "content": content})
         return cleaned
 
     # 将压缩后的消息对覆盖写入 thread.jsonl，原文件备份为 thread_<ts>.jsonl.bak

@@ -21,6 +21,6 @@ system_prompt = """
 """
 allowed_tools = ["bash", "read_file", "write_file", "list_dir", "grep_search", "glob_files", "task_update", "task_list"]
 disallowed_tools = ["spawn_agent"]
-model = "claude-sonnet-4-6"
+model = ""
 max_steps = 15
 output_schema = "execution"

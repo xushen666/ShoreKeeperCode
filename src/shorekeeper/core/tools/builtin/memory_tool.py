@@ -43,6 +43,7 @@ class MemoryRememberParams(BaseModel):
     text: str = Field(min_length=1, max_length=4096)
     memory_type: Literal["semantic", "episodic", "procedural"] = "semantic"
     category: MemoryCategory = "fact"
+    scope: Literal["project", "personal"] | None = None
     durable: bool = True
     reusable: bool = True
     confirmed: bool = True
@@ -55,7 +56,8 @@ class MemoryRememberTool(BaseTool):
     name = "memory_remember"
     description = (
         "Propose or save a durable long-term memory after passing the 4-item write gate "
-        "(durable, reusable, confirmed, no credentials)."
+        "(durable, reusable, confirmed, no credentials). Procedural entries are stored as "
+        "confirmed memory notes under the procedural category."
     )
     input_schema = MemoryRememberParams.model_json_schema()
 
@@ -70,6 +72,7 @@ class MemoryRememberTool(BaseTool):
             parsed.text,
             memory_type=parsed.memory_type,
             category=parsed.category,
+            scope=parsed.scope,
             durable=parsed.durable,
             reusable=parsed.reusable,
             confirmed=parsed.confirmed,

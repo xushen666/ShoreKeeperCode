@@ -186,9 +186,11 @@ class EvidenceRun:
         self._ledger = EvidenceLedger()
         self._covered_notes: set[str] = set()
         self._tool_numbers: dict[str, tuple[int, ...]] = {}
+        self._search_tool_ids: set[str] = set()
         self._preload: tuple[int, ...] = ()
         self._remaining_bytes = max_bytes
         self.allows_personal = "personal" in grant.scopes
+        self.personal_hit = False
         self.searched = False
         self._verifier = CitationVerifier()
         self._check_authorization()
@@ -243,6 +245,8 @@ class EvidenceRun:
             assigned = self._ledger.add_hit(hit)
             self._refs.append(hit.ref)
             self._covered_notes.update(note_ids)
+            if hit.scope == "personal":
+                self.personal_hit = True
             numbers.append(assigned)
             self._remaining_bytes -= size
             used_bytes += size
@@ -276,7 +280,7 @@ class EvidenceRun:
             return SearchResult(
                 f"检索索引不可用: {exc}",
                 is_error=True,
-                error_type="runtime_error",
+                error_type="deterministic_error",
                 status="error",
             )
         self._check_authorization()
@@ -367,6 +371,7 @@ class EvidenceRun:
         *,
         memory_type: MemoryKind = "semantic",
         category: MemoryCategory = "fact",
+        scope: Literal["project", "personal"] | None = None,
         durable: bool = True,
         reusable: bool = True,
         confirmed: bool = True,
@@ -374,8 +379,15 @@ class EvidenceRun:
         reason: str = "用户确认记录",
     ) -> ToolResult:
         self._check_authorization()
-        scope = self._workspace_id or ("personal" if self.allows_personal else "")
-        if not scope or scope not in self._grant.scopes:
+        if scope == "project":
+            resolved_scope = self._workspace_id or ""
+        elif scope == "personal":
+            resolved_scope = "personal"
+        else:
+            ws_id = self._workspace_id
+            project_ok = ws_id if ws_id and ws_id in self._grant.scopes else ""
+            resolved_scope = project_ok or ("personal" if self.allows_personal else "")
+        if not resolved_scope or resolved_scope not in self._grant.scopes:
             return ToolResult(
                 content="当前会话未授权可写入的作用域，请先在知识面板授权。",
                 is_error=True,
@@ -384,7 +396,7 @@ class EvidenceRun:
             )
         decision, outcome = await asyncio.to_thread(
             self._memory.remember,
-            scope,
+            resolved_scope,
             text,
             memory_type=memory_type,
             category=category,
@@ -408,19 +420,31 @@ class EvidenceRun:
             )
         return ToolResult(content="已通过写入门禁并记录到长期记忆。")
 
-    # 将原始工具调用 ID 和本轮可访问的引用编号关联，支持通用工具证据登记。
+    # 仅关联记忆与知识检索工具返回的 [Ek] 编号，普通编码工具不挤占记忆证据预算。
     def remember_tool(self, tool_id: str, result: ToolResult) -> None:
         if isinstance(result, SearchResult) and result.numbers:
             self._tool_numbers[tool_id] = result.numbers
+            self._search_tool_ids.add(tool_id)
             return
-        if result.evidence:
-            nums = tuple(self._ledger.add_tool_evidence(item) for item in result.evidence)
-            if nums:
-                self._tool_numbers[tool_id] = nums
 
     # 兼容旧方法名 remember() 作为别名（若按原签名调用）。
     def record_tool_result(self, tool_id: str, result: ToolResult) -> None:
         self.remember_tool(tool_id, result)
+
+    # 将子 Agent 本轮检索得到的知识与记忆证据合并回父运行台账。
+    def merge_from(self, other: "EvidenceRun") -> None:
+        if other is self:
+            return
+        if other.searched:
+            self.searched = True
+        if other.personal_hit:
+            self.personal_hit = True
+        for item in other._ledger.items():
+            if item.ref is None:
+                continue
+            resolved = other._resolve_item(item)
+            if resolved is not None:
+                self._reserve((resolved,))
 
     # 在调用模型和发布答复前核对全部活动引用及其哈希。
     def _resolve_item(self, item: EvidenceItem) -> EvidenceHit | None:
@@ -467,21 +491,29 @@ class EvidenceRun:
             for block in content:
                 if block.get("type") != "tool_result":
                     continue
-                numbers = self._tool_numbers.get(block["tool_use_id"])
-                if numbers:
+                tool_use_id = block["tool_use_id"]
+                numbers = self._tool_numbers.get(tool_use_id)
+                if numbers and tool_use_id in self._search_tool_ids:
                     rendered = "\n".join(_serialize(n, hits[n - 1]) for n in numbers)
-                    existing_text = str(block.get("content", ""))
-                    if (
-                        existing_text
-                        and "[E" not in existing_text
-                        and '"number"' not in existing_text
-                    ):
-                        block["content"] = f"{existing_text}\n\n[Evidence]\n{rendered}"
-                    else:
-                        block["content"] = rendered
+                    block["content"] = rendered
         if self._preload:
-            starting_message = next(message for message in reversed(request)
-                                    if message["role"] == "user")
+            starting_message = next(
+                (
+                    message for message in reversed(request)
+                    if message["role"] == "user"
+                    and (
+                        isinstance(message.get("content"), str)
+                        or (
+                            isinstance(message.get("content"), list)
+                            and not any(
+                                isinstance(blk, dict) and blk.get("type") == "tool_result"
+                                for blk in message["content"]
+                            )
+                        )
+                    )
+                ),
+                next(message for message in reversed(request) if message["role"] == "user"),
+            )
             content = starting_message["content"]
             blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
             blocks.append({
@@ -496,7 +528,7 @@ class EvidenceRun:
         hits = self._resolve()
         if not hits and not self.searched:
             return answer, []
-        extracted = extract_citations(answer)
+        extracted = extract_citations(answer, allow_legacy_numeric=True)
         numbers = [num for _, num in extracted]
         if any(number < 1 or number > len(hits) for number in numbers):
             raise EvidenceError("模型答复包含本轮无法核验的引用编号")
@@ -518,7 +550,9 @@ class EvidenceRun:
         if not hits and not self.searched:
             return answer, []
         extracted = [
-            (label, num) for label, num in extract_citations(answer) if 1 <= num <= len(hits)
+            (label, num)
+            for label, num in extract_citations(answer, allow_legacy_numeric=False)
+            if 1 <= num <= len(hits)
         ]
         return self._format_cited_answer(answer, hits, extracted)
 

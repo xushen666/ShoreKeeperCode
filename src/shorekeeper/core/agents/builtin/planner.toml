@@ -24,6 +24,6 @@ system_prompt = """
 """
 allowed_tools = ["read_file", "list_dir", "grep_search", "glob_files", "task_create", "task_update"]
 disallowed_tools = ["write_file", "bash", "code_exec", "spawn_agent"]
-model = "claude-sonnet-4-6"
+model = ""
 max_steps = 8
 output_schema = "plan"

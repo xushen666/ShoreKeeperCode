@@ -20,8 +20,8 @@ system_prompt = """
 }
 ```
 """
-allowed_tools = ["read_file", "list_dir", "grep_search", "glob_files", "bash"]
-disallowed_tools = ["write_file", "spawn_agent"]
-model = "claude-sonnet-4-6"
+allowed_tools = ["read_file", "list_dir", "grep_search", "glob_files", "task_list", "task_get"]
+disallowed_tools = ["write_file", "bash", "code_exec", "spawn_agent"]
+model = ""
 max_steps = 8
 output_schema = "review"

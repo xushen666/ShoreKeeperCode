@@ -38,6 +38,16 @@ class AgentRunResult(BaseModel):
     run_id: str
 
 
+class AgentCancelCommand(BaseModel):
+    type: Literal["agent.cancel"] = "agent.cancel"
+    run_id: str
+
+
+class AgentCancelResult(BaseModel):
+    run_id: str
+    cancelled: bool = True
+
+
 class EventSubscribeCommand(BaseModel):
     type: Literal["event.subscribe"] = "event.subscribe"
     topics: list[str]          # fnmatch 模式，如 ["step.*", "tool.*"]
@@ -160,6 +170,17 @@ class PermissionRespondCommand(BaseModel):
 
 class PermissionRespondResult(BaseModel):
     ok: bool = True
+    status: Literal["applied", "expired"] = "applied"
+
+
+class SessionCancelCommand(BaseModel):
+    type: Literal["session.cancel"] = "session.cancel"
+    session_id: str
+
+
+class SessionCancelResult(BaseModel):
+    session_id: str
+    cancelled: bool = True
 
 
 class SessionCompactCommand(BaseModel):
@@ -242,6 +263,7 @@ Command = Annotated[
     PingCommand
     | CoreShutdownCommand
     | AgentRunCommand
+    | AgentCancelCommand
     | EventSubscribeCommand
     | WorkspaceRegisterCommand
     | WorkspaceListCommand
@@ -249,6 +271,7 @@ Command = Annotated[
     | SessionListCommand
     | SessionBindWorkspaceCommand
     | SessionSendMessageCommand
+    | SessionCancelCommand
     | SessionGetHistoryCommand
     | SessionCloseCommand
     | SessionReopenCommand

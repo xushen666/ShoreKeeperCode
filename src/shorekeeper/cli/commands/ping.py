@@ -40,7 +40,15 @@ async def _ping(config: ShoreKeeperConfig) -> None:
     writer.close()
     await writer.wait_closed()
 
-    raw = json.loads(line)
+    if not line:
+        print("error: empty response from core (connection closed)", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        raw = json.loads(line)
+    except json.JSONDecodeError as exc:
+        print(f"error: invalid response from core: {exc}", file=sys.stderr)
+        sys.exit(1)
     if "error" in raw:
         err = JsonRpcError.model_validate(raw)
         print(f"error: {err.error.code} {err.error.message}", file=sys.stderr)

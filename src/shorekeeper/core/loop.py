@@ -3,11 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from copy import deepcopy
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-
-from pydantic import BaseModel
 
 from shorekeeper.core.bus.events import LlmTokenEvent, StepFinishedEvent, StepStartedEvent
 from shorekeeper.core.compact.budget import offload_old_tool_results
@@ -15,7 +12,6 @@ from shorekeeper.core.context import ExecutionContext
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.evidence import (
     EVIDENCE_INSTRUCTIONS,
-    SEARCH_NAMES,
     EvidenceError,
     EvidenceLedger,
     EvidenceRun,
@@ -28,6 +24,7 @@ from shorekeeper.core.tools.registry import ToolRegistry
 if TYPE_CHECKING:
     from shorekeeper.core.compact.compactor import Compactor
     from shorekeeper.core.permissions.manager import PermissionManager
+    from shorekeeper.core.session.store import SessionStore
 
 
 log = logging.getLogger(__name__)
@@ -52,6 +49,9 @@ class AgentLoop:
         session_id: str = "",
         evidence: EvidenceRun | None = None,
         guard: ToolRuntimeGuard | None = None,
+        session_store: SessionStore | None = None,
+        base_history_len: int = 0,
+        prefill_len: int = 0,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -62,25 +62,16 @@ class AgentLoop:
         self._session_id = session_id
         self._evidence = evidence
         self._guard = guard or ToolRuntimeGuard()
+        self._session_store = session_store
+        self._base_history_len = base_history_len
+        self._prefill_len = prefill_len
 
     # 驱动 plan→act→observe 循环，接入工具守卫、旧输出卸荷、非破坏性压缩和 1 次引用自修复
     async def run(self, context: ExecutionContext) -> None:
         evidence = self._evidence
         standalone_ledger = EvidenceLedger() if evidence is None else None
-        live = deepcopy(context) if evidence is not None else context
-        archived_prefix = max(0, len(context.messages) - 1)
+        live = deepcopy(context)
         repair_used = False
-        model_events: list[BaseModel] = []
-        model_bus = self._bus
-        if evidence is not None:
-            model_bus = EventBus()
-
-            # 暂存模型元数据，答复正文在引用校验后单独发布
-            async def collect(event: BaseModel) -> None:
-                if not isinstance(event, LlmTokenEvent):
-                    model_events.append(event)
-
-            model_bus.subscribe(collect)
 
         while not context.is_done():
             context.step += 1
@@ -96,32 +87,30 @@ class AgentLoop:
                 system = context.system_prompt(
                     "You are a helpful AI assistant. "
                     "Use the available tools to complete the user's goal. "
+                    "For simple single-step requests or quick local edits, answer or act directly. "
+                    "For complex, multi-step, or cross-file tasks, break down steps first with "
+                    "task_create and track progress with task_update; when independent planning, "
+                    "implementation, and verification are beneficial, delegate to subagents via "
+                    "spawn_agent (planner -> executor -> reviewer). "
                     "When the goal is fully achieved, respond with a final answer "
                     "and do not call any more tools."
                 )
                 response = await self._provider.chat(
                     messages=messages,
                     tool_schemas=self._registry.tool_schemas(),
-                    bus=model_bus,
+                    bus=self._bus,
                     run_id=context.run_id,
                     step=context.step,
                     system=system + EVIDENCE_INSTRUCTIONS if evidence else system,
                 )
-                for event in model_events:
-                    await self._bus.publish(event)
-                model_events.clear()
             except asyncio.CancelledError:
                 context.mark_failed("cancelled")
                 raise
             except EvidenceError as exc:
                 context.mark_failed(str(exc))
                 break
-            except Exception as exc:
-                if evidence:
-                    log.error("LLM call failed run_id=%s category=%s",
-                              context.run_id, type(exc).__name__)
-                else:
-                    log.exception("LLM call failed run_id=%s step=%d", context.run_id, context.step)
+            except Exception:
+                log.exception("LLM call failed run_id=%s step=%d", context.run_id, context.step)
                 context.mark_failed("llm_error")
                 break
 
@@ -134,11 +123,8 @@ class AgentLoop:
                     {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.input}
                 )
             live.add_assistant_message(blocks)
-            if evidence and response.tool_calls:
-                context.add_assistant_message([
-                    {"type": "tool_use", "id": tc.id, "name": tc.name, "input": {}}
-                    for tc in response.tool_calls
-                ])
+            if response.tool_calls or (response.stop_reason == "max_tokens" and blocks):
+                context.add_assistant_message(list(blocks))
 
             # [act] execute each requested tool with runtime guard
             if response.stop_reason == "tool_use":
@@ -147,17 +133,14 @@ class AgentLoop:
                         self._registry, tc, self._bus, context.run_id,
                         permission_manager=self._permission_manager,
                         session_id=self._session_id,
-                        private=evidence is not None,
-                        hide_parameters=tc.name in SEARCH_NAMES,
+                        private=False,
+                        hide_parameters=False,
                         guard=self._guard,
                     )
                     live.add_tool_result(tc.id, result.content, is_error=result.is_error)
+                    context.add_tool_result(tc.id, result.content, is_error=result.is_error)
                     if evidence:
                         evidence.remember_tool(tc.id, result)
-                        content = (
-                            result.content if tc.name in SEARCH_NAMES else "工具结果仅用于当前运行"
-                        )
-                        context.add_tool_result(tc.id, content, is_error=result.is_error)
                     elif standalone_ledger is not None and result.evidence:
                         for item in result.evidence:
                             standalone_ledger.add_tool_evidence(item)
@@ -177,12 +160,12 @@ class AgentLoop:
                         "Please break the task into smaller steps and try again.",
                         is_error=True,
                     )
-                    if evidence:
-                        context.add_tool_result(tc.id, "工具参数未生成完整", is_error=True)
+                    context.add_tool_result(tc.id, "工具参数未生成完整", is_error=True)
 
             # Termination & citation verification with up to 1 bounded self-repair turn
             if response.stop_reason == "end_turn":
-                answer = response.text or ""
+                raw_answer = response.text or ""
+                answer = raw_answer
                 if evidence:
                     try:
                         check = await evidence.verify(answer)
@@ -213,16 +196,20 @@ class AgentLoop:
                         context.mark_failed(str(exc))
                         break
                     context.add_assistant_message([{"type": "text", "text": answer}])
-                    await self._bus.publish(LlmTokenEvent(
-                        run_id=context.run_id, token=answer, ts=_now(),
-                        transient=True, citations=citations,
-                    ))
+                    suffix = answer[len(raw_answer):] if answer.startswith(raw_answer) else answer
+                    if suffix or citations:
+                        await self._bus.publish(LlmTokenEvent(
+                            run_id=context.run_id, token=suffix, ts=_now(),
+                            transient=False, citations=citations,
+                        ))
+                else:
+                    context.add_assistant_message(list(blocks))
                 context.result = answer
                 context.mark_success()
             elif context.step >= context.max_steps:
                 context.mark_failed("exceeded_max_steps")
 
-            # 多轮非破坏性压缩（保留原消息历史不被破坏）
+            # 多轮非破坏性压缩（隔离模型视图与待写盘消息，支持单轮内连续压缩与检查点持久化）
             if (
                 not context.is_done()
                 and response.stop_reason == "tool_use"
@@ -231,16 +218,23 @@ class AgentLoop:
                 and response.usage is not None
                 and response.usage.context_pct >= self._compact_threshold
             ):
-                if evidence is None:
-                    await self._compactor.compact(context, self._provider)
-                elif archived_prefix:
-                    archived = replace(
-                        context, messages=context.messages[:archived_prefix], prefill_messages=[],
-                    )
-                    compacted = await self._compactor.compact(archived, self._provider)
-                    if compacted is not None:
-                        live.messages = archived.messages + live.messages[archived_prefix:]
-                        archived_prefix = 0
+                compacted = await self._compactor.compact(live, self._provider)
+                if compacted is not None:
+                    if self._session_store is not None and self._session_id:
+                        offset = self._base_history_len + max(
+                            0, len(context.messages) - self._prefill_len
+                        )
+                        self._session_store.write_compaction_checkpoint(
+                            self._session_id,
+                            list(live.messages),
+                            source_message_count=offset,
+                        )
+                    live.messages.append({
+                        "role": "user",
+                        "content": (
+                            "Continue completing the current task based on the summary above."
+                        ),
+                    })
 
             await self._bus.publish(
                 StepFinishedEvent(run_id=context.run_id, step=context.step, ts=_now())

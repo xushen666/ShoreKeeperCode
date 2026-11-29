@@ -246,9 +246,12 @@ async def test_terminal_imports_and_removes_project_document(tmp_path: Path, fre
             records.highlighted = 0
             records.focus()
             await pilot.press("enter")
-            await pilot.click("#knowledge-remove-document")
-            await pilot.pause()
-            assert records.option_count == 0
+            assert await pilot.click("#knowledge-remove-document")
+            await pilot.pause(0.35)
+            assert records.option_count == 1
+            assert "再次点击" in str(app.screen.query_one("#knowledge-feedback", Static).content)
+            assert await pilot.click("#knowledge-remove-document")
+            await _wait_for(pilot, lambda: records.option_count == 0, seconds=10)
 
 
 # 功能：从资料页使用统一搜索，能分辨记忆和资料、筛选来源并回到资料页。

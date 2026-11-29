@@ -28,6 +28,7 @@ from shorekeeper.core.retrieval.embedding import (
     EmbeddingBackend,
     HttpEmbeddingClient,
     LocalEmbedding,
+    has_local_embedding_files,
 )
 from shorekeeper.core.retrieval.rerank import CrossEncoderReranker, HttpRerankerClient
 from shorekeeper.core.storage.chroma_store import ChromaStore
@@ -92,6 +93,12 @@ class QueryRewriter:
             + query
         )
         try:
+            try:
+                asyncio.get_running_loop()
+                # 已处于事件循环线程内时直接跳过同步阻塞等待，由规则分解接管。
+                return []
+            except RuntimeError:
+                pass
             coro = self._provider.chat(
                 [{"role": "user", "content": prompt}],
                 [],
@@ -100,12 +107,7 @@ class QueryRewriter:
                 step=0,
                 system="You optimize search queries. Return concise text only.",
             )
-            try:
-                asyncio.get_running_loop()
-                # 已处于事件循环线程内时直接跳过同步阻塞等待，由规则分解接管。
-                return []
-            except RuntimeError:
-                response = asyncio.run(coro)
+            response = asyncio.run(coro)
             text = response.text.strip()
             if strategy == "mqe":
                 items = json.loads(text)
@@ -143,7 +145,6 @@ class HybridRetriever:
         config: RetrievalConfig | None = None,
     ) -> None:
         self.store = store
-        self._vectors = ChromaStore(index_path, partial(store.invalidate_index, None))
         self._model_path = model_path
         self._lock = RLock()
         self._embedding: EmbeddingBackend | None = embedding
@@ -157,6 +158,15 @@ class HybridRetriever:
                 config.embedding_model,
                 timeout_s=config.timeout_s,
             )
+        self.lexical_only: bool = (
+            self._embedding is None and not has_local_embedding_files(model_path)
+        )
+        collection_tag = self._resolve_collection_tag(self._embedding)
+        self._vectors = ChromaStore(
+            index_path,
+            partial(store.invalidate_index, None),
+            collection_name=collection_tag,
+        )
         if self._reranker is None and config is not None and config.rerank_api_url.strip():
             self._reranker = HttpRerankerClient(
                 config.rerank_api_url,
@@ -165,14 +175,24 @@ class HybridRetriever:
                 timeout_s=config.timeout_s,
             )
 
+    # 根据当前向量后端计算独立的 Chroma 集合名，防止切换模型引起维度冲突
+    @staticmethod
+    def _resolve_collection_tag(embedding: EmbeddingBackend | None) -> str:
+        if isinstance(embedding, HttpEmbeddingClient):
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", embedding._model).strip("-") or "ext"
+            return f"sk-ext-{slug[:40]}"
+        return "sk-e5-small-761b726-v2"
+
     # 生成显式的向量并复用后端实例（未配置或异常时按 fail-fast 抛出）。
     def _encode(self, texts: Sequence[str], *, query: bool = False) -> NDArray[np.float32]:
         if self._embedding is None:
             self._embedding = LocalEmbedding(self._model_path)
         return self._embedding.encode(texts, query=query)
 
-    # 同步活动证据与废弃向量，返回已提交的索引状态。
+    # 同步活动证据与废弃向量，纯词法模式下跳过向量计算并直接返回当前索引状态。
     def refresh(self, scope: str) -> IndexStatus:
+        if self.lexical_only:
+            return self.index_status(scope)
         with self._lock:
             self._refresh_scope(scope)
         return self.index_status(scope)
@@ -194,7 +214,7 @@ class HybridRetriever:
                         if hit.ref.source_kind == "knowledge" else hit.text
                         for _, hit in pending
                     ]
-                    self._vectors.upsert(pending, self._encode(texts))
+                    self._vectors.upsert(pending, self._encode(texts), encoded_texts=texts)
                     self.store.mark_indexed([vector_id for vector_id, _ in pending], scope=scope)
         except IndexUnavailable:
             raise
@@ -203,13 +223,22 @@ class HybridRetriever:
 
     # 用当前作用域的活动记录替换向量，并保留其他作用域索引。
     def rebuild(self, scope: str) -> IndexStatus:
+        if self.lexical_only:
+            self.store.invalidate_index(scope)
+            return self.index_status(scope)
         with self._lock:
             self.store.invalidate_index(scope)
             try:
                 self._vectors.delete_scope(scope)
-            except Exception as exc:
-                raise IndexUnavailable(f"索引待重建（{type(exc).__name__}）") from None
-            return self.refresh(scope)
+            except Exception:
+                self._vectors.reset_collection()
+            try:
+                return self.refresh(scope)
+            except IndexUnavailable as exc:
+                if "dimension" in str(exc).lower() or "InvalidDimension" in str(exc):
+                    self._vectors.reset_collection()
+                    return self.refresh(scope)
+                raise
 
     # 读取已经提交的向量索引状态。
     def index_status(self, scope: str) -> IndexStatus:
@@ -254,7 +283,7 @@ class HybridRetriever:
                 if nearest > nearest_limit:
                     return []
             return [candidate for candidate, distance in candidates if distance <= _MAX_DISTANCE]
-        return [candidate for candidate, _ in candidates]
+        return [candidate for candidate, distance in candidates if distance <= 0.85]
 
     # 交错合并两种文字分组，防止同文字的候选占满前几项。
     def _semantic(
@@ -313,16 +342,22 @@ class HybridRetriever:
             try:
                 if not self._has_index_work(scopes, index_kind):
                     return []
-                self._vectors.ensure_collection()
-                for scope in sorted(scopes):
-                    self._refresh_scope(scope, index_kind)
                 scores: dict[EvidenceRef, float] = defaultdict(float)
-                for q in queries:
-                    keyword = self.store.keyword_search(scopes, kinds, q, _VECTOR_LIMIT)
-                    semantic = self._semantic(scopes, kinds, q)
-                    for hits in (keyword, semantic):
-                        for rank, hit in enumerate(hits, start=1):
+                if self.lexical_only:
+                    for q in queries:
+                        keyword = self.store.keyword_search(scopes, kinds, q, _VECTOR_LIMIT)
+                        for rank, hit in enumerate(keyword, start=1):
                             scores[hit.ref] += 1 / (_RANK_OFFSET + rank)
+                else:
+                    self._vectors.ensure_collection()
+                    for scope in sorted(scopes):
+                        self._refresh_scope(scope, index_kind)
+                    for q in queries:
+                        keyword = self.store.keyword_search(scopes, kinds, q, _VECTOR_LIMIT)
+                        semantic = self._semantic(scopes, kinds, q)
+                        for hits in (keyword, semantic):
+                            for rank, hit in enumerate(hits, start=1):
+                                scores[hit.ref] += 1 / (_RANK_OFFSET + rank)
             except IndexUnavailable:
                 raise
             except Exception as exc:

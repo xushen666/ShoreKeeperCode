@@ -63,25 +63,39 @@ class ListDirTool(BaseTool):
         lines: list[str] = [str(Path(path_str)) + "/"]
         count = 0
 
-        # 跳过指向已登记目录之外的条目
+        # 跳过指向已登记目录之外的条目，并隔离单个受限子目录的权限异常
         def _walk(directory: Path, depth: int, prefix: str) -> None:
             nonlocal count
             if depth > max_depth or count >= _MAX_ENTRIES:
                 return
-            entries = [
-                entry for entry in directory.iterdir()
-                if workspace is None or entry.resolve().is_relative_to(workspace)
-            ]
-            entries.sort(key=lambda entry: (entry.is_file(), entry.name))
+            try:
+                raw_entries = list(directory.iterdir())
+            except (PermissionError, OSError):
+                lines.append(f"{prefix}└── [permission denied]")
+                count += 1
+                return
+            entries: list[Path] = []
+            for entry in raw_entries:
+                try:
+                    if workspace is None or entry.resolve().is_relative_to(workspace):
+                        entries.append(entry)
+                except (PermissionError, OSError):
+                    continue
+            entries.sort(key=lambda entry: (not entry.is_dir(), entry.name))
             for i, entry in enumerate(entries):
                 if count >= _MAX_ENTRIES:
                     lines.append(f"{prefix}... (truncated)")
                     return
                 connector = "└── " if i == len(entries) - 1 else "├── "
-                suffix = "/" if entry.is_dir() else ""
+                is_dir = False
+                try:
+                    is_dir = entry.is_dir()
+                except OSError:
+                    pass
+                suffix = "/" if is_dir else ""
                 lines.append(f"{prefix}{connector}{entry.name}{suffix}")
                 count += 1
-                if entry.is_dir() and depth < max_depth:
+                if is_dir and depth < max_depth:
                     extension = "    " if i == len(entries) - 1 else "│   "
                     _walk(entry, depth + 1, prefix + extension)
 

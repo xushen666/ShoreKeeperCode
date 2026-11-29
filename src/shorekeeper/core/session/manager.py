@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from shorekeeper.core.bus.envelope import INVALID_PARAMS, HandlerError
 from shorekeeper.core.bus.events import (
+    ContextCompactedEvent,
     SessionClosedEvent,
     SessionCreatedEvent,
     SessionMessageReceivedEvent,
@@ -154,11 +155,12 @@ class SessionManager:
 
     # 将未归属的会话绑定到用户选择的项目
     async def bind_workspace(self, sid: str, workspace_id: str) -> None:
-        session = self._get_session(sid)
+        self._get_session(sid)
         lock = self._locks[sid]
         if lock.locked():
             raise HandlerError(SESSION_BUSY, "会话正在运行")
         async with lock:
+            session = self._get_session(sid)
             if session.workspace_id == workspace_id:
                 return
             if session.workspace_id is not None:
@@ -200,12 +202,13 @@ class SessionManager:
         prepared: PreparedMessage | None = None,
         approval_mode: str = "default",
     ) -> str:
-        session = self._get_session(sid)
+        self._get_session(sid)
         lock = self._locks[sid]
         if lock.locked():
             raise HandlerError(SESSION_BUSY, "session busy")
 
         async with lock:
+            session = self._get_session(sid)
             if session.status == "closed":
                 raise HandlerError(SESSION_CLOSED, "session already closed")
             if session.mode == "one_shot" and session.run_ids:
@@ -290,12 +293,14 @@ class SessionManager:
             run = partial(run, workspace_root=workspace_root)
         if approval_mode != "default":
             run = partial(run, approval_mode=approval_mode)
+        if skill is not None:
+            run = partial(run, root_goal=prepared.skill_arguments or prepared.content)
         outcome = await run(
             prepared.goal,
             run_id=run_id,
             session=session,
             store=self._store,
-            system_prompt_override=skill.system_prompt_template if skill else None,
+            system_prompt_override=prepared.goal if skill else None,
             tool_whitelist=skill.allowed_tools if skill else None,
         )
 
@@ -312,11 +317,12 @@ class SessionManager:
 
     # 关闭指定 session 并更新 meta.json
     async def close(self, sid: str) -> None:
-        session = self._get_session(sid)
+        self._get_session(sid)
         lock = self._locks[sid]
         if lock.locked():
             raise HandlerError(SESSION_BUSY, "session busy")
         async with lock:
+            session = self._get_session(sid)
             session.status = "closed"
             session.updated_at = _now()
             self._store.write_meta(session)
@@ -324,11 +330,12 @@ class SessionManager:
 
     # 将已关闭的聊天恢复为可输入状态
     async def reopen(self, sid: str) -> SessionStatus:
-        session = self._get_session(sid)
+        self._get_session(sid)
         lock = self._locks[sid]
         if lock.locked():
             raise HandlerError(SESSION_BUSY, "session busy")
         async with lock:
+            session = self._get_session(sid)
             if session.mode != "chat":
                 raise HandlerError(SESSION_READ_ONLY, "一次性运行的历史记录为只读")
             if session.status != "closed":
@@ -341,15 +348,16 @@ class SessionManager:
         await self._bus.publish(event)
         return "waiting_for_input"
 
-    # 手动压缩指定 session 的 thread，将摘要持久化写入 thread.jsonl
+    # 手动压缩指定 session 的 thread，生成检查点、更新元数据并广播压缩事件
     async def compact(self, sid: str, focus: str = "") -> Any:
-        session = self._get_session(sid)
+        self._get_session(sid)
         lock = self._locks[sid]
         if lock.locked():
             raise HandlerError(SESSION_BUSY, "session busy")
         if self._provider is None:
             raise HandlerError(-32020, "provider not available for compaction")
         async with lock:
+            session = self._get_session(sid)
             if session.status == "closed":
                 raise HandlerError(SESSION_CLOSED, "session already closed")
             if session.mode != "chat":
@@ -373,6 +381,17 @@ class SessionManager:
                     },
                 ],
                 source_message_count=len(raw_history),
+            )
+            session.updated_at = _now()
+            self._store.write_meta(session)
+            await self._bus.publish(
+                ContextCompactedEvent(
+                    session_id=sid,
+                    run_id="compact",
+                    original_tokens=result.original_token_estimate,
+                    summary_tokens=result.summary_tokens,
+                    ts=session.updated_at,
+                )
             )
             return SessionCompactResult(
                 summary_tokens=result.summary_tokens,

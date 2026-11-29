@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 
 from shorekeeper.core.trace.record import TraceRecord
+
+log = logging.getLogger(__name__)
 
 
 class TraceWriter:
@@ -33,13 +36,27 @@ class TraceWriter:
     def emit(self, record: TraceRecord) -> None:
         self._queue.put_nowait(record)
 
-    # 持续从队列读取 record 并追加写入文件
+    # 持续从队列读取 record 并追加写入文件；I/O 异常时排空队列避免 stop() 永久阻塞
     async def _drain(self) -> None:
-        with open(self._path, "a") as f:
+        try:
+            with open(self._path, "a", encoding="utf-8") as f:
+                while True:
+                    record = await self._queue.get()
+                    try:
+                        line = json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
+                        f.write(line + "\n")
+                        f.flush()
+                    except OSError:
+                        log.exception("trace: write failed path=%s", self._path)
+                    finally:
+                        self._queue.task_done()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("trace: drain loop failed path=%s", self._path)
             while True:
-                record = await self._queue.get()
                 try:
-                    f.write(json.dumps(record.model_dump(mode="json")) + "\n")
-                    f.flush()
-                finally:
+                    self._queue.get_nowait()
                     self._queue.task_done()
+                except asyncio.QueueEmpty:
+                    break

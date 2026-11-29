@@ -18,6 +18,8 @@ from pydantic import BaseModel
 import shorekeeper
 from shorekeeper.core.access import AccessStore
 from shorekeeper.core.bus.commands import (
+    AgentCancelCommand,
+    AgentCancelResult,
     AgentRunCommand,
     AgentRunResult,
     CoreShutdownCommand,
@@ -34,6 +36,8 @@ from shorekeeper.core.bus.commands import (
     PongResult,
     SessionBindWorkspaceCommand,
     SessionBindWorkspaceResult,
+    SessionCancelCommand,
+    SessionCancelResult,
     SessionCloseCommand,
     SessionCloseResult,
     SessionCompactCommand,
@@ -75,7 +79,11 @@ from shorekeeper.core.storage.sqlite_store import SQLiteStore
 from shorekeeper.core.trace.record import TraceRecord, classify_fault_layer
 from shorekeeper.core.trace.writer import TraceWriter
 from shorekeeper.core.transport.ipc_broadcaster import IpcEventBroadcaster
-from shorekeeper.core.transport.socket_server import SocketServer, get_connection_writer
+from shorekeeper.core.transport.socket_server import (
+    SocketServer,
+    get_connection_writer,
+    writer_lock,
+)
 from shorekeeper.core.workspace import WorkspaceError, WorkspaceStore
 
 logger = logging.getLogger(__name__)
@@ -93,6 +101,9 @@ class CoreApp:
         self._trace: TraceWriter | None = None
         self._config: ShoreKeeperConfig | None = None
         self._running_runs: set[asyncio.Task[Any]] = set()
+        self._run_tasks: dict[str, tuple[str, asyncio.Task[Any]]] = {}
+        self._session_tasks: dict[str, tuple[str, asyncio.Task[Any]]] = {}
+        self._writer_sessions: dict[asyncio.StreamWriter, set[str]] = {}
         self._sessions: SessionManager | None = None
         self._workspaces: WorkspaceStore | None = None
         self._permission_manager: PermissionManager | None = None
@@ -139,13 +150,16 @@ class CoreApp:
             )
         )
 
-    # 启动一次 agent run：异步创建 AgentRunner 并立即返回 run_id
+    # 启动一次 agent run：异步创建运行任务并登记追踪映射后立即返回 run_id
     async def _agent_run_handler(self, params: dict[str, Any]) -> AgentRunResult:
         assert self._sessions is not None
         cmd = AgentRunCommand.model_validate(params)
         prepared = self._sessions.prepare_message(cmd.goal)
         session = await self._sessions.create(mode="one_shot", title=cmd.goal[:40])
         run_id = new_run_id()
+        writer = self._current_writer()
+        if writer is not None:
+            self._writer_sessions.setdefault(writer, set()).add(session.id)
         run_task = asyncio.create_task(
             self._sessions.send_message(
                 session.id,
@@ -155,9 +169,46 @@ class CoreApp:
                 approval_mode=cmd.approval_mode,
             )
         )
-        self._running_runs.add(run_task)
-        run_task.add_done_callback(self._running_runs.discard)
+        self._register_run_task(session.id, run_id, run_task)
         return AgentRunResult(run_id=run_id)
+
+    # 读取当前 RPC 处理协程关联的连接 StreamWriter（无连接上下文时返回 None）
+    @staticmethod
+    def _current_writer() -> asyncio.StreamWriter | None:
+        try:
+            return get_connection_writer()
+        except LookupError:
+            return None
+
+    # 将运行中的 session.send_message / agent.run 协程统一纳入可取消与停机追踪表
+    def _register_run_task(
+        self, session_id: str, run_id: str, task: asyncio.Task[Any],
+    ) -> None:
+        self._running_runs.add(task)
+        self._run_tasks[run_id] = (session_id, task)
+        self._session_tasks[session_id] = (run_id, task)
+
+        # 任务结束或取消后从运行索引安全移除
+        def _cleanup(done_task: asyncio.Task[Any]) -> None:
+            self._running_runs.discard(done_task)
+            if self._run_tasks.get(run_id) == (session_id, done_task):
+                self._run_tasks.pop(run_id, None)
+            if self._session_tasks.get(session_id) == (run_id, done_task):
+                self._session_tasks.pop(session_id, None)
+
+        task.add_done_callback(_cleanup)
+
+    # 客户端连接断开时清理其独占会话的挂起审批，避免会话锁死
+    def _on_client_disconnect(self, writer: asyncio.StreamWriter) -> None:
+        owned = self._writer_sessions.pop(writer, set())
+        if not owned or self._permission_manager is None:
+            return
+        still_claimed: set[str] = set()
+        for other_sessions in self._writer_sessions.values():
+            still_claimed.update(other_sessions)
+        for sid in owned:
+            if sid not in still_claimed:
+                self._permission_manager.cancel_session(sid, reason="client_disconnected")
 
     # 创建 chat 或 one_shot session，并返回 session_id
     async def _session_create_handler(self, params: dict[str, Any]) -> SessionCreateResult:
@@ -244,14 +295,59 @@ class CoreApp:
         assert self._sessions is not None
         cmd = SessionBindWorkspaceCommand.model_validate(params)
         await self._sessions.bind_workspace(cmd.session_id, cmd.workspace_id)
+        if self._knowledge is not None:
+            self._knowledge.migrate_session_workspace(cmd.session_id, cmd.workspace_id)
         return SessionBindWorkspaceResult(session_id=cmd.session_id, workspace_id=cmd.workspace_id)
 
-    # 向 session 发送一条用户消息并同步等待对应 run 完成
+    # 向 session 发送一条用户消息并等待对应 run 完成（纳入任务追踪，支持中途取消）
     async def _session_send_handler(self, params: dict[str, Any]) -> SessionSendMessageResult:
         assert self._sessions is not None
         cmd = SessionSendMessageCommand.model_validate(params)
-        run_id = await self._sessions.send_message(cmd.session_id, cmd.content)
-        return SessionSendMessageResult(run_id=run_id)
+        if cmd.session_id in self._session_tasks:
+            raise HandlerError(-32012, "session busy")
+        run_id = new_run_id()
+        writer = self._current_writer()
+        if writer is not None:
+            self._writer_sessions.setdefault(writer, set()).add(cmd.session_id)
+        task = asyncio.create_task(
+            self._sessions.send_message(cmd.session_id, cmd.content, run_id=run_id)
+        )
+        self._register_run_task(cmd.session_id, run_id, task)
+        try:
+            result_run_id = await task
+        except asyncio.CancelledError:
+            return SessionSendMessageResult(run_id=run_id)
+        return SessionSendMessageResult(run_id=result_run_id)
+
+    # 取消指定会话正在执行的运行任务并释放挂起审批
+    async def _session_cancel_handler(self, params: dict[str, Any]) -> SessionCancelResult:
+        cmd = SessionCancelCommand.model_validate(params)
+        cancelled = False
+        entry = self._session_tasks.get(cmd.session_id)
+        if entry is not None and not entry[1].done():
+            entry[1].cancel()
+            cancelled = True
+        if self._permission_manager is not None:
+            if self._permission_manager.pending_permissions(cmd.session_id):
+                cancelled = True
+            self._permission_manager.cancel_session(cmd.session_id, reason="cancelled")
+        return SessionCancelResult(session_id=cmd.session_id, cancelled=cancelled)
+
+    # 取消指定 run_id 的运行任务并释放关联会话审批
+    async def _agent_cancel_handler(self, params: dict[str, Any]) -> AgentCancelResult:
+        cmd = AgentCancelCommand.model_validate(params)
+        cancelled = False
+        entry = self._run_tasks.get(cmd.run_id)
+        if entry is not None:
+            sid, task = entry
+            if not task.done():
+                task.cancel()
+                cancelled = True
+            if self._permission_manager is not None:
+                if self._permission_manager.pending_permissions(sid):
+                    cancelled = True
+                self._permission_manager.cancel_session(sid, reason="cancelled")
+        return AgentCancelResult(run_id=cmd.run_id, cancelled=cancelled)
 
     # 返回保存的消息和会话状态快照
     async def _session_history_handler(self, params: dict[str, Any]) -> SessionGetHistoryResult:
@@ -267,7 +363,7 @@ class CoreApp:
             pending_permissions=pending_permissions,
         )
 
-    # 接收客户端权限审批响应，resolve 对应挂起的 Future
+    # 接收客户端权限审批响应，resolve 对应挂起的 Future 并返回应用状态
     async def _permission_respond_handler(self, params: dict[str, Any]) -> PermissionRespondResult:
         cmd = PermissionRespondCommand.model_validate(params)
         logger.info(
@@ -276,9 +372,12 @@ class CoreApp:
         )
         if self._permission_manager is None:
             logger.error("permission.respond: PermissionManager not initialized")
-            return PermissionRespondResult()
-        self._permission_manager.respond(cmd.tool_use_id, cmd.decision)
-        return PermissionRespondResult()
+            return PermissionRespondResult(ok=False, status="expired")
+        applied = self._permission_manager.respond(cmd.tool_use_id, cmd.decision)
+        return PermissionRespondResult(
+            ok=applied,
+            status="applied" if applied else "expired",
+        )
 
     # 手动压缩 session thread，将摘要持久化写入 thread.jsonl
     async def _session_compact_handler(self, params: dict[str, Any]) -> SessionCompactResult:
@@ -313,6 +412,8 @@ class CoreApp:
             )
 
         assert self._broadcaster is not None
+        if cmd.scope.startswith("session:"):
+            self._writer_sessions.setdefault(writer, set()).add(cmd.scope[8:])
         sub_id = self._broadcaster.subscribe(writer, cmd.topics, cmd.scope)
         return EventSubscribeResult(subscription_id=sub_id, replayed_count=replayed_count)
 
@@ -334,22 +435,23 @@ class CoreApp:
             return 0
 
         count = 0
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            event_type: str = event.get("type", "")
-            if not any(fnmatch.fnmatch(event_type, p) for p in topics):
-                continue
-            envelope = EventPushEnvelope(event=event)
-            writer.write(envelope.model_dump_json().encode() + b"\n")
-            count += 1
+        async with writer_lock(writer):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                event_type: str = event.get("type", "")
+                if not any(fnmatch.fnmatch(event_type, p) for p in topics):
+                    continue
+                envelope = EventPushEnvelope(event=event)
+                writer.write(envelope.model_dump_json().encode() + b"\n")
+                count += 1
 
-        if count:
-            await writer.drain()
+            if count:
+                await writer.drain()
         return count
 
     # 启动守护进程：加载配置、初始化日志、启动 trace、启动 TCP 服务器，并等待退出信号
@@ -380,7 +482,11 @@ class CoreApp:
         self._broadcaster = IpcEventBroadcaster(trace=self._trace)
         self._bus.subscribe(self._broadcaster.handle)
         sessions_root = Path("~/.shorekeeper/sessions").expanduser()
-        store = SessionStore(sessions_root)
+        store = SessionStore(
+            sessions_root,
+            tool_result_limit=self._config.compaction.tool_result_limit,
+            tool_result_keep=self._config.compaction.tool_result_keep,
+        )
         self._workspaces = WorkspaceStore(sessions_root.parent / "workspaces.db")
         llm_ready = has_llm_credentials(self._config.llm)
         compact_provider = (
@@ -401,7 +507,7 @@ class CoreApp:
         rag = RAGPipeline(memory_store, retriever)
         recipient = llm_recipient(self._config.llm)
         memory_provider = (
-            create_llm_provider(self._config.llm, private=True, max_tokens=1024)
+            create_llm_provider(self._config.llm, max_tokens=1024)
             if llm_ready else None
         )
         memory_worker = DreamingWorker(
@@ -410,6 +516,8 @@ class CoreApp:
         )
         self._knowledge = KnowledgeService(
             memory_manager, rag, retriever, access_store, memory_worker, recipient,
+            evidence_max_hits=self._config.retrieval.evidence_max_hits,
+            evidence_max_bytes=self._config.retrieval.evidence_max_bytes,
         )
 
         self._mcp_manager = McpServerManager()
@@ -438,10 +546,12 @@ class CoreApp:
             self._config.port,
             self._broadcaster,
             trace=self._trace,
+            on_disconnect=self._on_client_disconnect,
         )
         server.register("core.ping", self._ping_handler)
         server.register("core.shutdown", self._shutdown_handler)
         server.register("agent.run", self._agent_run_handler)
+        server.register("agent.cancel", self._agent_cancel_handler)
         server.register("event.subscribe", self._subscribe_handler)
         server.register("workspace.register", self._workspace_register_handler)
         server.register("workspace.list", self._workspace_list_handler)
@@ -451,6 +561,7 @@ class CoreApp:
         server.register("session.list", self._session_list_handler)
         server.register("session.bind_workspace", self._session_bind_workspace_handler)
         server.register("session.send_message", self._session_send_handler)
+        server.register("session.cancel", self._session_cancel_handler)
         server.register("session.get_history", self._session_history_handler, private=True)
         server.register("session.close", self._session_close_handler)
         server.register("session.reopen", self._session_reopen_handler)

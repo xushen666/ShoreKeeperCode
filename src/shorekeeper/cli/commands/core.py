@@ -65,26 +65,27 @@ def _running_pid() -> int | None:
     return None
 
 
-# 以跨平台分离进程方式在后台启动 sk-core，并写入 PID 文件
+# 以跨平台分离进程方式在后台启动 sk-core，把启动期输出写入 daemon-boot.log 并记录 PID 文件
 def _spawn_daemon_process() -> subprocess.Popen[bytes]:
     log_path = Path.home() / ".shorekeeper" / "logs" / "daemon-boot.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "shorekeeper.core"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=(
-                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-            ),
-        )
-    else:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "shorekeeper.core"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+    with log_path.open("ab") as log_file:
+        if sys.platform == "win32":
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "shorekeeper.core"],
+                stdout=log_file,
+                stderr=log_file,
+                creationflags=(
+                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+                ),
+            )
+        else:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "shorekeeper.core"],
+                stdout=log_file,
+                stderr=log_file,
+                start_new_session=True,
+            )
     pid_path = _pid_file()
     pid_path.parent.mkdir(parents=True, exist_ok=True)
     pid_path.write_text(str(proc.pid), encoding="utf-8")
@@ -178,16 +179,17 @@ def _terminate_pid(pid: int) -> None:
         os.kill(pid, signal.SIGTERM)
 
 
-# 打印 daemon 当前状态（running / not running）
+# 打印 daemon 当前状态（running / not running），未运行时返回非零退出码
 def cmd_core_status(config: ShoreKeeperConfig) -> None:
     try:
         asyncio.run(_ping_check(config))
         print(f"running  ({config.host}:{config.port})")
     except (ConnectionRefusedError, OSError):
         print("not running")
+        sys.exit(1)
 
 
-# 在后台启动 daemon，若已在运行则提示并退出
+# 在后台启动 daemon 并探测端口就绪，若已在运行则提示并退出
 def cmd_core_start(config: ShoreKeeperConfig) -> None:
     try:
         asyncio.run(_ping_check(config))
@@ -196,8 +198,14 @@ def cmd_core_start(config: ShoreKeeperConfig) -> None:
     except (ConnectionRefusedError, OSError):
         pass
 
-    proc = _spawn_daemon_process()
-    print(f"started  pid={proc.pid}  ({config.host}:{config.port})")
+    try:
+        asyncio.run(ensure_daemon_running(config, quiet=True))
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    pid = _running_pid()
+    pid_label = f"pid={pid}  " if pid is not None else ""
+    print(f"started  {pid_label}({config.host}:{config.port})")
 
 
 # 优先通过 core.shutdown 优雅停机，必要时回退 PID 强杀
@@ -211,6 +219,9 @@ def cmd_core_stop(config: ShoreKeeperConfig) -> None:
     if pid is None:
         print("not running")
         return
-    _terminate_pid(pid)
+    try:
+        _terminate_pid(pid)
+    except OSError:
+        pass
     _pid_file().unlink(missing_ok=True)
     print(f"stopped  pid={pid}")
