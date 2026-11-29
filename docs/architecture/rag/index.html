@@ -1,0 +1,102 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="从导入一份项目文档出发，理解检索模式、证据核对和外部服务的边界。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>资料检索与引用 · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/rag/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="资料检索与引用 · ShoreKeeperCode"><meta property="og:description" content="从导入一份项目文档出发，理解检索模式、证据核对和外部服务的边界。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/rag/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.D3bPX25y.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> <div class="page-contents"> <h2>本页目录</h2> <ul><li><a href="#导入一份可以复查的资料">导入一份可以复查的资料</a></li><li><a href="#从文件到本轮证据">从文件到本轮证据</a></li><li><a href="#检索配置和数据边界">检索配置和数据边界</a></li><li><a href="#引用核对和查不到资料时的行为">引用核对和查不到资料时的行为</a></li></ul> </div> </nav> <article class="reading-main">     <div class="prose"><h1 id="资料检索与引用">资料检索与引用</h1>
+<p>「琥珀灯塔部署失败后要等待多久才回退？」假设答案只写在一份没有加入会话消息的本地手册里。用知识库导入手册后，Agent 可以调用 <code>knowledge_search</code> 找到有答案的段落。查阅回答下方的 <code>[E1]</code> 来源条目时，可以看到当时命中的文档修订、标题和行号。</p>
+<h2 id="导入一份可以复查的资料">导入一份可以复查的资料</h2>
+<p>在 ShoreKeeperCode 安装仓库的根目录运行 <code>uv run sk</code>。需要已安装依赖并<a href="/ShoreKeeperCode/docs/guide/">配置可用的模型</a>。在另一个独立的本地空目录中创建 UTF-8 文件 <code>amber-lighthouse.md</code>，内容如下。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="markdown"><code><span class="line"><span style="color:#79B8FF;font-weight:bold"># 琥珀灯塔发布手册</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#79B8FF;font-weight:bold">## 回退手册</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">琥珀灯塔部署失败后，等待 17 分钟再执行回退。</span></span></code></pre>
+<ol>
+<li>在 TUI 中按 <code>Ctrl+P</code>，登记该目录为「琥珀灯塔」，选择项目并新建会话。</li>
+<li>按 <code>Ctrl+K</code>，选择「项目范围」和「资料」，输入相对项目目录的 <code>amber-lighthouse.md</code>，点击「导入」。预期看到「资料已导入」并能在资料列表中找到该文件。用「授权设置」确认当前会话开启「项目记忆和资料」。</li>
+<li>回到聊天，发送「请只用 knowledge_search 查阅琥珀灯塔发布手册。琥珀灯塔部署失败后要等待多久才回退？请附证据引用。」模型完成检索并引用命中片段时，答案应为 17 分钟，回答下方出现来源条目。选中条目按 Enter，可核对手册章节及原文。</li>
+</ol>
+<h2 id="从文件到本轮证据">从文件到本轮证据</h2>
+<pre data-mermaid-source="">flowchart TD
+UI["TUI 资料导入"] --> Service["KnowledgeService：核对工作区"]
+Service --> Import["RAGPipeline：读取、解析、分块"]
+Import --> SQLite["SQLite：活动修订与 FTS5"]
+SQLite -->|"配置向量后端时同步"| Chroma["Chroma：可重建向量索引"]
+Chat["AgentLoop 调用 knowledge_search"] --> Evidence["EvidenceRun：授权、命中与预算"]
+Evidence --> Search["HybridRetriever：检索、融合、复核"]
+SQLite --> Search
+Chroma --> Search
+Search -->|"可选：查询和候选正文"| Rerank["重排服务"]
+Search --> Verify["证据台账与 CitationVerifier"]
+Rerank --> Verify
+Verify --> View["TUI 答复与来源条目"]</pre>
+<p><code>CoreApp</code> 根据已登记项目验证作用域。<code>RAGPipeline</code> 使用解析子进程读取文件快照，识别 Markdown 标题、文本行号、PDF 物理页码或 Python 顶层符号。项目资料真实路径必须位于项目目录内。个人资料使用本地绝对路径。支持 UTF-8 Markdown、TXT 和常见代码或配置文件，以及带可读文本层的未加密 PDF。上限为原文件 12 MiB、正文 768 KiB 和 PDF 500 页。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/app.py#L259">工作区校验</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/rag/document.py">文档解析</a></p>
+<p>文档解析成功后，<code>DocumentStore</code> 在 SQLite 的一个事务中保存活动修订、证据片段和待同步向量。导入相同内容会复用记录。同一路径的内容改变后重新导入，会使旧修订失效。解析失败时，已有修订仍可查询。SQLite 保存正文及词法索引，Chroma 保存向量和过滤所需的元数据。向量索引可从活动资料重建。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/rag/pipeline.py#L72">文档事务</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/storage/sqlite_store.py#L250">活动证据</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/storage/chroma_store.py">向量索引</a></p>
+<h2 id="检索配置和数据边界">检索配置和数据边界</h2>
+<table>
+<thead>
+<tr>
+<th>条件或操作</th>
+<th>本轮行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>启动时未配置外部 Embedding，且没有本地模型文件</td>
+<td>使用 SQLite FTS5 词法检索。匹配受查询词和索引内容影响。</td>
+</tr>
+<tr>
+<td>配置本地 Embedding 或外部 Embedding API</td>
+<td>使用 FTS5 与 Chroma 向量候选，以倒数排名融合（RRF）合并。已配置后端加载或调用失败时报告索引不可用。</td>
+</tr>
+<tr>
+<td>模型选择 <code>knowledge_search(mode="basic")</code></td>
+<td>使用原查询。</td>
+</tr>
+<tr>
+<td>模型选择 <code>knowledge_search(mode="smart")</code></td>
+<td>使用规则形成查询变体。守护进程当前没有为 <code>QueryRewriter</code> 注入模型。</td>
+</tr>
+<tr>
+<td>配置 Rerank API</td>
+<td>对融合后通过 SQLite 活动修订和正文指纹核对的候选重排，词法模式也可配置该服务。</td>
+</tr>
+</tbody>
+</table>
+<p>本地模型路径用 <code>SK_EMBEDDING_MODEL</code> 配置。外部 Embedding 使用 <code>SK_EMBEDDING_API_URL</code>、<code>SK_EMBEDDING_MODEL_NAME</code> 和服务所需的 <code>SK_EMBEDDING_API_KEY</code>。外部重排使用 <code>SK_RERANK_API_URL</code>、<code>SK_RERANK_MODEL</code> 和服务所需的 <code>SK_RERANK_API_KEY</code>。设置变更后，从读取新配置的目录重启守护进程。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/.env.example">环境变量示例</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/config.py#L582">配置加载</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/retrieval/hybrid.py#L134">混合检索</a></p>
+<p>导入或更新资料、保存记忆及重建索引时，外部 Embedding 服务可接收用于索引的文本。使用外部服务检索时，Embedding 接收查询，Rerank 接收查询和候选正文。向聊天模型发送证据受当前会话、项目、接收端和授权版本约束。这项会话设置与知识库管理界面的索引和搜索操作分别生效。使用外部服务时，演示只使用上述合成资料。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/knowledge_service.py#L125">刷新索引</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/retrieval/embedding.py#L59">Embedding 请求</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/retrieval/rerank.py#L44">Rerank 请求</a></p>
+<h2 id="引用核对和查不到资料时的行为">引用核对和查不到资料时的行为</h2>
+<p><code>EvidenceRun</code> 为授权范围内的命中分配本轮的 <code>[Ek]</code> 编号，对来源、修订、定位和内容指纹重新核对，将正文放进发给模型的请求副本。运行记录可保留稳定引用，供后续查证。回答结束时，<code>CitationVerifier</code> 检查引用编号及活动来源，并以对应片段中的数值和代码符号核对部分带引用的断言。条件允许时，<code>AgentLoop</code> 可要求模型修正一次。仍有问题时，答复会附核验提示。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/evidence.py#L469">证据组装</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/citation_verifier.py#L64">引用核对</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/loop.py#L159">修正流程</a></p>
+<table>
+<thead>
+<tr>
+<th>想验证什么</th>
+<th>操作与预期</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>资料修订改变</td>
+<td>将合成手册中的 17 改为 19，保存后按相同路径重新导入。打开第一次答复的来源条目，预期提示原修订不可访问或已变化。在新会话发起同样的问题可检索新修订。</td>
+</tr>
+<tr>
+<td>授权关闭</td>
+<td>保留已导入的资料，在另一个新会话取消「项目记忆和资料」并保存。发送同一问题，预期此轮无法通过项目知识授权取得手册证据。</td>
+</tr>
+<tr>
+<td>没有匹配资料</td>
+<td>到另一个未导入该资料的空项目，在项目范围搜索「琥珀灯塔」。预期没有匹配条目。运行中的检索工具同样可以返回明确空结果，并区分重复命中和预算用完。</td>
+</tr>
+</tbody>
+</table>
+<p>在仓库根目录执行下列检查。需要已用 <code>uv sync</code> 安装依赖。预期测试通过，验证真实文档解析、SQLite 活动修订、项目隔离和来源失效。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> pytest</span><span style="color:#9ECBFF"> tests/unit/test_s85_rag.py::test_rag_pipeline_keeps_parse_failure_atomic</span><span style="color:#9ECBFF"> tests/integration/test_s8_knowledge_ipc.py::test_knowledge_ipc_isolates_scopes_and_revisions</span><span style="color:#79B8FF"> -q</span></span></code></pre>
+<p>验证 TUI 中真实模型的引用入口可使用已有集成测试。该用例需要 Anthropic 模型凭证及本地 Embedding 模型，凭证通过环境变量提供。会话历史和长期记忆的读取范围见<a href="/ShoreKeeperCode/docs/architecture/memory/">会话恢复与长期记忆</a>。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/integration/test_s8_knowledge_tui.py#L309">TUI 引用测试</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docs/stages/s8.md">S8 检索设计</a></p></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html> <script type="module" src="/ShoreKeeperCode/_astro/_...slug_.astro_astro_type_script_index_0_lang.Coo6RpRO.js"></script>

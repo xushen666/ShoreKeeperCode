@@ -1,0 +1,67 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="从选择项目和发出一条消息看 Textual 如何筛选事件、展示工具、恢复会话并处理审批。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>终端工作台 · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/tui/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="终端工作台 · ShoreKeeperCode"><meta property="og:description" content="从选择项目和发出一条消息看 Textual 如何筛选事件、展示工具、恢复会话并处理审批。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/tui/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.D3bPX25y.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> <div class="page-contents"> <h2>本页目录</h2> <ul><li><a href="#从输入区追到事件">从输入区追到事件</a></li><li><a href="#一次运行怎样显示">一次运行怎样显示</a></li><li><a href="#审批重连和回放">审批、重连和回放</a></li><li><a href="#核对工作台的实际显示">核对工作台的实际显示</a></li></ul> </div> </nav> <article class="reading-main">     <div class="prose"><h1 id="终端工作台">终端工作台</h1>
+<p>在依赖和模型已配置的 ShoreKeeperCode 仓库根目录执行 <code>uv run sk</code>。按 <code>Ctrl+P</code> 选择该仓库，打开一个新聊天，发送「读取 <code>README.md</code>，根据文件内容说明如何打开工作台」。如果模型发起读取，预期在对话流中看到工具记录和最终回答。展开工具记录可以查看这次调用的参数与结果。 <a href="/ShoreKeeperCode/docs/guide/workbench/">工作台操作</a></p>
+<h2 id="从输入区追到事件">从输入区追到事件</h2>
+<p><code>ShoreKeeperTuiApp</code> 负责项目和会话选择、输入与展示。它通过 <code>SocketClient</code> 连接守护进程，订阅会话、模型、工具和审批等事件。点击历史会话时，工作台读取保存的消息和当前状态。提交消息时，它将 <code>session_id</code> 和用户内容发送给守护进程。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/__main__.py">Textual 入口</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/app.py">工作台实现</a> · <a href="/ShoreKeeperCode/docs/architecture/ipc-and-events/">IPC 与事件</a></p>
+<pre data-mermaid-source="">flowchart LR
+User["选择项目、打开聊天、提交消息"] --> App["ShoreKeeperTuiApp"]
+App &#x3C;-->|"IPC 请求、响应和推送"| Core["sk-core"]
+Core --> Session["SessionManager"]
+Session --> Run["本轮 Agent 执行"]
+Run --> Push["模型、工具和审批等事件"]
+Push --> App
+App --> Filter["按会话和父子运行筛选"]
+Filter --> View["对话流、运行状态和侧栏"]
+Filter --> Approval["待审批面板"]
+Approval -->|"提交用户决定"| App</pre>
+<p>工作台订阅全局事件后，在客户端按当前 <code>session_id</code> 和关联运行筛选。切到另一条会话时，它重新读取会话快照，更新历史与待审批请求。加载快照期间收到的实时事件先暂存，待会话视图建立后再处理。显示聊天历史与接收模型新消息可以共用同一个会话标识。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/app.py">回放与实时路由</a> · <a href="/ShoreKeeperCode/docs/architecture/session-and-context/">会话与上下文</a></p>
+<h2 id="一次运行怎样显示">一次运行怎样显示</h2>
+<table>
+<thead>
+<tr>
+<th>收到的信息</th>
+<th>工作台的操作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>llm.token</code></td>
+<td>在当前模型文字块中增加文本，按运行阶段结束文字块并渲染 Markdown。</td>
+</tr>
+<tr>
+<td>工具开始、成功或失败</td>
+<td>建立并更新工具块，连续的只读工具可以折叠为一组。任务工具及写入结果也可以更新相应侧栏。</td>
+</tr>
+<tr>
+<td><code>llm.usage</code></td>
+<td>更新用量与上下文进度。</td>
+</tr>
+<tr>
+<td>子 Agent 开始和结果</td>
+<td>用关联的子运行标识将事件放进对应的子 Agent 区块。</td>
+</tr>
+<tr>
+<td><code>permission.requested</code></td>
+<td>将请求加入当前会话的审批队列，并在可操作时显示参数。</td>
+</tr>
+</tbody>
+</table>
+<p>侧栏按事件更新同一轮任务的显示。例子中可以收窄终端观察布局切换，已有会话和工具记录可继续从工作台入口访问。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/widgets.py">对话控件</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/panels.py">侧栏实现</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/integration/test_s86_tui_workbench.py">工作台集成测试</a></p>
+<h2 id="审批重连和回放">审批、重连和回放</h2>
+<p>需要审批时，<code>F4</code> 将焦点移到审批区。选择决定后，工作台把 <code>tool_use_id</code> 和决定发给 <code>permission.respond</code>。守护进程返回请求已过期时，工作台移除该请求并更新审批区。长任务中按 <code>Ctrl+X</code>，工作台向守护进程发送 <code>session.cancel</code>。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/app.py">工作台实现</a> · <a href="/ShoreKeeperCode/docs/architecture/tools-and-permissions/">工具与权限</a></p>
+<p>断连后，工作台清理旧连接的视图并尝试重连。若上一个会话仍在重连后得到的会话列表中，工作台会尝试打开它。<code>Ctrl+O</code> 也可以手动选择要继续查看的历史。用 <code>sk tui --replay RUN_ID</code> 打开已保存运行时，工作台请求历史事件并进入回放状态。 <a href="/ShoreKeeperCode/docs/guide/sessions-and-knowledge/">会话与知识库操作</a> · <a href="/ShoreKeeperCode/docs/architecture/ipc-and-events/">IPC 与事件</a></p>
+<h2 id="核对工作台的实际显示">核对工作台的实际显示</h2>
+<p>在依赖已安装的仓库根目录执行如下测试。预期验证宽窄布局、连续只读工具的合并与展开、审批正文和输入草稿，以及项目切换和会话归属。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> pytest</span><span style="color:#9ECBFF"> tests/integration/test_s86_tui_workbench.py</span><span style="color:#9ECBFF"> tests/integration/test_s8_workspace_tui.py</span><span style="color:#79B8FF"> -q</span></span></code></pre>
+<p>这些集成测试通过 Textual Pilot 操作工作台，并核查对应视图和交互状态。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/integration/test_s86_tui_workbench.py">工作台集成测试</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/integration/test_s8_workspace_tui.py">项目切换集成测试</a></p></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html> <script type="module" src="/ShoreKeeperCode/_astro/_...slug_.astro_astro_type_script_index_0_lang.Coo6RpRO.js"></script>

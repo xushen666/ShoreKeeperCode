@@ -1,0 +1,92 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="沿一次只读任务理解模型协议选择、流式响应、工具回合、超时和用量。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>模型连接与流式工具回合 · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/llm/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="模型连接与流式工具回合 · ShoreKeeperCode"><meta property="og:description" content="沿一次只读任务理解模型协议选择、流式响应、工具回合、超时和用量。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/llm/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.D3bPX25y.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> <div class="page-contents"> <h2>本页目录</h2> <ul><li><a href="#守护进程选择模型">守护进程选择模型</a></li><li><a href="#一次响应怎样进入下一步">一次响应怎样进入下一步</a></li><li><a href="#超时重试和上下文用量">超时、重试和上下文用量</a></li><li><a href="#验证真实模型和工具往返">验证真实模型和工具往返</a></li></ul> </div> </nav> <article class="reading-main">     <div class="prose"><h1 id="模型连接与流式工具回合">模型连接与流式工具回合</h1>
+<p>让 Agent 用 <code>read_file</code> 打开 <code>pyproject.toml</code>，再报告项目名称。终端会先显示模型和工具活动，随后才给出答案。<code>AgentLoop</code> 将一次任务拆成多个模型调用。模型可以请求工具，运行时执行请求，再把结果送回下一次调用。</p>
+<h2 id="守护进程选择模型">守护进程选择模型</h2>
+<p><code>CoreApp</code> 启动时加载配置，<code>AgentRunner</code> 按本轮需要通过 <code>create_llm_provider</code> 建立客户端。显式的 <code>llm.provider</code> 优先。设置为 <code>auto</code> 时，系统先看模型名称前缀，再看服务地址和相关环境变量。普通主运行使用配置的默认模型，子 Agent 可按角色配置选择模型。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/config.py#L114">配置加载</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/llm/factory.py#L31">模型工厂</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/subagent/tool.py#L219">子 Agent 模型</a></p>
+<table>
+<thead>
+<tr>
+<th>协议</th>
+<th>配置和请求方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Anthropic</td>
+<td><code>SK_LLM_PROVIDER=anthropic</code>。通过 Messages 流式接口发送内部消息块与工具定义。系统提示词和工具定义末尾可带临时缓存标记。</td>
+</tr>
+<tr>
+<td>OpenAI 兼容</td>
+<td><code>SK_LLM_PROVIDER=openai_compatible</code>。适配器把内部消息和工具转换成 Chat Completions 结构，按响应增量组装文本、工具名称和参数。</td>
+</tr>
+</tbody>
+</table>
+<p><code>SK_LLM_DEFAULT_MODEL</code> 是发送给服务的模型名。自定义服务可通过 <code>SK_LLM_BASE_URL</code> 指定地址，凭证通过环境变量提供。OpenAI 兼容适配器允许环回地址上的服务省略外部凭证。端点和模型名共同形成知识授权里显示的模型接收端。更换接收端后，在知识库检查当前会话授权。配置读取发生在守护进程启动时。 <a href="/ShoreKeeperCode/docs/guide/">用户指南</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/.env.example">环境变量示例</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/llm/factory.py#L85">接收端</a> · <a href="/ShoreKeeperCode/docs/architecture/memory/#%E5%86%99%E5%85%A5%E6%8E%88%E6%9D%83%E5%92%8C%E6%92%A4%E5%9B%9E">记忆授权</a></p>
+<h2 id="一次响应怎样进入下一步">一次响应怎样进入下一步</h2>
+<pre data-mermaid-source="">sequenceDiagram
+participant Main as AgentLoop
+participant P as LLMProvider
+participant L as 模型服务
+participant Tool as 工具执行
+participant UI as CLI / TUI
+Main->>P: 消息、系统提示、已注册工具
+P->>L: 发出模型请求
+loop 收到文本增量
+L-->>P: 文本片段
+P-->>UI: EventBus 推送 llm.token
+end
+L-->>P: 完成原因和用量
+P-->>Main: LlmResponse
+alt 模型请求工具
+Main->>Tool: 带工具调用 ID 的请求
+Tool-->>Main: 工具结果
+Main->>P: 追加工具结果后开始下一步
+else 模型给出最终答复
+Main-->>UI: 完成事件与答复
+end</pre>
+<p>两种适配器在本次调用开始时发布 <code>llm.model_selected</code>，流式文本经 <code>llm.token</code> 到终端，用量经 <code>llm.usage</code> 发布。响应统一成 <code>LlmResponse</code>，包含文本、工具调用和结束原因。状态为 <code>tool_use</code> 时，<code>AgentLoop</code> 按调用 ID 关联工具结果，附加到下一次请求。状态为 <code>end_turn</code> 时，Agent 完成答复。有待核实的知识证据时，还会进入引用核对。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/llm/provider.py#L126">Anthropic 流式调用</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/llm/openai_provider.py#L258">OpenAI 兼容流式调用</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/loop.py#L70">AgentLoop</a></p>
+<h2 id="超时重试和上下文用量">超时、重试和上下文用量</h2>
+<table>
+<thead>
+<tr>
+<th>现象</th>
+<th>如何继续</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>模型连接、超时、限速或服务端错误，且本次尚未推送文本</td>
+<td>两种适配器对列入重试范围的异常最多尝试三次，前两次失败后分别等待 1 秒和 2 秒。</td>
+</tr>
+<tr>
+<td>已推送文本后出现流式错误</td>
+<td>异常交回循环，避免终端重复显示同一段内容。运行记录可用于核对失败在哪一步。</td>
+</tr>
+<tr>
+<td>输出上限截断工具参数</td>
+<td>适配器提供结束状态，循环将未完成的工具调用记录为失败结果，提示模型缩小下一步范围。</td>
+</tr>
+<tr>
+<td>超过请求超时、整轮超时或最大步骤数</td>
+<td><code>llm.timeout_s</code> 控制模型客户端超时，默认 90 秒。<code>agent.run_timeout_s</code> 控制整轮循环，默认 0 表示不启用。<code>agent.max_steps</code> 默认 20 步。</td>
+</tr>
+</tbody>
+</table>
+<p>Anthropic 的输入上下文用量包含缓存读取和创建用量。OpenAI 兼容服务未返回用量时，适配器估算输入和输出 token。费用按模型价格表估算，当前循环没有依据累计费用强制中止的条件。带工具的长任务达到默认 <code>0.75</code> 上下文比例时，可触发自动压缩。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/llm/provider.py#L165">模型重试</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/runner.py#L389">运行上限</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/compact/budget.py#L41">价格与估算</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/loop.py#L212">压缩条件</a></p>
+<h2 id="验证真实模型和工具往返">验证真实模型和工具往返</h2>
+<p>在 ShoreKeeperCode 仓库根目录执行下面的命令。需要已安装依赖、配置可用的模型，并且守护进程从此目录启动。已有从其他目录启动的守护进程时，可以在 TUI 中登记并选择本仓库，再发送同一任务。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> "请用 read_file 读取 pyproject.toml，然后报告项目名称"</span><span style="color:#79B8FF"> --approval-mode</span><span style="color:#9ECBFF"> read-only</span></span></code></pre>
+<p>预期终端显示 <code>read_file</code> 调用、项目名称和完成状态。把输出中的完整运行 ID 代入<a href="/ShoreKeeperCode/docs/architecture/observability/#%E6%9F%A5%E4%B8%80%E6%AC%A1%E8%BF%90%E8%A1%8C%E7%9A%84%E6%97%B6%E9%97%B4%E7%BA%BF">运行事件与 Trace</a>的命令，可以查看往返顺序、每步结束状态及用量。在同一目录配置真实 <code>ANTHROPIC_API_KEY</code> 后，下面的集成测试用临时文件验证完整工具回合，预期断言文件读取、用量事件与成功状态。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> pytest</span><span style="color:#9ECBFF"> tests/integration/test_run_e2e.py::test_run_e2e_reads_file_and_succeeds</span><span style="color:#79B8FF"> -q</span></span></code></pre>
+<p><a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/integration/test_run_e2e.py#L36">真实模型用例</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/unit/test_openai_provider.py#L65">协议转换测试</a></p></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html> <script type="module" src="/ShoreKeeperCode/_astro/_...slug_.astro_astro_type_script_index_0_lang.Coo6RpRO.js"></script>

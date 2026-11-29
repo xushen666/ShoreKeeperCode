@@ -1,0 +1,97 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="用一次运行的 ID 找到模型、工具和客户端活动，并按故障层缩小排查范围。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>运行事件、日志与 Trace · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/observability/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="运行事件、日志与 Trace · ShoreKeeperCode"><meta property="og:description" content="用一次运行的 ID 找到模型、工具和客户端活动，并按故障层缩小排查范围。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/observability/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.D3bPX25y.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> <div class="page-contents"> <h2>本页目录</h2> <ul><li><a href="#一次运行留下的记录">一次运行留下的记录</a></li><li><a href="#区分记录层和故障层">区分记录层和故障层</a></li><li><a href="#查一次运行的时间线">查一次运行的时间线</a></li><li><a href="#控制-trace-的保存范围">控制 Trace 的保存范围</a></li></ul> </div> </nav> <article class="reading-main">     <div class="prose"><h1 id="运行事件日志与-trace">运行事件、日志与 Trace</h1>
+<p>一条仓库分析请求没有给出预期结果时，可以先看终端中的最后一个事件，再用完整的 <code>run_id</code> 查模型请求、工具结果和结束状态。日志、每轮事件文件和守护进程 Trace 记录不同的数据。</p>
+<h2 id="一次运行留下的记录">一次运行留下的记录</h2>
+<pre data-mermaid-source="">flowchart TD
+Client["CLI / TUI"] &#x3C;-->|"JSON-RPC"| Socket["SocketServer"]
+Socket -->|"命令和响应摘要"| Trace["TraceWriter：守护进程时间线"]
+Socket --> Session["CoreApp / SessionManager"]
+Session --> Runner["AgentRunner"]
+Runner --> Loop["AgentLoop"]
+Loop -->|"运行、模型、工具和审批事件"| Bus["EventBus"]
+Bus --> RunFile["EventWriter：每轮 events.jsonl"]
+Bus --> IPC["IpcEventBroadcaster"]
+IPC -->|"实时事件"| Client
+Bus -->|"核心事件和故障标签"| Trace
+Loop --> Model["TracingProvider"]
+Model &#x3C;-->|"模型请求和响应"| Provider["模型服务"]
+Model --> Trace
+RunFile -->|"按运行 ID 回放"| Socket</pre>
+<table>
+<thead>
+<tr>
+<th>记录</th>
+<th>常用位置和用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>进程日志</td>
+<td>默认 <code>~/.shorekeeper/logs/core.log</code>。查看守护进程启动、运行错误和服务连接信息。自动启动阶段的输出写入同一日志目录下的 <code>daemon-boot.log</code>。</td>
+</tr>
+<tr>
+<td>运行事件</td>
+<td>会话轮次默认写入 <code>~/.shorekeeper/sessions/&#x3C;session_id>/runs/&#x3C;run_id>/events.jsonl</code>，记录该轮步骤、工具、模型输出和结束状态。标记为临时的事件不写入。</td>
+</tr>
+<tr>
+<td>守护进程 Trace</td>
+<td>默认 <code>~/.shorekeeper/traces/daemon.jsonl</code>。按 JSON 行记录 IPC、核心事件和模型调用，供 <code>sk trace</code> 查询。</td>
+</tr>
+</tbody>
+</table>
+<p><code>TraceWriter</code> 用队列接收记录，后台任务按顺序追加到 Trace 文件。<code>CoreApp</code> 订阅事件并添加故障标签，<code>TracingProvider</code> 记录完整调用的开始、响应或错误和耗时。重试发生在底层适配器内部，可结合进程日志连续查看相关记录。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/logging_setup.py#L30">进程日志</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/events/writer.py#L14">运行事件</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/trace/writer.py#L13">Trace 写入</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/app.py#L132">事件标签</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/trace/provider.py#L44">模型追踪</a></p>
+<h2 id="区分记录层和故障层">区分记录层和故障层</h2>
+<p><code>layer</code> 表示记录进入时间线的位置。它有三个值，<code>ipc</code> 记录客户端命令、响应和推送，<code>event</code> 记录核心事件，<code>llm</code> 记录模型调用。方向字段区分客户端到 Core、Core 到客户端、Core 内部、Core 到模型和模型到 Core。<code>run_id</code>、步骤和客户端标识在对应记录拥有这些信息时填入。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/trace/record.py#L43">TraceRecord</a></p>
+<table>
+<thead>
+<tr>
+<th><code>fault_layer</code></th>
+<th>目前用于定位的信号</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>prompt</code></td>
+<td>失败原因提到提示词或注入。</td>
+</tr>
+<tr>
+<td><code>retrieval</code></td>
+<td>指定知识或记忆检索工具报出索引或 API 错误，或运行失败原因指向检索。</td>
+</tr>
+<tr>
+<td><code>tool</code></td>
+<td>工具调用失败、权限拒绝或参数格式错误等。</td>
+</tr>
+<tr>
+<td><code>model</code></td>
+<td>运行失败原因指向模型调用、最大运行步数、超时或引用。</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>运行失败原因指向会话、修订或状态，或没有命中更具体的运行失败标签。</td>
+</tr>
+</tbody>
+</table>
+<p>故障层根据事件类型和错误字段判断。一次工具失败可能在后续回合得到处理，仍可出现在成功运行的 Trace 中。结合第一次带标签的事件、后续模型响应和 <code>run.finished</code> 判断任务结果。<code>--summary</code> 汇总命中过滤条件的记录，报告首次故障层、工具计数、token、估算费用及延迟之和。延迟之和可包含多条调用及事件。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/trace/record.py#L11">故障分类</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/cli/commands/trace.py#L140">汇总字段</a></p>
+<h2 id="查一次运行的时间线">查一次运行的时间线</h2>
+<p>在 ShoreKeeperCode 仓库根目录完成<a href="/ShoreKeeperCode/docs/architecture/llm/#%E9%AA%8C%E8%AF%81%E7%9C%9F%E5%AE%9E%E6%A8%A1%E5%9E%8B%E5%92%8C%E5%B7%A5%E5%85%B7%E5%BE%80%E8%BF%94">模型工具回合示例</a>，需要守护进程开启 Trace，且客户端读取同一 <code>trace.file</code>。将命令中的 <code>RUN_ID</code> 替换为运行输出中 <code>[run]</code> 后的完整 ID。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> trace</span><span style="color:#9ECBFF"> RUN_ID</span><span style="color:#79B8FF"> --summary</span></span>
+<span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> trace</span><span style="color:#9ECBFF"> RUN_ID</span><span style="color:#79B8FF"> --layer</span><span style="color:#9ECBFF"> llm</span></span>
+<span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> tui</span><span style="color:#79B8FF"> --replay</span><span style="color:#9ECBFF"> RUN_ID</span></span></code></pre>
+<p>预期可以看到摘要 JSON、模型调用和响应，以及 TUI 回放的历史事件。回放只读取事件文件。<code>sk trace RUN_ID</code> 按完整 ID 匹配，查看子运行需使用自己的 ID。查看不带运行 ID 的 IPC 命令或响应时，用 <code>uv run sk trace --layer ipc</code>，以请求标识和时间戳定位。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/cli/commands/run.py#L39">单次运行输出</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/cli/commands/trace.py#L24">Trace 过滤</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/app.py#L404">回放</a></p>
+<h2 id="控制-trace-的保存范围">控制 Trace 的保存范围</h2>
+<p>默认 Trace 启用，并保存模型请求正文及响应中的文本和工具调用。可在守护进程启动时设置 <code>SK_TRACE_INCLUDE_LLM_PAYLOAD=0</code>，令模型调用记录改存消息数、工具数、停止原因、耗时和用量。独立的 IPC、事件、会话历史及错误内容仍按各自规则记录。需要禁用该守护进程 Trace 时，设置 <code>SK_TRACE_ENABLED=0</code>。以上配置在重启后生效，提交问题前应先检查日志和原始 Trace 中的内容。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/config.py#L44">Trace 配置</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/trace/provider.py#L44">模型追踪字段</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/transport/socket_server.py#L183">IPC 日志字段</a></p>
+<p>在仓库根目录运行下列测试。需要已用 <code>uv sync</code> 安装依赖。预期通过，覆盖 Trace 写盘、顺序、后台提交及重启后追加，无需连接模型。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> pytest</span><span style="color:#9ECBFF"> tests/unit/test_trace_writer.py</span><span style="color:#79B8FF"> -q</span></span></code></pre>
+<p><a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/unit/test_trace_writer.py">写盘测试</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/unit/test_s135_fixes.py#L333">摘要回归</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docs/stages/s12.md">S12 评测与追踪</a></p></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html> <script type="module" src="/ShoreKeeperCode/_astro/_...slug_.astro_astro_type_script_index_0_lang.Coo6RpRO.js"></script>

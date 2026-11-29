@@ -1,0 +1,66 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="读懂审批项、选择运行模式，并检查本地记录与远程服务的数据边界。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>权限与数据 · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/guide/permissions/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="权限与数据 · ShoreKeeperCode"><meta property="og:description" content="读懂审批项、选择运行模式，并检查本地记录与远程服务的数据边界。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/guide/permissions/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.D3bPX25y.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> <div class="page-contents"> <h2>本页目录</h2> <ul><li><a href="#单次任务的三种模式">单次任务的三种模式</a></li><li><a href="#数据会到哪里">数据会到哪里</a></li></ul> </div> </nav> <article class="reading-main">     <div class="prose"><h1 id="权限与数据">权限与数据</h1>
+<p>工具提出写入或 Shell 请求时，先看操作对象和参数，再作决定。临时试用优先选一次允许。拒绝后返回工具结果，模型可以解释原因或尝试另一个经过许可的动作。</p>
+<h2 id="单次任务的三种模式">单次任务的三种模式</h2>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>遇到工具时的行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deny</code></td>
+<td><code>sk run</code> 默认值。放行策略已允许的工具，直接拒绝仍需审批的请求。</td>
+</tr>
+<tr>
+<td><code>read-only</code></td>
+<td>仅允许名单中的只读工具，限制写入、Shell 和强制审批工具。</td>
+</tr>
+<tr>
+<td><code>interactive</code></td>
+<td>对需要审批的请求显示参数，使用终端提示作答。</td>
+</tr>
+</tbody>
+</table>
+<p>敏感路径、高危命令和已有拒绝规则可以使请求直接失败。工作台取消运行可按 <code>Ctrl+X</code>，并查看是否收到终态。Shell 使用本地子进程，校验规则无法覆盖所有行为。对不可信任务可以用隔离目录配合只读模式。 <a href="/ShoreKeeperCode/docs/architecture/tools-and-permissions/">工具与权限实现</a></p>
+<h2 id="数据会到哪里">数据会到哪里</h2>
+<table>
+<thead>
+<tr>
+<th>操作</th>
+<th>数据和控制入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>会话继续和记忆检索</td>
+<td>历史与活动记录保存在本地。知识界面可以查看或关闭个人、项目范围的模型读取授权。</td>
+</tr>
+<tr>
+<td>导入文档和检索重排</td>
+<td>配置外部 Embedding 时，文档片段和查询可能用于向量化。配置外部 Rerank 时，候选正文和查询可能发往服务。</td>
+</tr>
+<tr>
+<td>模型与 MCP 请求</td>
+<td>配置的模型接收本轮上下文。MCP 工具接收调用所需参数，工具名单和审批受配置约束。</td>
+</tr>
+<tr>
+<td>日志和 Trace</td>
+<td>运行和诊断记录保存在本地。用 <code>SK_TRACE_INCLUDE_LLM_PAYLOAD=0</code> 将模型 Trace 切换为摘要模式。</td>
+</tr>
+</tbody>
+</table>
+<p>读取授权在模型请求边界生效，外部索引及工具服务另有配置。验证例子使用合成数据。反馈问题时，先从日志中移除凭证、私人资料和路径。 <a href="/ShoreKeeperCode/docs/guide/sessions-and-knowledge/">知识库与引用</a> · <a href="/ShoreKeeperCode/docs/architecture/observability/">Trace 实现</a></p></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html> <script type="module" src="/ShoreKeeperCode/_astro/_...slug_.astro_astro_type_script_index_0_lang.Coo6RpRO.js"></script>

@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="从一次 Skill 调用理解工具注册、角色派发和 MCP 工具怎样进入同一条执行链。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>扩展机制 · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/extensibility/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="扩展机制 · ShoreKeeperCode"><meta property="og:description" content="从一次 Skill 调用理解工具注册、角色派发和 MCP 工具怎样进入同一条执行链。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/architecture/extensibility/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.D3bPX25y.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> <div class="page-contents"> <h2>本页目录</h2> <ul><li><a href="#用一次-skill-调用追踪提示和工具">用一次 Skill 调用追踪提示和工具</a></li><li><a href="#模型怎样获得其他工具">模型怎样获得其他工具</a></li><li><a href="#核对名单的行为">核对名单的行为</a></li></ul> </div> </nav> <article class="reading-main">     <div class="prose"><h1 id="扩展机制">扩展机制</h1>
+<p>想让 Agent 每次审阅文档都按固定格式返回，可以用 <code>/review</code>。Skill 把既有的审阅要求和本次目标组装进模型输入。模型接下来使用哪些工具，取决于本次注册的工具、Skill 的名单和运行时权限。也可以把其中一项工作交给子 Agent，或者将外部服务提供的工具接入同一条执行链。</p>
+<h2 id="用一次-skill-调用追踪提示和工具">用一次 Skill 调用追踪提示和工具</h2>
+<p>在依赖和模型已配置的 ShoreKeeperCode 仓库根目录执行 <code>uv run sk</code>，按 <code>Ctrl+P</code> 选择该仓库，打开一个聊天后输入以下内容。此示例使用内置 <code>/review</code>，如果现有项目或用户配置覆盖了同名 Skill，以该配置为准。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="text"><code><span class="line"><span>/review 只检查 README.md 中的项目入口说明，给出建议，不修改文件。</span></span></code></pre>
+<p>预期看到针对 <code>README.md</code> 的审阅。内置 Skill 要求按「严重」「建议」「可选」组织结果。可以展开工具记录，核对返回内容依据了哪些读取操作。该 Skill 的名单包含 <code>bash</code>，具体调用仍要通过当前会话的权限规则。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/skills/builtin/review.md">内置 review Skill</a> · <a href="/ShoreKeeperCode/docs/architecture/tools-and-permissions/">工具与权限</a></p>
+<pre data-mermaid-source="">flowchart TD
+User["用户发送 /review 和参数"] --> Session["SessionManager.prepare_message"]
+Session --> Loader["SkillLoader · 加载并渲染提示"]
+Loader --> Runner["AgentRunner · 创建本轮工具注册表"]
+Builtins["Python 内置工具"] --> Runner
+Mcp["McpServerManager · 外部工具"] --> Runner
+Roles["AgentProfileLoader · TOML 角色"] --> Spawn["SpawnAgentTool"]
+Spawn --> Runner
+Runner --> Model["模型按提示发起工具调用"]
+Model --> Check["invoke_tool · 参数和权限检查"]
+Check --> Result["执行工具或返回失败结果"]
+Result --> Model</pre>
+<p><code>SkillLoader</code> 按项目目录、用户目录和内置资源的顺序查找 Markdown，可读取 <code>name.md</code> 和 <code>name/SKILL.md</code>。<code>SessionManager</code> 用用户输入替换 <code>$ARGUMENTS</code>，将渲染好的提示与名单交给 <code>AgentRunner</code>。省略 <code>allowed_tools</code> 时沿用该入口的默认工具范围，显式 <code>[]</code> 时该次运行的注册表不提供工具。名单限制可发现和可请求的工具，运行权限检查决定某次调用能否执行。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/skills/loader.py">Skill 加载器</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/session/manager.py">会话准备</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/tools/registry.py">工具注册表</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docs/development/skills.md">Skill 开发指南</a></p>
+<h2 id="模型怎样获得其他工具">模型怎样获得其他工具</h2>
+<table>
+<thead>
+<tr>
+<th>扩展入口</th>
+<th>注册和执行链路</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python 内置工具</td>
+<td><code>AgentRunner._build_registry()</code> 注册 <code>BaseTool</code> 实例。模型看到工具名称、描述和参数结构。调用经 <code>invoke_tool()</code> 校验，结果作为 <code>tool_result</code> 回到当前运行。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docs/development/tools.md">开发内置工具</a></td>
+</tr>
+<tr>
+<td>子 Agent</td>
+<td><code>SpawnAgentTool</code> 根据角色 TOML 创建独立上下文和工具注册表。角色可以限制工具、模型和步数。后台派发的结果可用 <code>agent_result</code> 回收。 <a href="/ShoreKeeperCode/docs/architecture/multi-agent/">多 Agent 协作</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docs/development/subagents.md">子 Agent 开发指南</a></td>
+</tr>
+<tr>
+<td>MCP</td>
+<td>守护进程从 <code>[[mcp.servers]]</code> 读取连接配置，使用 <code>stdio</code> 或 TCP 完成 <code>initialize</code>，通过 <code>tools/list</code> 发现工具。注册的 <code>McpTool</code> 在执行时用 <code>tools/call</code> 请求服务。列入 <code>write_tools</code> 的工具触发强制审批规则。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docs/development/mcp.md">MCP 开发指南</a></td>
+</tr>
+</tbody>
+</table>
+<p>注册的工具只有通过名单及实际调用规则后才可执行。若模型选了不在当前注册表内的名称，调用层会返回失败结果。外部 MCP 服务连接失败时，可在工作台查看已登记服务的连接状态，再检查守护进程日志。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/runner.py">运行组装</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/tools/invocation.py">调用入口</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/mcp/server.py">MCP 管理</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/RUNBOOK.md">运维手册</a></p>
+<h2 id="核对名单的行为">核对名单的行为</h2>
+<p>在依赖已安装的仓库根目录执行下面的检查。预期验证 Skill 和角色名单配置的解析，以及省略名单、空名单、具名名单和错误配置在调用入口的行为。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> pytest</span><span style="color:#9ECBFF"> tests/unit/test_skill_loader.py</span><span style="color:#9ECBFF"> tests/unit/test_agent_profile_loader.py</span><span style="color:#9ECBFF"> tests/unit/test_tool_allowlists.py</span><span style="color:#79B8FF"> -q</span></span></code></pre>
+<p>对应测试记录了各类配置的具体输入及断言，可在添加扩展时用作核对依据。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/unit/test_skill_loader.py">Skill 测试</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/unit/test_agent_profile_loader.py">角色测试</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/tests/unit/test_tool_allowlists.py">工具名单测试</a></p></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html> <script type="module" src="/ShoreKeeperCode/_astro/_...slug_.astro_astro_type_script_index_0_lang.Coo6RpRO.js"></script>
