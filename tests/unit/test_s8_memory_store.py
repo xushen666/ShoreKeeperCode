@@ -150,7 +150,10 @@ def test_pdf_uses_physical_page_numbers(tmp_path: Path) -> None:
 def test_index_failure_preserves_committed_data(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "memory.db")
     memory = store.save_memory("personal", "密码管理使用单独账户", "decision")
-    retriever = ContextRetriever(store, tmp_path / "index", tmp_path / "missing")
+    broken_model = tmp_path / "missing"
+    (broken_model / "onnx").mkdir(parents=True)
+    (broken_model / "onnx" / "model_quantized.onnx").write_bytes(b"incomplete")
+    retriever = ContextRetriever(store, tmp_path / "index", broken_model)
     with pytest.raises(IndexUnavailable, match="缺少本地 Embedding 文件"):
         retriever.refresh("personal")
     assert retriever.index_status("personal").pending == 1

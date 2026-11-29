@@ -448,8 +448,8 @@ class DreamingWorker:
             memory.stage_suggestions(job.scope, drafts, connection=conn)
             if job.mode == "extract":
                 conn.execute(
-                    "UPDATE memory_worker_turns SET extract_status = 'done', retry_at = 0 "
-                    "WHERE run_id = ?",
+                    "UPDATE memory_worker_turns SET extract_status = 'done', retry_count = 0, "
+                    "retry_at = 0 WHERE run_id = ?",
                     (job.turns[0].run_id,),
                 )
             else:
@@ -459,13 +459,13 @@ class DreamingWorker:
                 )
                 conn.execute(
                     "UPDATE memory_worker_settings SET dream_running = 0, next_dream_at = ?, "
-                    "retry_at = 0 WHERE scope = ?",
+                    "retry_count = 0, retry_at = 0 WHERE scope = ?",
                     (time.time() + _DAY_S, job.scope),
                 )
             conn.execute(
                 "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
                 "user_hash = '', assistant_hash = '' WHERE scope = ? AND version = ? "
-                "AND extract_status = 'done' AND dream_done = 1 AND "
+                "AND extract_status IN ('done', 'dead_letter') AND dream_done = 1 AND "
                 "(user_text <> '' OR assistant_text <> '')",
                 (job.scope, job.version),
             )
@@ -491,6 +491,12 @@ class DreamingWorker:
                             "retry_count = ?, retry_at = 0 WHERE run_id = ?",
                             (retries, run_id),
                         )
+                        conn.execute(
+                            "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
+                            "user_hash = '', assistant_hash = '' WHERE run_id = ? "
+                            "AND dream_done = 1 AND (user_text <> '' OR assistant_text <> '')",
+                            (run_id,),
+                        )
                     else:
                         retry_at = time.time() + _RETRY_S * (2 ** (retries - 1))
                         conn.execute(
@@ -511,12 +517,30 @@ class DreamingWorker:
                         (job.scope,),
                     ).fetchone()
                     retries = (int(row[0]) + 1) if row is not None else 1
-                    retry_at = time.time() + _RETRY_S * min(16, 2 ** (retries - 1))
-                    conn.execute(
-                        "UPDATE memory_worker_settings SET dream_running = 0, "
-                        "retry_count = ?, retry_at = ? WHERE scope = ?",
-                        (retries, retry_at, job.scope),
-                    )
+                    if retries >= _MAX_JOB_RETRIES:
+                        conn.executemany(
+                            "UPDATE memory_worker_turns SET dream_done = 1 WHERE run_id = ?",
+                            ((turn.run_id,) for turn in job.turns),
+                        )
+                        conn.execute(
+                            "UPDATE memory_worker_settings SET dream_running = 0, "
+                            "retry_count = ?, retry_at = 0, next_dream_at = ? WHERE scope = ?",
+                            (retries, time.time() + _DAY_S, job.scope),
+                        )
+                        conn.execute(
+                            "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
+                            "user_hash = '', assistant_hash = '' WHERE scope = ? AND version = ? "
+                            "AND extract_status IN ('done', 'dead_letter') AND dream_done = 1 "
+                            "AND (user_text <> '' OR assistant_text <> '')",
+                            (job.scope, job.version),
+                        )
+                    else:
+                        retry_at = time.time() + _RETRY_S * min(16, 2 ** (retries - 1))
+                        conn.execute(
+                            "UPDATE memory_worker_settings SET dream_running = 0, "
+                            "retry_count = ?, retry_at = ? WHERE scope = ?",
+                            (retries, retry_at, job.scope),
+                        )
                 else:
                     conn.execute(
                         "UPDATE memory_worker_settings SET dream_running = 0, retry_at = 0 "

@@ -21,6 +21,6 @@ system_prompt = """
 """
 allowed_tools = ["read_file", "grep_search", "glob_files", "list_dir"]
 disallowed_tools = ["write_file", "bash", "code_exec", "spawn_agent"]
-model = "claude-sonnet-4-6"
+model = ""
 max_steps = 6
 output_schema = "critique"

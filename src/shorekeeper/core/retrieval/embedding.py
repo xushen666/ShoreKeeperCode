@@ -23,6 +23,13 @@ MODEL_FILES = {
 _DIMENSIONS = 384
 
 
+# 探测指定目录是否安装了本地 ONNX Embedding 模型文件（空目录或不存在视为未安装）
+def has_local_embedding_files(root: Path | None) -> bool:
+    if root is None or not root.exists():
+        return False
+    return any((root / name).exists() for name in MODEL_FILES)
+
+
 @runtime_checkable
 class EmbeddingBackend(Protocol):
     # 将输入文本列表编码为归一化二维 float32 向量。

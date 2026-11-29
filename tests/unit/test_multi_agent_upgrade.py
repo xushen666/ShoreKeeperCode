@@ -5,7 +5,6 @@ import json
 import time
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -116,8 +115,8 @@ async def test_dynamic_role_discovery_and_unknown_rejection(tmp_path: Path) -> N
     assert "Unknown subagent_type" in bad.content
 
 
-# 功能：explorer 等角色按 profile.model 路由异构模型并释放临时客户端；私有模式下回退父客户端
-# 设计：分别在无 evidence 与有 evidence 情况下调用 explorer，验证 provider_factory 调用与关闭行为
+# 功能：自定义角色配置了 model 时按 profile.model 路由并释放临时客户端；未配置时继承父客户端
+# 设计：分别测试带 model 的自定义角色与默认空 model 的 planner 角色，验证 provider_factory 调用与关闭行为
 @pytest.mark.asyncio
 async def test_heterogeneous_model_routing_and_privacy_fallback(tmp_path: Path) -> None:
     created: list[tuple[str, _TextProvider]] = []
@@ -127,6 +126,13 @@ async def test_heterogeneous_model_routing_and_privacy_fallback(tmp_path: Path) 
         p = _TextProvider(f"from {model_name}")
         created.append((model_name, p))
         return p
+
+    agents_dir = tmp_path / ".shorekeeper" / "agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "fast_planner.toml").write_text(
+        '[agent]\ndescription = "定制快规划"\nsystem_prompt = "规划"\nmodel = "fast-model-v1"\n',
+        encoding="utf-8",
+    )
 
     parent_provider = _TextProvider("from parent")
     tool = SpawnAgentTool(
@@ -144,35 +150,21 @@ async def test_heterogeneous_model_routing_and_privacy_fallback(tmp_path: Path) 
     res = await tool.invoke({
         "description": "scan code",
         "prompt": "locate symbols",
-        "subagent_type": "explorer",
+        "subagent_type": "fast_planner",
     })
     assert not res.is_error
-    assert "from claude-haiku-4-5-20251001" in res.content
-    assert created[0][0] == "claude-haiku-4-5-20251001"
+    assert "from fast-model-v1" in res.content
+    assert created[0][0] == "fast-model-v1"
     assert created[0][1].closed is True
 
-    # 私有证据存在时不得私自切换模型，应回退父级已授权 provider
-    fake_evidence = MagicMock(spec=EvidenceRun)
-    private_tool = SpawnAgentTool(
-        provider=parent_provider,
-        parent_bus=EventBus(),
-        parent_run_id="p2",
-        permission_manager=None,
-        max_steps=5,
-        task_registry=BackgroundTaskRegistry(),
-        runs_dir=tmp_path / "runs2",
-        session_id="s2",
-        workspace_root=tmp_path,
-        provider_factory=_factory,
-        evidence=fake_evidence,
-    )
-    res_priv = await private_tool.invoke({
-        "description": "private scan",
-        "prompt": "locate",
-        "subagent_type": "explorer",
+    # 内建角色默认继承父级已配置模型与 Provider
+    res_inherit = await tool.invoke({
+        "description": "inherit plan",
+        "prompt": "plan task",
+        "subagent_type": "planner",
     })
-    assert not res_priv.is_error
-    assert "from parent" in res_priv.content
+    assert not res_inherit.is_error
+    assert "from parent" in res_inherit.content
     assert len(created) == 1
 
 
@@ -472,7 +464,7 @@ async def test_multi_agent_reduces_parent_context_bloat(tmp_path: Path) -> None:
     res = await tool.invoke({
         "description": "read big file",
         "prompt": "读取 big.txt 并总结",
-        "subagent_type": "explorer",
+        "subagent_type": "planner",
     })
     assert not res.is_error
     assert len(res.content) < len(raw_file_text) / 10

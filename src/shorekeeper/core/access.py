@@ -24,15 +24,40 @@ class AccessStore:
                 )
             """)
 
-    # 判断当前会话、工作区和接收端是否已保存过显式授权记录
-    def has_record(self, session_id: str, workspace_id: str | None, recipient: str) -> bool:
+    # 判断当前会话是否已保存过显式授权记录（防止切换模型或绑定项目后静默重置用户撤权）
+    def has_record(
+        self,
+        session_id: str,
+        workspace_id: str | None = None,
+        recipient: str | None = None,
+    ) -> bool:
         with self._db.connection() as db:
             row = db.execute(
-                """SELECT 1 FROM session_access
-                   WHERE session_id = ? AND workspace_id IS ? AND recipient = ?""",
-                (session_id, workspace_id, recipient),
+                "SELECT 1 FROM session_access WHERE session_id = ?",
+                (session_id,),
             ).fetchone()
         return row is not None
+
+    # 将未归属会话的既有授权平滑迁移至新绑定的工作区，保留用户原有的范围与预加载选择
+    def migrate_workspace(self, session_id: str, workspace_id: str, recipient: str) -> None:
+        with self._db.write() as db:
+            row = db.execute(
+                """SELECT workspace_id, recipient, project, personal, important
+                   FROM session_access WHERE session_id = ?""",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return
+            old_ws, old_rec, old_proj, old_pers, old_imp = row
+            if old_ws is not None or old_rec != recipient:
+                return
+            new_proj = bool(old_proj) or bool(old_pers)
+            db.execute(
+                """UPDATE session_access
+                   SET workspace_id = ?, project = ?, revision = revision + 1
+                   WHERE session_id = ?""",
+                (workspace_id, int(new_proj), session_id),
+            )
 
     # 读取与当前工作区和接收端吻合的授权
     def read(self, session_id: str, workspace_id: str | None, recipient: str) -> SessionAccess:

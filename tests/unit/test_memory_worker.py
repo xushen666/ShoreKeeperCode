@@ -136,7 +136,10 @@ def test_dreaming_theme_uses_current_note_references(tmp_path: Path) -> None:
 async def test_dreaming_retries_when_note_index_is_unavailable(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "data.db")
     note = store.save_memory("p1", "SQLite is the project authority", "decision")
-    manager = MemoryManager.for_store(store, model_path=tmp_path / "missing-model")
+    broken_model = tmp_path / "missing-model"
+    (broken_model / "onnx").mkdir(parents=True)
+    (broken_model / "onnx" / "model_quantized.onnx").write_bytes(b"incomplete")
+    manager = MemoryManager.for_store(store, model_path=broken_model)
     client = AsyncAnthropic(api_key="")
     await client.close()
     provider = AnthropicProvider("offline-model", client=client, private=True)

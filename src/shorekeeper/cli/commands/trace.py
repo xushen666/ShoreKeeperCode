@@ -49,6 +49,10 @@ def cmd_trace(
                     continue
                 if run_id is not None and rec.run_id != run_id:
                     continue
+                if layer is not None and rec.layer != layer:
+                    continue
+                if direction is not None and rec.direction != direction:
+                    continue
                 records.append(rec)
         print(json.dumps(summarize_run_trace(records), ensure_ascii=False, indent=2))
         return
@@ -64,20 +68,23 @@ def cmd_trace(
             )
 
     if follow:
-        with open(trace_path, encoding="utf-8") as f:
-            f.seek(0, 2)
-            while True:
-                line = f.readline()
-                if line:
-                    _process_line(
-                        line.strip(),
-                        run_id=run_id,
-                        layer=layer,
-                        direction=direction,
-                        raw=raw,
-                    )
-                else:
-                    time.sleep(0.05)
+        try:
+            with open(trace_path, encoding="utf-8") as f:
+                f.seek(0, 2)
+                while True:
+                    line = f.readline()
+                    if line:
+                        _process_line(
+                            line.strip(),
+                            run_id=run_id,
+                            layer=layer,
+                            direction=direction,
+                            raw=raw,
+                        )
+                    else:
+                        time.sleep(0.05)
+        except KeyboardInterrupt:
+            return
 
 
 # 解析单行并根据过滤条件决定是否输出
@@ -129,17 +136,19 @@ def _print_record(record: TraceRecord) -> None:
     print(f"{ts}  {direction_str}  {kind_str}  {'  '.join(parts)}")
 
 
-# 汇总单次 Run 的首次故障层级、工具调用次数、耗时、token 用量与累计成本
+# 汇总运行日志的首次故障层级、工具调用次数、耗时、token（含缓存与子代理）与多轮累计成本
 def summarize_run_trace(records: list[TraceRecord]) -> dict[str, Any]:
     first_fault: str | None = None
     tool_calls = 0
     tool_failures = 0
     total_latency_ms = 0
-    input_tokens = 0
-    output_tokens = 0
+    api_in_tokens = 0
+    api_out_tokens = 0
+    event_in_tokens = 0
+    event_out_tokens = 0
     usage_cost_usd = 0.0
-    finished_cost_usd = 0.0
-    for rec in records:
+    finished_costs: dict[str, float] = {}
+    for idx, rec in enumerate(records):
         if first_fault is None and rec.fault_layer is not None:
             first_fault = rec.fault_layer
         if rec.latency_ms is not None:
@@ -152,14 +161,27 @@ def summarize_run_trace(records: list[TraceRecord]) -> dict[str, Any]:
                 tool_failures += 1
             elif etype == "llm.usage":
                 usage_cost_usd += float(rec.data.get("cost_usd", 0.0) or 0.0)
+                event_in_tokens += (
+                    int(rec.data.get("input_tokens", 0) or 0)
+                    + int(rec.data.get("cache_read_input_tokens", 0) or 0)
+                    + int(rec.data.get("cache_creation_input_tokens", 0) or 0)
+                )
+                event_out_tokens += int(rec.data.get("output_tokens", 0) or 0)
             elif etype == "run.finished":
-                finished_cost_usd = float(rec.data.get("cost_usd", 0.0) or 0.0)
+                rid = str(rec.run_id or f"_run_{idx}")
+                finished_costs[rid] = float(rec.data.get("cost_usd", 0.0) or 0.0)
         elif rec.kind == "api_response":
             usage = rec.data.get("usage", {})
             if isinstance(usage, dict):
-                input_tokens += int(usage.get("input_tokens", 0) or 0)
-                output_tokens += int(usage.get("output_tokens", 0) or 0)
-    total_cost_usd = round(finished_cost_usd or usage_cost_usd, 8)
+                api_in_tokens += (
+                    int(usage.get("input_tokens", 0) or 0)
+                    + int(usage.get("cache_read_input_tokens", 0) or 0)
+                    + int(usage.get("cache_creation_input_tokens", 0) or 0)
+                )
+                api_out_tokens += int(usage.get("output_tokens", 0) or 0)
+    input_tokens = api_in_tokens or event_in_tokens
+    output_tokens = api_out_tokens or event_out_tokens
+    total_cost_usd = round(sum(finished_costs.values()) or usage_cost_usd, 8)
     return {
         "first_fault_layer": first_fault,
         "tool_calls": tool_calls,

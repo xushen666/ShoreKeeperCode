@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from shorekeeper.core.bus.envelope import JsonRpcRequest
 
+logger = logging.getLogger(__name__)
 type EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
 _MAX_LINE_BYTES = 64 * 1024 * 1024  # 64 MB per frame，兼容 MCP 大文件工具结果
@@ -25,6 +27,7 @@ class SocketClient:
         self._port = port
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._write_lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._event_handlers: list[EventHandler] = []
 
@@ -56,8 +59,9 @@ class SocketClient:
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[req_id] = fut
         try:
-            self._writer.write(request.model_dump_json().encode() + b"\n")
-            await self._writer.drain()
+            async with self._write_lock:
+                self._writer.write(request.model_dump_json().encode() + b"\n")
+                await self._writer.drain()
             return await fut
         finally:
             self._pending.pop(req_id, None)
@@ -76,7 +80,11 @@ class SocketClient:
                 except (ConnectionResetError, OSError):
                     break
                 except (ValueError, asyncio.LimitOverrunError):
-                    # 单行超出 limit；丢弃本行，继续读取后续消息
+                    logger.warning("IPC response exceeded line buffer limit")
+                    for fut in list(self._pending.values()):
+                        if not fut.done():
+                            fut.set_exception(ConnectionError("IPC 响应行超过缓冲区限制"))
+                    self._pending.clear()
                     continue
                 if not line:
                     break
@@ -108,5 +116,12 @@ class SocketClient:
                         fut.set_result(msg.get("result") or {})
         elif msg.get("kind") == "event":
             event_data: dict[str, Any] = msg.get("event", {})
-            for handler in self._event_handlers:
-                await handler(event_data)
+            for handler in list(self._event_handlers):
+                try:
+                    await handler(event_data)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "IPC event handler failed event=%s", event_data.get("type"),
+                    )

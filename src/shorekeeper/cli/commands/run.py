@@ -137,14 +137,23 @@ async def _run_async(
     finished = asyncio.Event()
     exit_code = 0
     target_run_id: str | None = None
+    active_run_ids: set[str] = set()
+    early_events: list[dict[str, Any]] = []
     prompt_lock = asyncio.Lock()
     prompt_tasks: set[asyncio.Task[None]] = set()
 
-    # 处理守护进程推送的运行事件并在 interactive 模式下发起人工确认任务
+    # 处理守护进程推送的运行事件并在 interactive 模式下发起人工确认任务（含子 Agent 事件）
     async def on_event(event: dict[str, Any]) -> None:
         nonlocal exit_code
-        ev_run_id = event.get("run_id")
-        if target_run_id is not None and ev_run_id and ev_run_id != target_run_id:
+        if target_run_id is None:
+            early_events.append(event)
+            return
+        ev_run_id = str(event.get("run_id") or "")
+        if event.get("type") == "subagent.started":
+            parent_id = str(event.get("parent_run_id") or "")
+            if parent_id in active_run_ids and ev_run_id:
+                active_run_ids.add(ev_run_id)
+        if not ev_run_id or ev_run_id not in active_run_ids:
             return
         if event.get("type") == "permission.requested":
             printer._ensure_newline()
@@ -154,7 +163,7 @@ async def _run_async(
                 task.add_done_callback(prompt_tasks.discard)
             return
         await printer.handle(event)
-        if event.get("type") == "run.finished":
+        if event.get("type") == "run.finished" and ev_run_id == target_run_id:
             if event.get("status") != "success":
                 exit_code = 1
             finished.set()
@@ -166,7 +175,10 @@ async def _run_async(
         await client.send_command(
             "event.subscribe",
             {
-                "topics": ["run.*", "step.*", "tool.*", "llm.token", "llm.usage", "permission.*"],
+                "topics": [
+                    "run.*", "step.*", "tool.*", "llm.token", "llm.usage",
+                    "permission.*", "subagent.*",
+                ],
                 "scope": "global",
             },
         )
@@ -175,13 +187,31 @@ async def _run_async(
             {"goal": goal, "approval_mode": rpc_mode},
         )
         target_run_id = str(res.get("run_id") or "") or None
-    except IpcError as e:
+        if target_run_id is not None:
+            active_run_ids.add(target_run_id)
+            for queued in early_events:
+                await on_event(queued)
+        early_events.clear()
+    except (IpcError, ConnectionError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         loop_task.cancel()
         await client.close()
         return 1
 
-    await finished.wait()
+    wait_finished = asyncio.create_task(finished.wait())
+    done, _ = await asyncio.wait(
+        {wait_finished, loop_task},
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    if not wait_finished.done():
+        wait_finished.cancel()
+        try:
+            await wait_finished
+        except asyncio.CancelledError:
+            pass
+    if loop_task in done and not finished.is_set():
+        print("error: lost connection to sk-core daemon", file=sys.stderr)
+        exit_code = 1
 
     for task in list(prompt_tasks):
         task.cancel()

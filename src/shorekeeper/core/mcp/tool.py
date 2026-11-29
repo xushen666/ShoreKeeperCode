@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -33,6 +34,7 @@ class McpTool(BaseTool):
         requires_approval: bool = False,
         max_output_chars: int = 8_000,
         allowed_origins: list[str] | None = None,
+        on_unavailable: Callable[[], None] | None = None,
     ) -> None:
         self._client = client
         self._server_name = server_name
@@ -40,25 +42,45 @@ class McpTool(BaseTool):
         self.domain = domain
         self.requires_approval = requires_approval
         self._max_output_chars = max_output_chars
-        self._allowed_origins = [origin.rstrip("/") for origin in (allowed_origins or [])]
+        self._allowed_origins = [
+            origin.strip().rstrip("/").lower()
+            for origin in (allowed_origins or [])
+            if origin.strip()
+        ]
+        self._on_unavailable = on_unavailable
         self.name = f"{server_name}__{tool_def.name}"
         self.description = tool_def.description or f"MCP tool from {server_name}"
         self.input_schema: dict[str, Any] = (
             tool_def.input_schema or {"type": "object", "properties": {}}
         )
 
-    # 若配置了允许来源白名单，校验请求参数中的 URL 是否越界
+    # 若配置了允许来源白名单，递归校验请求参数中的所有 HTTP(S) URL 是否越界
     def _check_origin(self, params: dict[str, object]) -> str | None:
         if not self._allowed_origins:
             return None
-        for key in ("url", "uri", "href", "target"):
-            val = params.get(key)
-            if isinstance(val, str) and val.startswith(("http://", "https://")):
-                parsed = urlparse(val)
-                origin = f"{parsed.scheme}://{parsed.netloc}"
-                if not any(origin == allowed for allowed in self._allowed_origins):
-                    return f"禁止访问未授权来源: {origin}"
-        return None
+
+        # 递归扫描嵌套字典与列表中的 URL 字符串并校验 origin
+        def _scan(value: object) -> str | None:
+            if isinstance(value, str):
+                for match in _URL_RE.findall(value):
+                    parsed = urlparse(match)
+                    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+                    if origin not in self._allowed_origins:
+                        return f"禁止访问未授权来源: {origin}"
+                return None
+            if isinstance(value, dict):
+                for item in value.values():
+                    err = _scan(item)
+                    if err is not None:
+                        return err
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    err = _scan(item)
+                    if err is not None:
+                        return err
+            return None
+
+        return _scan(params)
 
     # 从 MCP 输出提取统一 EvidenceItem，外部网页内容标为 web_untrusted
     def _build_evidence(
@@ -113,6 +135,8 @@ class McpTool(BaseTool):
         try:
             content = await self._client.call_tool(self._tool_def.name, dict(params))
         except McpServerUnavailableError as exc:
+            if self._on_unavailable is not None:
+                self._on_unavailable()
             return ToolResult(
                 content=f"mcp server '{self._server_name}' unavailable: {exc}",
                 is_error=True,

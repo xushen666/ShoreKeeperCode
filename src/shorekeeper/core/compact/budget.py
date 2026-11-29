@@ -14,15 +14,23 @@ _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]")
 
 # 模型每百万 token 单价表：(input_usd_per_1m, output_usd_per_1m)
 DEFAULT_MODEL_PRICING: dict[str, tuple[float, float]] = {
+    "claude-opus-4": (15.0, 75.0),
     "claude-opus": (15.0, 75.0),
     "claude-sonnet": (3.0, 15.0),
     "claude-haiku": (0.8, 4.0),
+    "gpt-4.1-mini": (0.4, 1.6),
+    "gpt-4.1-nano": (0.1, 0.4),
+    "gpt-4.1": (2.0, 8.0),
     "gpt-4o-mini": (0.15, 0.6),
     "gpt-4o": (2.5, 10.0),
-    "gpt-4.1-mini": (0.4, 1.6),
-    "gpt-4.1": (2.0, 8.0),
+    "o4-mini": (1.1, 4.4),
+    "o3-mini": (1.1, 4.4),
+    "o3": (2.0, 8.0),
+    "o1": (15.0, 60.0),
     "deepseek-reasoner": (0.55, 2.19),
     "deepseek": (0.27, 1.10),
+    "qwen": (0.3, 0.9),
+    "glm": (0.3, 0.9),
     "ollama": (0.0, 0.0),
     "local": (0.0, 0.0),
 }

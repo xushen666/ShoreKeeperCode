@@ -131,6 +131,7 @@ class AgentRunner:
         global_context: str = "",
         project_context: str = "",
         root_goal: str = "",
+        spawn_tool_out: list[SpawnAgentTool] | None = None,
     ) -> ToolRegistry:
         registry = ToolRegistry(tool_whitelist)
         for tool in [
@@ -157,26 +158,28 @@ class AgentRunner:
                 registry.register(SessionStateTool(state_store, session.id))
         if allow_subagents and provider is not None and bus is not None and run_id is not None:
             runs_dir = child_runs_dir or self._runs_dir
-            registry.register(
-                SpawnAgentTool(
-                    provider=provider,
-                    parent_bus=bus,
-                    parent_run_id=run_id,
-                    permission_manager=self._permission_manager,
-                    max_steps=self._config.agent.max_steps,
-                    task_registry=self._task_registry,
-                    runs_dir=runs_dir,
-                    session_id=session_id,
-                    depth=0,
-                    workspace_root=workspace_root,
-                    provider_factory=provider_factory,
-                    evidence=evidence,
-                    evidence_factory=evidence_factory,
-                    global_context=global_context,
-                    project_context=project_context,
-                    root_goal=root_goal,
-                )
+            spawn_tool = SpawnAgentTool(
+                provider=provider,
+                parent_bus=bus,
+                parent_run_id=run_id,
+                permission_manager=self._permission_manager,
+                max_steps=self._config.agent.max_steps,
+                task_registry=self._task_registry,
+                runs_dir=runs_dir,
+                session_id=session_id,
+                depth=0,
+                workspace_root=workspace_root,
+                provider_factory=provider_factory,
+                evidence=evidence,
+                evidence_factory=evidence_factory,
+                global_context=global_context,
+                project_context=project_context,
+                root_goal=root_goal,
+                task_manager=task_manager,
             )
+            if spawn_tool_out is not None:
+                spawn_tool_out.append(spawn_tool)
+            registry.register(spawn_tool)
             registry.register(AgentResultTool(self._task_registry))
         if self._mcp_manager is not None:
             for mcp_tool in self._mcp_manager.get_tools():
@@ -205,18 +208,21 @@ class AgentRunner:
         tool_whitelist: list[str] | None = None,
         workspace_root: Path | None = None,
         approval_mode: str = "default",
+        root_goal: str | None = None,
     ) -> RunOutcome:
         run_id = run_id or new_run_id()
         state_store: SessionStateStore | None = None
         session_state_text = ""
         if session is not None and store is not None:
             run_path = store.runs_dir(session.id) / run_id
+            base_history_len = len(store.read_history(session.id))
             history = store.read_messages(session.id)
             notes = store.read_notes(session.id)
             state_store = SessionStateStore(store._root)
             session_state_text = state_store.render_prompt(session.id)
         else:
             run_path = self._runs_dir / run_id
+            base_history_len = 0
             history = [{"role": "user", "content": goal}]
             notes = ""
         run_path.mkdir(parents=True, exist_ok=True)
@@ -289,9 +295,6 @@ class AgentRunner:
                     provider: LLMProvider
                     if self._provider is not None:
                         provider = self._provider
-                    elif evidence:
-                        owned_provider = create_llm_provider(self._config.llm, private=True)
-                        provider = owned_provider
                     else:
                         owned_provider = create_llm_provider(self._config.llm)
                         provider = owned_provider
@@ -301,7 +304,7 @@ class AgentRunner:
                     provider = TracingProvider(
                         provider,
                         self._trace,
-                        include_payload=self._config.trace.include_llm_payload and evidence is None,
+                        include_payload=self._config.trace.include_llm_payload,
                     )
                 child_runs_dir = (
                     store.runs_dir(session.id)
@@ -309,12 +312,15 @@ class AgentRunner:
                     else self._runs_dir
                 )
                 provider_factory: Callable[[str], LLMProvider] | None = None
-                if self._provider is None and evidence is None:
+                if self._provider is None:
                     # 按子 Agent 角色配置构建独立模型客户端并接入 Trace
                     def _make_child_provider(model_name: str) -> LLMProvider:
-                        child_p: LLMProvider = create_llm_provider(
-                            self._config.llm, model=model_name,
-                        )
+                        try:
+                            child_p: LLMProvider = create_llm_provider(
+                                self._config.llm, model=model_name,
+                            )
+                        except SystemExit as exc:
+                            raise ValueError(str(exc)) from exc
                         if self._trace is not None:
                             child_p = TracingProvider(
                                 child_p,
@@ -334,6 +340,7 @@ class AgentRunner:
                         return knowledge_svc.evidence(active_session)
 
                     evidence_factory = _make_child_evidence
+                spawn_tools: list[SpawnAgentTool] = []
                 registry = self._build_registry(
                     task_manager,
                     session=session,
@@ -353,7 +360,8 @@ class AgentRunner:
                     evidence_factory=evidence_factory,
                     global_context=global_ctx,
                     project_context=project_ctx,
-                    root_goal=goal,
+                    root_goal=root_goal if root_goal is not None else goal,
+                    spawn_tool_out=spawn_tools,
                 )
                 if evidence:
                     registry.register(MemorySearchTool(evidence))
@@ -374,6 +382,9 @@ class AgentRunner:
                     compact_threshold=self._config.compaction.auto_threshold,
                     session_id=session_id_str,
                     evidence=evidence,
+                    session_store=store if session is not None else None,
+                    base_history_len=base_history_len,
+                    prefill_len=prefill_len,
                 )
                 run_timeout = self._config.agent.run_timeout_s
                 async with asyncio.timeout(run_timeout if run_timeout > 0 else None):
@@ -398,6 +409,8 @@ class AgentRunner:
                 if not context.is_done():
                     context.mark_failed("llm_error")
             finally:
+                for st in spawn_tools:
+                    await st.cancel_pending()
                 if self._permission_manager is not None and approval_mode != "default":
                     self._permission_manager.clear_session_approval_mode(session_id_str)
                 if owned_provider is not None:
@@ -426,7 +439,7 @@ class AgentRunner:
             status=context.status,
             result=context.result,
             reason=context.reason,
-            personal_evidence=bool(evidence and evidence.allows_personal),
+            personal_evidence=bool(evidence and evidence.personal_hit),
             input_tokens=total_input_tokens,
             output_tokens=total_output_tokens,
             cost_usd=total_cost_usd,

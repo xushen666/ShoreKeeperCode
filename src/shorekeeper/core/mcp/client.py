@@ -60,7 +60,11 @@ class McpClient:
         self._transport = "stdio"
         # 后台持续读取 stderr，防止管道缓冲区满导致子进程阻塞
         self._stderr_task = asyncio.create_task(self._drain_stderr())
-        await self._initialize()
+        try:
+            await self._initialize()
+        except Exception:
+            await self.close()
+            raise
 
     # 通过 TCP 连接到 MCP server 并完成 initialize 握手
     async def connect_tcp(self, host: str, port: int) -> None:
@@ -69,7 +73,11 @@ class McpClient:
         )
         self._tcp_writer = tcp_writer
         self._transport = "tcp"
-        await self._initialize()
+        try:
+            await self._initialize()
+        except Exception:
+            await self.close()
+            raise
 
     # 发送 initialize 请求完成 MCP 握手
     async def _initialize(self) -> None:
@@ -92,14 +100,26 @@ class McpClient:
             ))
         return tools
 
-    # 调用 MCP server 工具，返回拼接文本；连接失败抛 McpServerUnavailableError
+    # 调用 MCP server 工具，兼容多种内容块并在 isError=true 时抛 McpToolError
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         response = await self._call("tools/call", {"name": name, "arguments": arguments})
         parts: list[str] = []
         for item in response.get("content", []):
-            if item.get("type") == "text":
-                parts.append(str(item["text"]))
-        return "\n".join(parts)
+            if not isinstance(item, dict):
+                parts.append(str(item))
+                continue
+            item_type = item.get("type")
+            if item_type == "text":
+                parts.append(str(item.get("text", "")))
+            elif item_type == "image":
+                mime = item.get("mimeType", "image/*")
+                parts.append(f"[image {mime}: {len(str(item.get('data', '')))} bytes]")
+            else:
+                parts.append(json.dumps(item, ensure_ascii=False))
+        rendered = "\n".join(parts)
+        if response.get("isError"):
+            raise McpToolError(rendered or f"MCP tool '{name}' failed with isError=true")
+        return rendered
 
     # 后台任务：持续读取 stderr 并记录日志，防止管道缓冲区满
     async def _drain_stderr(self) -> None:

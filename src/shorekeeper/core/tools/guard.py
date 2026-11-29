@@ -121,7 +121,7 @@ class CallLoopGuard:
         self._max_dups = max_consecutive_duplicates
         self._max_no_progress = max_no_progress_steps
         self._history: list[tuple[str, bool, str]] = []
-        self._recent_queries: dict[str, list[set[str]]] = {}
+        self._recent_queries: dict[str, list[tuple[tuple[str, str, str], set[str]]]] = {}
         self._no_progress_steps = 0
 
     # 计算工具名与规范化参数的稳定指纹。
@@ -129,6 +129,15 @@ class CallLoopGuard:
     def fingerprint(tool_name: str, params: dict[str, Any]) -> str:
         normalized = json.dumps(params, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(f"{tool_name}:{normalized}".encode()).hexdigest()
+
+    # 提取检索范围维度（path/limit/mode），避免跨目录或切模式搜索被误判为死循环。
+    @staticmethod
+    def _search_scope(params: dict[str, Any]) -> tuple[str, str, str]:
+        return (
+            str(params.get("path", "")),
+            str(params.get("limit", "")),
+            str(params.get("mode", "")),
+        )
 
     # 校验本次调用是否命中重复失败、重复相同结果或近似重复搜索。
     def check(self, tool_name: str, params: dict[str, Any]) -> str | None:
@@ -145,9 +154,12 @@ class CallLoopGuard:
         if tool_name in _SEARCH_TOOL_NAMES:
             query = str(params.get("query") or params.get("pattern") or "").strip().casefold()
             tokens = set(_WORD_RE.findall(query))
+            scope = self._search_scope(params)
             if tokens:
                 prev_list = self._recent_queries.get(tool_name, [])
-                for prev in prev_list[-3:]:
+                for prev_scope, prev in prev_list[-3:]:
+                    if prev_scope != scope:
+                        continue
                     if prev == tokens:
                         return f"{tool_name} 查询与近期查询重复，请更换关键词。"
                     union = prev | tokens
@@ -164,7 +176,9 @@ class CallLoopGuard:
             query = str(params.get("query") or params.get("pattern") or "").strip().casefold()
             tokens = set(_WORD_RE.findall(query))
             if tokens:
-                self._recent_queries.setdefault(tool_name, []).append(tokens)
+                self._recent_queries.setdefault(tool_name, []).append(
+                    (self._search_scope(params), tokens)
+                )
         if result.is_error or result.status in ("empty", "all_duplicates", "budget_exhausted"):
             self._no_progress_steps += 1
         else:

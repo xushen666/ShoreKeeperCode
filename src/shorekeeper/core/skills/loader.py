@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -9,6 +10,8 @@ import yaml
 
 from shorekeeper.core.tool_config import ToolConfigError, read_allowed_tools
 from shorekeeper.core.workspace_paths import resolve_workspace_path
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -109,14 +112,24 @@ class SkillLoader:
                     seen[f.parent.name] = None
         return list(seen)
 
-    # 列出补全候选的名称和描述，沿用执行时的查找顺序
+    # 列出补全候选的名称和描述，沿用执行时的查找顺序并跳过损坏文件
     def list_all_skills(self) -> list[SkillSummary]:
         seen: dict[str, SkillSummary] = {}
         for name in self.list_all():
             path = self._find_path(name)
             if path is not None:
-                summary, _, _ = _read_skill_file(path)
-                seen[summary.name] = summary
+                try:
+                    summary, _, _ = _read_skill_file(path)
+                except ToolConfigError as exc:
+                    log.warning("Skipping invalid skill %s: %s", path, exc)
+                    continue
+                canonical = name
+                if summary.name != name:
+                    log.warning(
+                        "Skill %s frontmatter name '%s' differs from path name '%s'",
+                        path, summary.name, name,
+                    )
+                seen[canonical] = SkillSummary(canonical, summary.description)
         return list(seen.values())
 
     # 将 $ARGUMENTS 替换为用户传入的参数字符串

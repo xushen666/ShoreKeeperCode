@@ -40,7 +40,6 @@ class LlmConfig:
     api_key: str = field(default="", repr=False)
     base_url: str = ""
     timeout_s: float = 90.0
-    router: str = "static"  # "static" | "rule_based" | "cost_budget"
 
 
 @dataclass
@@ -139,6 +138,11 @@ def get_config() -> ShoreKeeperConfig:
             _apply_toml(config, data)
 
     _apply_env(config)
+    if config.compaction.tool_result_keep > config.compaction.tool_result_limit:
+        raise SystemExit(
+            "Config error: compaction.tool_result_keep cannot exceed "
+            "compaction.tool_result_limit"
+        )
     return config
 
 
@@ -206,7 +210,7 @@ def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
         llm = data["llm"]
         if not isinstance(llm, dict):
             raise SystemExit("Config error: [llm] must be a table")
-        allowed_llm = {"provider", "default_model", "api_key", "base_url", "timeout_s", "router"}
+        allowed_llm = {"provider", "default_model", "api_key", "base_url", "timeout_s"}
         unknown_llm: set[str] = set(llm.keys()) - allowed_llm
         if unknown_llm:
             raise SystemExit(f"Unknown [llm] keys: {', '.join(sorted(unknown_llm))}")
@@ -218,7 +222,7 @@ def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
                     "'auto', 'anthropic', 'openai_compatible'"
                 )
             config.llm.provider = val
-        for key in ("default_model", "api_key", "base_url", "router"):
+        for key in ("default_model", "api_key", "base_url"):
             if key in llm:
                 val = llm[key]
                 if not isinstance(val, str):

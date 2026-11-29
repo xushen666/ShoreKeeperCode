@@ -27,11 +27,20 @@ DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z)?sh\b",
     r":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;:",
     r"(?:^|[;&|\n]\s*)chmod\s+-R\s+777\s+/",
+    r"(?i)(?:^|[;&|\n]\s*)(?:rmdir|rd)\s+[^;&|\n]*/s(?:\s|$)",
+    r"(?i)(?:^|[;&|\n]\s*)del\s+(?=[^;&|\n]*/s)(?=[^;&|\n]*/[fq])",
+    r"(?i)(?:^|[;&|\n]\s*)format\s+[a-z]:",
+    r"(?i)(?:^|[;&|\n]\s*)diskpart\b",
+    r"(?i)(?:^|[;&|\n]\s*)reg\s+delete\b",
+    r"(?i)\bremove-item\b[^;&|\n]*-recurse",
 )
 _DEFAULT_BASH_DENY_RE: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pat) for pat in DEFAULT_BASH_DENY_PATTERNS
 )
 _PATH_PARAM_KEYS: tuple[str, ...] = ("path", "db_path", "file_path")
+_PATH_BOUNDARY_TOOLS: frozenset[str] = frozenset({
+    "read_file", "list_dir", "grep_search", "glob_files", "write_file", "db_schema",
+})
 
 
 # 检测 bash 命令是否操作 cwd 之外路径的正则规则列表（强制触发 ASK，不可被 allow_patterns 绕过）
@@ -42,14 +51,38 @@ OUTSIDE_CWD_HEURISTICS: list[str] = [
     r"\$\{?HOME\b",               # $HOME variable
     r"\$\{?PWD\b",                # $PWD variable
     r"(^|\s|;|&&|\|\|)cd(\s|$)",  # explicit cd
+    r"(?:^|\s)(?:[A-Za-z]:[\\/]|\\\\[^\\])",
+    r"(?i)%(?:USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|HOMEPATH|TEMP|TMP)%",
 ]
 
 _OUTSIDE_CWD_RE: list[re.Pattern[str]] = [re.compile(p) for p in OUTSIDE_CWD_HEURISTICS]
+_WIN_OR_TILDE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[/\\]|\\\\[^\\]|~(?:[/\\]|$))")
 
 
 # 判断 bash 命令是否命中 outside-cwd 启发式规则
 def matches_outside_cwd(command: str) -> bool:
     return any(pat.search(command) for pat in _OUTSIDE_CWD_RE)
+
+
+# 判断路径工具参数是否试图访问当前工作目录之外（绝对路径、家目录或上层遍历）
+def matches_outside_cwd_params(tool_name: str, params: dict[str, Any]) -> bool:
+    if tool_name == "bash":
+        command = str(params.get("command", ""))
+        return bool(command and matches_outside_cwd(command))
+    if tool_name not in _PATH_BOUNDARY_TOOLS:
+        return False
+    for key in _PATH_PARAM_KEYS:
+        raw_val = params.get(key)
+        if not isinstance(raw_val, str):
+            continue
+        stripped = raw_val.strip()
+        if not stripped:
+            continue
+        if Path(stripped).is_absolute() or _WIN_OR_TILDE_PATH_RE.match(stripped):
+            return True
+        if ".." in Path(stripped.replace("\\", "/")).parts:
+            return True
+    return False
 
 
 @dataclass
@@ -72,6 +105,12 @@ DEFAULT_POLICIES: dict[str, ToolPolicy] = {
     "db_query":              ToolPolicy(default=PermissionDecision.ALLOW),
     "note_save":             ToolPolicy(default=PermissionDecision.ALLOW),
     "session_state":         ToolPolicy(default=PermissionDecision.ALLOW),
+    "task_create":           ToolPolicy(default=PermissionDecision.ALLOW),
+    "task_update":           ToolPolicy(default=PermissionDecision.ALLOW),
+    "task_list":             ToolPolicy(default=PermissionDecision.ALLOW),
+    "task_get":              ToolPolicy(default=PermissionDecision.ALLOW),
+    "spawn_agent":           ToolPolicy(default=PermissionDecision.ALLOW),
+    "agent_result":          ToolPolicy(default=PermissionDecision.ALLOW),
     "memory_search":         ToolPolicy(default=PermissionDecision.ALLOW),
     "episode_search":        ToolPolicy(default=PermissionDecision.ALLOW),
     "knowledge_search":      ToolPolicy(default=PermissionDecision.ALLOW),
@@ -94,6 +133,9 @@ _PREVIEW_KEY: dict[str, str] = {
     "db_query":        "sql",
     "note_save":       "content",
     "session_state":   "value",
+    "task_create":     "subject",
+    "task_update":     "task_id",
+    "spawn_agent":     "description",
     "memory_remember": "text",
 }
 _PREVIEW_MAX = 60
@@ -171,8 +213,8 @@ def evaluate(
 
     command = str(params.get("command", "")) if tool_name == "bash" else ""
 
-    # Tier 2: OUTSIDE_CWD_HEURISTICS — forced ASK, not bypassable
-    if command and matches_outside_cwd(command):
+    # Tier 2: OUTSIDE_CWD_HEURISTICS & path boundary — forced ASK, not bypassable
+    if matches_outside_cwd_params(tool_name, params):
         return PermissionDecision.ASK
 
     # Tier 3: allow_patterns (bash only)

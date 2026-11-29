@@ -31,4 +31,4 @@ class TaskGetTool(BaseTool):
             task = self._manager.get(task_id)
             return ToolResult(content=json.dumps(task.to_dict(), ensure_ascii=False))
         except ValueError as exc:
-            return ToolResult(content=str(exc), is_error=True, error_type="runtime_error")
+            return ToolResult(content=str(exc), is_error=True, error_type="deterministic_error")

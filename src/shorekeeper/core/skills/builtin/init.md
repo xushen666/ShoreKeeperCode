@@ -4,6 +4,8 @@ description: 分析当前项目，生成 .shorekeeper/context.md 初始内容
 allowed_tools:
   - read_file
   - list_dir
+  - glob_files
+  - grep_search
   - write_file
   - bash
 ---

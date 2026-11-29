@@ -23,7 +23,18 @@ class McpServerManager:
         for cfg in servers:
             try:
                 client = await self._connect(cfg)
-                tool_defs = await client.list_tools()
+                try:
+                    tool_defs = await client.list_tools()
+                except Exception:
+                    await client.close()
+                    raise
+                server_name = cfg.name
+                tool_count = len(tool_defs)
+
+                # 当 MCP 工具调用发生底层断连时同步刷新服务器健康状态
+                def _mark_down(name: str = server_name, count: int = tool_count) -> None:
+                    self._mark_disconnected(name, count)
+
                 for tool_def in tool_defs:
                     self._tools.append(McpTool(
                         client,
@@ -33,6 +44,7 @@ class McpServerManager:
                         requires_approval=tool_def.name in cfg.write_tools,
                         max_output_chars=cfg.max_output_chars,
                         allowed_origins=cfg.allowed_origins,
+                        on_unavailable=_mark_down,
                     ))
                 self._clients[cfg.name] = client
                 self._server_info.append((cfg.name, True, len(tool_defs), ""))
@@ -43,6 +55,13 @@ class McpServerManager:
             except Exception as exc:
                 self._server_info.append((cfg.name, False, 0, str(exc)))
                 log.exception("mcp: server '%s' failed to start, skipping", cfg.name)
+
+    # 在运行期发生连接故障时将对应 MCP server 状态更新为未连接
+    def _mark_disconnected(self, name: str, tool_count: int) -> None:
+        self._server_info = [
+            (srv, False, count, "connection lost") if srv == name else (srv, ok, count, err)
+            for srv, ok, count, err in self._server_info
+        ]
 
     # 返回所有已配置 MCP server 的连接状态与工具数摘要
     def server_statuses(self) -> list[tuple[str, bool, int, str]]:

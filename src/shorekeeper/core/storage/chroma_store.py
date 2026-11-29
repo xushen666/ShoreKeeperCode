@@ -22,15 +22,38 @@ type _Inclusion = dict[Literal["$in", "$nin"], list[str | int | float | bool]]
 
 
 class ChromaStore:
-    # 保存索引位置与集合缺失时的同步状态更新入口。
-    def __init__(self, path: Path, on_missing: Callable[[], None]) -> None:
+    # 保存索引位置、集合名称与集合缺失时的同步状态更新入口。
+    def __init__(
+        self,
+        path: Path,
+        on_missing: Callable[[], None],
+        *,
+        collection_name: str = _CHROMA_COLLECTION,
+    ) -> None:
         self._path = path
         self._on_missing = on_missing
+        self._collection_name = collection_name
         self._vectors: ChromaCollection | None = None
 
     # 在同步开始前确认集合存在，必要时将活动记录标为待索引。
     def ensure_collection(self) -> None:
         self._collection()
+
+    # 销毁当前集合以便在切换模型或重建索引时重新按新维度初始化。
+    def reset_collection(self) -> None:
+        from chromadb import PersistentClient
+        from chromadb.config import Settings
+        from chromadb.errors import NotFoundError
+
+        client = PersistentClient(
+            path=str(self._path.resolve()),
+            settings=Settings(anonymized_telemetry=False, chroma_otel_granularity="none"),
+        )
+        try:
+            client.delete_collection(self._collection_name)
+        except NotFoundError:
+            pass
+        self._vectors = None
 
     # 打开禁用遥测和默认 Embedding 的本地 Chroma 集合。
     def _collection(self) -> ChromaCollection:
@@ -44,27 +67,36 @@ class ChromaStore:
                 settings=Settings(anonymized_telemetry=False, chroma_otel_granularity="none"),
             )
             try:
-                self._vectors = client.get_collection(_CHROMA_COLLECTION, embedding_function=None)
+                self._vectors = client.get_collection(
+                    self._collection_name, embedding_function=None,
+                )
             except NotFoundError:
                 self._on_missing()
                 self._vectors = client.create_collection(
-                    _CHROMA_COLLECTION, embedding_function=None,
+                    self._collection_name, embedding_function=None,
                     configuration={"hnsw": {"space": "cosine"}},
                 )
         return self._vectors
 
     # 仅写入向量和可用于过滤的定位信息。
     def upsert(
-        self, batch: Sequence[tuple[str, EvidenceHit]], embeddings: NDArray[np.float32],
+        self,
+        batch: Sequence[tuple[str, EvidenceHit]],
+        embeddings: NDArray[np.float32],
+        *,
+        encoded_texts: Sequence[str] | None = None,
     ) -> None:
+        texts_for_han = (
+            encoded_texts if encoded_texts is not None else [hit.text for _, hit in batch]
+        )
         self._collection().upsert(
             ids=[vector_id for vector_id, _ in batch],
             embeddings=embeddings,
             metadatas=[
                 {"scope": hit.scope, "kind": hit.ref.source_kind,
                  "source_id": hit.ref.source_id, "revision": hit.ref.revision,
-                 "has_han": contains_han(hit.text)}
-                for _, hit in batch
+                 "has_han": contains_han(text)}
+                for (_, hit), text in zip(batch, texts_for_han, strict=True)
             ],
         )
 

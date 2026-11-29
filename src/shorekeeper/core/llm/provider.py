@@ -141,12 +141,12 @@ class AnthropicProvider:
             {
                 "type": "text",
                 "text": system or _SYSTEM_PROMPT,
-                **({} if self._private else {"cache_control": {"type": "ephemeral"}}),
+                "cache_control": {"type": "ephemeral"},
             },
         ]
 
         tools: list[dict[str, object]] = list(tool_schemas)
-        if tools and not self._private:
+        if tools:
             last = dict(tools[-1])
             last["cache_control"] = {"type": "ephemeral"}
             tools = tools[:-1] + [last]
@@ -177,7 +177,7 @@ class AnthropicProvider:
                                     run_id=run_id,
                                     token=text,
                                     ts=_now(),
-                                    transient=self._private,
+                                    transient=False,
                                 )
                             )
                             attempt_emitted = True
@@ -196,7 +196,7 @@ class AnthropicProvider:
             ) as exc:
                 if attempt_emitted:
                     prior_emitted = True
-                if self._private or prior_emitted:
+                if prior_emitted:
                     raise
                 if attempt == _MAX_STREAM_RETRIES:
                     log.error(
@@ -216,7 +216,8 @@ class AnthropicProvider:
         usage = final_message.usage
         cache_read: int = getattr(usage, "cache_read_input_tokens", 0) or 0
         cache_create: int = getattr(usage, "cache_creation_input_tokens", 0) or 0
-        context_pct = usage.input_tokens / _context_window(self._model)
+        total_in = usage.input_tokens + cache_read + cache_create
+        context_pct = total_in / _context_window(self._model)
         usage_stats = UsageStats(
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
@@ -250,6 +251,10 @@ class AnthropicProvider:
                 # thinking blocks must be passed back verbatim in subsequent requests
                 thinking_blocks.append({
                     "type": "thinking", "thinking": block.thinking, "signature": block.signature,
+                })
+            elif block.type == "redacted_thinking":
+                thinking_blocks.append({
+                    "type": "redacted_thinking", "data": getattr(block, "data", ""),
                 })
 
         return LlmResponse(

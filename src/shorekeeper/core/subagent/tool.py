@@ -24,6 +24,7 @@ from shorekeeper.core.subagent.contracts import (
     truncate_subagent_output,
 )
 from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
+from shorekeeper.core.task.manager import TaskManager
 from shorekeeper.core.tool_config import ToolConfigError
 from shorekeeper.core.tools.base import BaseTool, ToolResult
 from shorekeeper.core.tools.builtin.bash import BashTool
@@ -154,6 +155,9 @@ class SpawnAgentTool(BaseTool):
         project_context: str = "",
         root_goal: str = "",
         budget: SubagentBudget | None = None,
+        task_manager: TaskManager | None = None,
+        shared_semaphore: asyncio.Semaphore | None = None,
+        shared_spawn_state: dict[str, Any] | None = None,
     ) -> None:
         self._provider = provider
         self._parent_bus = parent_bus
@@ -172,9 +176,25 @@ class SpawnAgentTool(BaseTool):
         self._project_context = project_context
         self._root_goal = root_goal
         self._budget = budget or SubagentBudget()
-        self._semaphore = asyncio.Semaphore(self._budget.max_concurrency)
-        self._spawn_count = 0
+        self._task_manager = task_manager
+        self._semaphore = shared_semaphore or asyncio.Semaphore(self._budget.max_concurrency)
+        self._spawn_state: dict[str, Any] = (
+            shared_spawn_state
+            if shared_spawn_state is not None
+            else {"count": 0, "run_ids": []}
+        )
         self._refresh_tool_metadata()
+
+    # 取消本轮尚未完成的全部后台子 Agent 任务并等待安全回收
+    async def cancel_pending(self) -> None:
+        pending: list[asyncio.Task[None]] = []
+        for rid in list(self._spawn_state["run_ids"]):
+            entry = self._task_registry.get(rid)
+            if entry is not None and not entry[0].done():
+                entry[0].cancel()
+                pending.append(entry[0])
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # 扫描可用角色配置并将角色目录动态注入工具描述与 Schema
     def _refresh_tool_metadata(self) -> None:
@@ -195,7 +215,7 @@ class SpawnAgentTool(BaseTool):
             )
         self.input_schema = schema
 
-    # 为子 Agent 选择模型提供者（受限于私有证据边界）
+    # 为子 Agent 选择模型提供者（未配置角色模型时继承当前主 Provider）
     def _select_provider(
         self, profile: AgentProfile | None
     ) -> tuple[LLMProvider, bool]:
@@ -203,7 +223,6 @@ class SpawnAgentTool(BaseTool):
             profile is not None
             and profile.model
             and self._provider_factory is not None
-            and self._evidence is None
         ):
             return self._provider_factory(profile.model), True
         return self._provider, False
@@ -226,24 +245,27 @@ class SpawnAgentTool(BaseTool):
             return ToolResult(
                 content="Subagent nesting limit (2) reached; cannot spawn further subagents.",
                 is_error=True,
-                error_type="runtime_error",
+                error_type="deterministic_error",
             )
 
-        if self._spawn_count >= self._budget.max_spawns:
+        if self._spawn_state["count"] >= self._budget.max_spawns:
             return ToolResult(
                 content=(
                     f"Subagent spawn limit ({self._budget.max_spawns}) reached for this run; "
                     "synthesize existing findings or answer directly."
                 ),
                 is_error=True,
-                error_type="runtime_error",
+                error_type="deterministic_error",
             )
 
         profile: AgentProfile | None = None
         if p.subagent_type:
             loader = AgentProfileLoader(workspace_root=self._workspace_root)
             try:
-                profile = loader.load(p.subagent_type)
+                if loader.is_disabled_builtin(p.subagent_type):
+                    profile = None
+                else:
+                    profile = loader.load(p.subagent_type)
             except ToolConfigError as exc:
                 return ToolResult(content=str(exc), is_error=True, error_type="schema_error")
             if profile is None:
@@ -267,9 +289,16 @@ class SpawnAgentTool(BaseTool):
         child_max_steps = (
             min(self._max_steps, profile.max_steps)
             if (profile is not None and profile.max_steps is not None)
-            else self._max_steps
+            else min(self._max_steps, self._budget.default_max_steps)
         )
-        child_provider, owns_provider = self._select_provider(profile)
+        try:
+            child_provider, owns_provider = self._select_provider(profile)
+        except (SystemExit, ValueError) as exc:
+            return ToolResult(
+                content=f"Failed to initialize subagent model: {exc}",
+                is_error=True,
+                error_type="deterministic_error",
+            )
         child_evidence = self._resolve_child_evidence(profile)
 
         child_run_id = new_run_id()
@@ -302,7 +331,8 @@ class SpawnAgentTool(BaseTool):
             evidence=child_evidence,
         )
 
-        self._spawn_count += 1
+        self._spawn_state["count"] += 1
+        self._spawn_state["run_ids"].append(child_run_id)
         await self._parent_bus.publish(
             SubagentStartedEvent(
                 run_id=child_run_id,
@@ -324,6 +354,7 @@ class SpawnAgentTool(BaseTool):
                     child_run_path,
                     child_run_id,
                     child_provider if owns_provider else None,
+                    child_evidence=child_evidence,
                 )
             )
             self._task_registry.register(child_run_id, task, child_context)
@@ -340,18 +371,27 @@ class SpawnAgentTool(BaseTool):
                 async with EventWriter(child_run_path / "events.jsonl") as writer:
                     writer.subscribe(child_bus)
                     await child_loop.run(child_context)
+        except asyncio.CancelledError:
+            if not child_context.is_done():
+                child_context.mark_failed("cancelled")
+            raise
         finally:
             if owns_provider:
                 await _close_provider(child_provider)
-
-        await self._parent_bus.publish(
-            SubagentFinishedEvent(
-                run_id=child_run_id,
-                parent_run_id=self._parent_run_id,
-                status=child_context.status,
-                ts=_now(),
+            if (
+                child_evidence is not None
+                and self._evidence is not None
+                and child_evidence is not self._evidence
+            ):
+                self._evidence.merge_from(child_evidence)
+            await self._parent_bus.publish(
+                SubagentFinishedEvent(
+                    run_id=child_run_id,
+                    parent_run_id=self._parent_run_id,
+                    status=child_context.status,
+                    ts=_now(),
+                )
             )
-        )
 
         if child_context.status == "success":
             text = child_context.result or "Subagent completed with no text output."
@@ -377,23 +417,35 @@ class SpawnAgentTool(BaseTool):
         run_path: Path,
         run_id: str,
         owned_provider: object | None = None,
+        *,
+        child_evidence: EvidenceRun | None = None,
     ) -> None:
         try:
             async with self._semaphore:
                 async with EventWriter(run_path / "events.jsonl") as writer:
                     writer.subscribe(bus)
                     await loop.run(context)
+        except asyncio.CancelledError:
+            if not context.is_done():
+                context.mark_failed("cancelled")
+            raise
         finally:
             if owned_provider is not None:
                 await _close_provider(owned_provider)
-        await self._parent_bus.publish(
-            SubagentFinishedEvent(
-                run_id=run_id,
-                parent_run_id=self._parent_run_id,
-                status=context.status,
-                ts=_now(),
+            if (
+                child_evidence is not None
+                and self._evidence is not None
+                and child_evidence is not self._evidence
+            ):
+                self._evidence.merge_from(child_evidence)
+            await self._parent_bus.publish(
+                SubagentFinishedEvent(
+                    run_id=run_id,
+                    parent_run_id=self._parent_run_id,
+                    status=context.status,
+                    ts=_now(),
+                )
             )
-        )
 
     # 按角色权限构建子运行的工具注册表，深度允许时注册子 Agent 工具，受控注入只读知识工具
     def _build_child_registry(
@@ -404,13 +456,15 @@ class SpawnAgentTool(BaseTool):
         *,
         child_evidence: EvidenceRun | None = None,
     ) -> ToolRegistry:
-        from shorekeeper.core.task.manager import TaskManager
-
         registry = ToolRegistry(
             profile.allowed_tools if profile is not None else None,
             disallowed_tools=profile.disallowed_tools if profile is not None else None,
         )
-        child_task_manager = TaskManager(self._runs_dir / child_run_id / ".tasks")
+        child_task_manager = (
+            self._task_manager
+            if self._task_manager is not None
+            else TaskManager(self._runs_dir / child_run_id / ".tasks")
+        )
         for tool in [
             ReadFileTool(self._workspace_root),
             GrepSearchTool(self._workspace_root),
@@ -454,6 +508,9 @@ class SpawnAgentTool(BaseTool):
                     project_context=self._project_context,
                     root_goal=self._root_goal,
                     budget=self._budget,
+                    task_manager=child_task_manager,
+                    shared_semaphore=self._semaphore,
+                    shared_spawn_state=self._spawn_state,
                 )
             )
             registry.register(

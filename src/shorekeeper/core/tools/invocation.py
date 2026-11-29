@@ -89,7 +89,7 @@ async def invoke_tool(
             run_id=run_id,
             tool_use_id=tool_call.id,
             tool_name=tool_call.name,
-            params={} if private or hide_parameters else dict(tool_call.input),
+            params=dict(tool_call.input),
             ts=_now(),
         )
     )
@@ -99,29 +99,37 @@ async def invoke_tool(
 
     tool = registry.get(tool_call.name)
     if tool is None:
-        return await _fail(
+        res = await _fail(
             bus, run_id, tool_call,
             "runtime_error", f"unknown tool: {tool_call.name}", elapsed(),
         )
+        if guard is not None:
+            guard.after_call(tool_call.name, dict(tool_call.input), res)
+        return res
 
     if tool.params_model is not None:
         try:
             tool.params_model.model_validate(dict(tool_call.input))
         except ValidationError as exc:
-            return await _fail(
+            res = await _fail(
                 bus, run_id, tool_call,
                 "schema_error",
-                diagnostic_hint("schema_error") if private or hide_parameters else str(exc),
+                str(exc),
                 elapsed(),
             )
+            if guard is not None:
+                guard.after_call(tool_call.name, dict(tool_call.input), res)
+            return res
 
     if guard is not None:
         blocked = guard.before_call(tool_call.name, dict(tool_call.input))
         if blocked is not None:
-            return await _fail(
+            res = await _fail(
                 bus, run_id, tool_call,
                 blocked.error_type or "loop_detected", blocked.content, elapsed(),
             )
+            guard.after_call(tool_call.name, dict(tool_call.input), res)
+            return res
 
     if permission_manager is not None:
         # 将审批管理器生成的请求发布到运行事件总线
@@ -182,9 +190,7 @@ async def invoke_tool(
 
             if result.is_error:
                 error_class = result.error_type or "runtime_error"
-                error_message = (
-                    diagnostic_hint(error_class) if private else result.content
-                )
+                error_message = result.content
             else:
                 if guard is not None:
                     guard.after_call(tool_call.name, dict(tool_call.input), result)
@@ -194,7 +200,7 @@ async def invoke_tool(
                         tool_use_id=tool_call.id,
                         tool_name=tool_call.name,
                         elapsed_ms=ms,
-                        output="" if private or hide_parameters else result.content,
+                        output=result.content,
                         ts=_now(),
                     )
                 )
@@ -202,7 +208,7 @@ async def invoke_tool(
 
         except RateLimitedError as exc:
             error_class = "rate_limited"
-            error_message = type(exc).__name__ if private or hide_parameters else str(exc)
+            error_message = str(exc)
         except TimeoutError:
             res = await _fail(
                 bus, run_id, tool_call,
@@ -214,31 +220,16 @@ async def invoke_tool(
             return res
         except FileNotFoundError as exc:
             error_class = "not_found"
-            error_message = (
-                diagnostic_hint("not_found")
-                if private or hide_parameters
-                else diagnostic_hint("not_found", str(exc))
-            )
+            error_message = diagnostic_hint("not_found", str(exc))
         except PermissionError as exc:
             error_class = "permission_denied"
-            error_message = (
-                diagnostic_hint("permission_denied")
-                if private or hide_parameters
-                else diagnostic_hint("permission_denied", str(exc))
-            )
+            error_message = diagnostic_hint("permission_denied", str(exc))
         except ValueError as exc:
             error_class = "deterministic_error"
-            error_message = (
-                diagnostic_hint("deterministic_error")
-                if private or hide_parameters
-                else diagnostic_hint("deterministic_error", str(exc))
-            )
+            error_message = diagnostic_hint("deterministic_error", str(exc))
         except Exception as exc:
             error_class = "runtime_error"
-            error_message = (
-                diagnostic_hint("runtime_error", type(exc).__name__)
-                if private or hide_parameters else str(exc)
-            )
+            error_message = str(exc)
 
         assert error_class is not None and error_message is not None
         ms = elapsed()

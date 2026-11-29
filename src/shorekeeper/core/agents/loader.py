@@ -15,6 +15,9 @@ from shorekeeper.core.workspace_paths import resolve_workspace_path
 log = logging.getLogger(__name__)
 
 
+DEFAULT_BUILTIN_ROLES: frozenset[str] = frozenset({"planner", "executor", "reviewer"})
+
+
 @dataclass
 class AgentProfile:
     name: str
@@ -43,8 +46,17 @@ class AgentProfileLoader:
                 return self._parse(path, name)
         return None
 
-    # 列出所有可用角色配置（按项目本地 > 用户全局 > 内建优先级去重）
-    def list_all(self) -> list[AgentProfile]:
+    # 判断角色是否为默认停用的内建扩展角色（用户局部或全局覆盖时仍视为启用）
+    def is_disabled_builtin(self, name: str) -> bool:
+        if name in DEFAULT_BUILTIN_ROLES:
+            return False
+        for idx, path in enumerate(self._search_paths(name)):
+            if path.exists():
+                return idx == 2
+        return False
+
+    # 列出所有可用角色配置（按项目本地 > 用户全局 > 内建优先级去重，默认仅含启用角色）
+    def list_all(self, *, include_disabled_builtin: bool = False) -> list[AgentProfile]:
         local_dir = Path(".shorekeeper/agents")
         if self._workspace_root is not None:
             local_dir = resolve_workspace_path(local_dir, self._workspace_root)
@@ -60,6 +72,8 @@ class AgentProfileLoader:
                     names[file_path.stem] = None
         profiles: list[AgentProfile] = []
         for name in names:
+            if not include_disabled_builtin and self.is_disabled_builtin(name):
+                continue
             try:
                 profile = self.load(name)
             except ToolConfigError as exc:

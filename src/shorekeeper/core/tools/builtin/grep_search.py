@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,7 +63,20 @@ class GrepSearchTool(BaseTool):
         target = resolve_workspace_path(Path(parsed.path), self._workspace_root)
         ensure_not_sensitive_path(target)
         root = self._workspace_root.resolve() if self._workspace_root else Path.cwd().resolve()
-        files = [target] if target.is_file() else sorted(target.rglob("*"))
+        target_abs = target.resolve()
+        if target_abs.is_file():
+            files = [target_abs]
+        else:
+            files = []
+            for dirpath, dirnames, filenames in os.walk(target_abs, followlinks=False):
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d not in _SKIP_DIRS
+                    and not d.startswith(".venv")
+                    and not is_sensitive_path(Path(dirpath) / d)
+                )
+                for fname in sorted(filenames):
+                    files.append(Path(dirpath) / fname)
         matches: list[dict[str, Any]] = []
         evidence: list[dict[str, Any]] = []
         now = datetime.now(UTC).isoformat()
@@ -70,7 +84,11 @@ class GrepSearchTool(BaseTool):
         for file_path in files:
             if len(matches) >= parsed.limit:
                 break
-            if any(part in _SKIP_DIRS or part.startswith(".venv") for part in file_path.parts):
+            try:
+                rel_parts = file_path.relative_to(target_abs).parts
+            except ValueError:
+                rel_parts = file_path.parts
+            if any(part in _SKIP_DIRS or part.startswith(".venv") for part in rel_parts):
                 continue
             if not file_path.is_file() or is_sensitive_path(file_path):
                 continue

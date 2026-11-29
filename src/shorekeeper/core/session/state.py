@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+log = logging.getLogger(__name__)
 SlotName = Literal["goal", "facts", "decisions", "todos", "failed_attempts"]
 _MAX_ITEMS_PER_SLOT = 10
 _MAX_STATE_BYTES = 8 * 1024
@@ -31,12 +33,16 @@ class SessionStateStore:
     def _state_path(self, session_id: str) -> Path:
         return self._root / session_id / "state.json"
 
-    # 读取当前会话结构化状态，不存在时返回空状态。
+    # 读取当前会话结构化状态，不存在或损坏时安全回退为空状态。
     def read(self, session_id: str) -> SessionState:
         path = self._state_path(session_id)
         if not path.is_file():
             return SessionState()
-        return SessionState.model_validate_json(path.read_text(encoding="utf-8"))
+        try:
+            return SessionState.model_validate_json(path.read_text(encoding="utf-8"))
+        except (OSError, ValidationError, ValueError) as exc:
+            log.warning("损坏的 state.json，回退空状态 session=%s error=%s", session_id, exc)
+            return SessionState()
 
     # 原子持久化会话状态并检查字节上限。
     def _write(self, session_id: str, state: SessionState) -> SessionState:
@@ -64,7 +70,12 @@ class SessionStateStore:
             state.goal = clean_val[:500]
             return self._write(session_id, state)
         bucket: dict[str, str] = getattr(state, slot)
-        item_key = (key or "").strip() or f"item_{len(bucket) + 1}"
+        item_key = (key or "").strip()
+        if not item_key:
+            used_nums = [
+                int(k[5:]) for k in bucket if k.startswith("item_") and k[5:].isdigit()
+            ]
+            item_key = f"item_{(max(used_nums) + 1) if used_nums else 1}"
         if item_key not in bucket and len(bucket) >= _MAX_ITEMS_PER_SLOT:
             oldest = next(iter(bucket))
             del bucket[oldest]

@@ -160,9 +160,21 @@ def _line_groups(
             body = "".join(item[2] for item in group).strip()
             if body:
                 yield group[0][0], group[-1][1], body
-            overlap = group[-overlap_lines:] if overlap_lines > 0 else []
-            group = list(overlap)
-            group_bytes = sum(len(item[2].encode("utf-8")) for item in group)
+            overlap: list[tuple[int, int, str]] = []
+            overlap_bytes = 0
+            if overlap_lines > 0:
+                max_overlap = _CHUNK_BYTES // 3
+                for item in reversed(group[-overlap_lines:]):
+                    item_bytes = len(item[2].encode("utf-8"))
+                    if overlap and overlap_bytes + item_bytes > max_overlap:
+                        break
+                    if item_bytes > max_overlap:
+                        break
+                    overlap.append(item)
+                    overlap_bytes += item_bytes
+                overlap.reverse()
+            group = overlap
+            group_bytes = overlap_bytes
         group.append(block)
         group_bytes += b_bytes
     if group:
@@ -231,11 +243,19 @@ def _code_chunks(data: bytes, extension: str) -> list[DocumentChunk]:
     if len(data) > _MAX_TEXT_BYTES:
         raise StoreError("提取的文本超过 768 KiB")
     lines = text.splitlines(keepends=True)
+    counts: Counter[str] = Counter()
+
+    def _dedup_locator(base: str) -> str:
+        counts[base] += 1
+        return base if counts[base] == 1 else f"{base} · 片段 {counts[base]}"
+
     if extension != ".py":
         return [
             DocumentChunk(
                 text=body,
-                locator=f"第 {first} 行" if first == last else f"第 {first}–{last} 行",
+                locator=_dedup_locator(
+                    f"第 {first} 行" if first == last else f"第 {first}–{last} 行"
+                ),
             )
             for first, last, body in _line_groups(lines, 1)
         ]
@@ -255,18 +275,22 @@ def _code_chunks(data: bytes, extension: str) -> list[DocumentChunk]:
     for start, end, symbol in spans:
         if start > cursor:
             for first, last, body in _line_groups(lines[cursor:start], cursor + 1):
-                loc = f"第 {first} 行" if first == last else f"第 {first}–{last} 行"
+                loc = _dedup_locator(
+                    f"第 {first} 行" if first == last else f"第 {first}–{last} 行"
+                )
                 chunks.append(DocumentChunk(text=body, locator=loc))
         for first, last, body in _line_groups(lines[start:end], start + 1):
-            loc = (
+            base_loc = (
                 f"{symbol} · 第 {first} 行"
                 if first == last else f"{symbol} · 第 {first}–{last} 行"
             )
-            chunks.append(DocumentChunk(text=body, locator=loc, parent_locator=symbol))
+            chunks.append(
+                DocumentChunk(text=body, locator=_dedup_locator(base_loc), parent_locator=symbol)
+            )
         cursor = end
     if cursor < len(lines):
         for first, last, body in _line_groups(lines[cursor:], cursor + 1):
-            loc = f"第 {first} 行" if first == last else f"第 {first}–{last} 行"
+            loc = _dedup_locator(f"第 {first} 行" if first == last else f"第 {first}–{last} 行")
             chunks.append(DocumentChunk(text=body, locator=loc))
     return chunks
 

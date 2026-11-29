@@ -66,13 +66,23 @@ def openai_recipient(model: str, base_url: str = "") -> str:
     return f"{openai_endpoint(base_url)} · {model}"
 
 
+# 判断模型是否属于需改用 max_completion_tokens 的推理模型家族
+def _uses_max_completion_tokens(model: str) -> bool:
+    lowered = model.strip().lower()
+    return lowered.startswith(("o1", "o3", "o4")) or any(
+        tag in lowered for tag in ("/o1", "/o3", "/o4")
+    )
+
+
 # 返回模型对应的上下文窗口大小估算值
 def _context_window(model: str) -> int:
     lowered = model.lower()
-    if "claude" in lowered:
+    if "claude" in lowered or lowered.startswith(("o1", "o3", "o4")):
         return 200_000
+    if "gpt-4.1" in lowered:
+        return 1_000_000
     if "deepseek" in lowered:
-        return 64_000
+        return 128_000
     return _DEFAULT_CONTEXT_WINDOW
 
 
@@ -96,12 +106,17 @@ def convert_messages_to_openai(
 
         if role == "assistant":
             text_chunks: list[str] = []
+            reasoning_chunks: list[str] = []
             tool_calls: list[dict[str, Any]] = []
             for block in content:
                 if not isinstance(block, dict):
                     continue
                 btype = block.get("type")
-                if btype == "text":
+                if btype == "thinking":
+                    thinking_text = str(block.get("thinking", ""))
+                    if thinking_text:
+                        reasoning_chunks.append(thinking_text)
+                elif btype == "text":
                     text_chunks.append(str(block.get("text", "")))
                 elif btype == "tool_use":
                     raw_input = block.get("input", {})
@@ -122,6 +137,8 @@ def convert_messages_to_openai(
                 "role": "assistant",
                 "content": "".join(text_chunks) if text_chunks else default_content,
             }
+            if reasoning_chunks:
+                assistant_msg["reasoning_content"] = "".join(reasoning_chunks)
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
             converted.append(assistant_msg)
@@ -252,27 +269,36 @@ class OpenAICompatibleProvider:
             LlmModelSelectedEvent(run_id=run_id, model=self._model, strategy="static", ts=_now())
         )
 
+        token_limit_key = (
+            "max_completion_tokens" if _uses_max_completion_tokens(self._model) else "max_tokens"
+        )
         request_kwargs: dict[str, Any] = {
             "model": self._model,
-            "max_tokens": self._max_tokens,
+            token_limit_key: self._max_tokens,
             "messages": convert_messages_to_openai(messages, system),
         }
         if tool_schemas:
             request_kwargs["tools"] = convert_tools_to_openai(tool_schemas)
 
         text_parts: list[str] = []
+        reasoning_parts: list[str] = []
         raw_tool_calls: dict[int, dict[str, str]] = {}
+        id_to_slot: dict[str, int] = {}
         finish_reason: str | None = None
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
+        cached_tokens = 0
         prior_emitted = False
 
         for attempt in range(1, _MAX_STREAM_RETRIES + 1):
             text_parts = []
+            reasoning_parts = []
             raw_tool_calls = {}
+            id_to_slot = {}
             finish_reason = None
             prompt_tokens = None
             completion_tokens = None
+            cached_tokens = 0
             attempt_emitted = False
             try:
                 stream = await self._create_stream(request_kwargs)
@@ -281,10 +307,14 @@ class OpenAICompatibleProvider:
                     if chunk_usage is not None:
                         p_tok = getattr(chunk_usage, "prompt_tokens", None)
                         c_tok = getattr(chunk_usage, "completion_tokens", None)
+                        details = getattr(chunk_usage, "prompt_tokens_details", None)
+                        c_read = getattr(details, "cached_tokens", None)
                         if isinstance(p_tok, int):
                             prompt_tokens = p_tok
                         if isinstance(c_tok, int):
                             completion_tokens = c_tok
+                        if isinstance(c_read, int):
+                            cached_tokens = c_read
 
                     choices = getattr(chunk, "choices", None) or []
                     if not choices:
@@ -295,6 +325,9 @@ class OpenAICompatibleProvider:
                     delta = getattr(choice, "delta", None)
                     if delta is None:
                         continue
+                    delta_reasoning = getattr(delta, "reasoning_content", None)
+                    if isinstance(delta_reasoning, str) and delta_reasoning:
+                        reasoning_parts.append(delta_reasoning)
                     delta_text = getattr(delta, "content", None)
                     if isinstance(delta_text, str) and delta_text:
                         if not prior_emitted:
@@ -303,7 +336,7 @@ class OpenAICompatibleProvider:
                                     run_id=run_id,
                                     token=delta_text,
                                     ts=_now(),
-                                    transient=self._private,
+                                    transient=False,
                                 )
                             )
                             attempt_emitted = True
@@ -311,18 +344,36 @@ class OpenAICompatibleProvider:
 
                     delta_tools = getattr(delta, "tool_calls", None) or []
                     for tc in delta_tools:
-                        idx = int(getattr(tc, "index", 0) or 0)
+                        raw_idx = getattr(tc, "index", None)
+                        tc_id = getattr(tc, "id", None)
+                        if isinstance(raw_idx, int):
+                            idx = raw_idx
+                        elif isinstance(tc_id, str) and tc_id:
+                            idx = id_to_slot.get(tc_id, len(raw_tool_calls))
+                            id_to_slot[tc_id] = idx
+                        elif raw_tool_calls:
+                            idx = max(raw_tool_calls.keys())
+                        else:
+                            idx = 0
                         bucket = raw_tool_calls.setdefault(
                             idx, {"id": f"call_{idx}", "name": "", "arguments": ""}
                         )
-                        tc_id = getattr(tc, "id", None)
                         if isinstance(tc_id, str) and tc_id:
                             bucket["id"] = tc_id
+                            id_to_slot[tc_id] = idx
                         fn = getattr(tc, "function", None)
                         if fn is not None:
                             fn_name = getattr(fn, "name", None)
                             if isinstance(fn_name, str) and fn_name:
-                                bucket["name"] += fn_name
+                                cur_name = bucket["name"]
+                                if not cur_name:
+                                    bucket["name"] = fn_name
+                                elif fn_name == cur_name:
+                                    pass
+                                elif fn_name.startswith(cur_name):
+                                    bucket["name"] = fn_name
+                                else:
+                                    bucket["name"] += fn_name
                             fn_args = getattr(fn, "arguments", None)
                             if isinstance(fn_args, str) and fn_args:
                                 bucket["arguments"] += fn_args
@@ -339,7 +390,7 @@ class OpenAICompatibleProvider:
             ) as exc:
                 if attempt_emitted:
                     prior_emitted = True
-                if self._private or prior_emitted:
+                if prior_emitted:
                     raise
                 if attempt == _MAX_STREAM_RETRIES:
                     log.error(
@@ -365,9 +416,15 @@ class OpenAICompatibleProvider:
                     loaded = json.loads(raw_args)
                     parsed_args = loaded if isinstance(loaded, dict) else {"value": loaded}
                 except json.JSONDecodeError as exc:
-                    raise ValueError(
-                        f"tool call '{entry['name']}' returned invalid JSON arguments: {exc}"
-                    ) from exc
+                    if finish_reason == "length":
+                        log.warning(
+                            "tool call '%s' truncated by max_tokens run_id=%s",
+                            entry["name"], run_id,
+                        )
+                    else:
+                        raise ValueError(
+                            f"tool call '{entry['name']}' returned invalid JSON arguments: {exc}"
+                        ) from exc
             tool_calls.append(
                 ToolCallBlock(id=entry["id"], name=entry["name"], input=parsed_args)
             )
@@ -379,34 +436,39 @@ class OpenAICompatibleProvider:
         usage_stats = UsageStats(
             input_tokens=in_tok,
             output_tokens=out_tok,
+            cache_read_input_tokens=cached_tokens,
             context_pct=context_pct,
         )
         cost_usd = estimate_usage_cost_usd(self._model, usage_stats)
 
-        if not self._private:
-            await bus.publish(
-                LlmUsageEvent(
-                    run_id=run_id,
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    cache_read_input_tokens=0,
-                    cache_creation_input_tokens=0,
-                    context_pct=context_pct,
-                    cost_usd=cost_usd,
-                    ts=_now(),
-                )
+        await bus.publish(
+            LlmUsageEvent(
+                run_id=run_id,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cache_read_input_tokens=cached_tokens,
+                cache_creation_input_tokens=0,
+                context_pct=context_pct,
+                cost_usd=cost_usd,
+                ts=_now(),
             )
+        )
 
-        if tool_calls or finish_reason == "tool_calls":
-            stop_reason = "tool_use"
-        elif finish_reason == "length":
+        if finish_reason == "length":
             stop_reason = "max_tokens"
+        elif tool_calls or finish_reason == "tool_calls":
+            stop_reason = "tool_use"
         else:
             stop_reason = "end_turn"
 
+        thinking_blocks: list[dict[str, object]] = (
+            [{"type": "thinking", "thinking": "".join(reasoning_parts)}]
+            if reasoning_parts else []
+        )
         return LlmResponse(
             stop_reason=stop_reason,
             tool_calls=tool_calls,
             text=full_text,
+            thinking_blocks=thinking_blocks,
             usage=usage_stats,
         )

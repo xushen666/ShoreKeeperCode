@@ -16,7 +16,7 @@ from shorekeeper.core.permissions.policy import (
     PermissionDecision,
     ToolPolicy,
     is_hard_denied,
-    matches_outside_cwd,
+    matches_outside_cwd_params,
     param_preview,
 )
 from shorekeeper.core.permissions.policy import (
@@ -133,13 +133,21 @@ class PermissionManager:
                 return False, "auto_deny"
             return True, "auto_allow"
 
-        # Tier 2: OUTSIDE_CWD_HEURISTICS or explicit force_ask（不可被任何缓存或 allow 绕过）
-        outside_cwd = bool(command and matches_outside_cwd(command))
+        # Tier 1: 已显式记录 always_deny 时优先级高于 outside_cwd / force_ask，避免重复弹窗
+        session_key = (session_id, tool_name)
+        if self._session_always.get(session_key) == "deny":
+            logger.debug("permission: session deny hit tool=%s", tool_name)
+            return False, "auto_deny"
+        if self._persistent_always.get(tool_name) == "deny":
+            logger.debug("permission: persistent deny hit tool=%s", tool_name)
+            return False, "auto_deny"
+
+        # Tier 2: OUTSIDE_CWD_HEURISTICS / path boundary / force_ask（不可被 allow 缓存绕过）
+        outside_cwd = matches_outside_cwd_params(tool_name, params)
         requires_prompt = outside_cwd or force_ask
 
         if not requires_prompt:
             # Tier 3: session always 缓存
-            session_key = (session_id, tool_name)
             if session_key in self._session_always:
                 cached = self._session_always[session_key]
                 logger.debug("permission: session cache hit tool=%s decision=%s", tool_name, cached)
@@ -203,7 +211,7 @@ class PermissionManager:
                 self._pending.pop(tool_use_id)
             future.cancel()
 
-        allowed = self._apply_response(raw, session_id, tool_name)
+        allowed = self._apply_response(raw, session_id, tool_name, scoped_prompt=requires_prompt)
         return allowed, raw
 
     # 返回指定会话仍在等待响应的审批事件
@@ -213,19 +221,31 @@ class PermissionManager:
             if request.event.session_id == session_id and not request.future.done()
         ]
 
-    # 处理客户端返回的审批决策，resolve 对应 Future
-    def respond(self, tool_use_id: str, decision: str) -> None:
+    # 处理客户端返回的审批决策，resolve 对应 Future，返回是否命中活跃审批
+    def respond(self, tool_use_id: str, decision: str) -> bool:
         req = self._pending.pop(tool_use_id, None)
         if req is None:
             logger.warning("permission.respond: unknown tool_use_id=%s", tool_use_id)
-            return
+            return False
         if not req.future.done():
             req.future.set_result(decision)
+            return True
+        return False
 
     # 应用审批决策，更新 session + persistent 缓存，返回是否放行
-    def _apply_response(self, decision: str, session_id: str, tool_name: str) -> bool:
+    def _apply_response(
+        self,
+        decision: str,
+        session_id: str,
+        tool_name: str,
+        *,
+        scoped_prompt: bool = False,
+    ) -> bool:
         allow = decision in ("allow_once", "always_allow")
         if decision == "always_allow":
+            if scoped_prompt:
+                # 越界/强询问提示不允许反写为全局 tool=allow
+                return True
             self._session_always[(session_id, tool_name)] = "allow"
             self._persistent_always[tool_name] = "allow"
             logger.info(

@@ -73,9 +73,25 @@ class TracingProvider:
         )
 
         t0 = time.monotonic()
-        result = await self._inner.chat(
-            messages, tool_schemas, bus, run_id, step=step, system=system
-        )
+        try:
+            result = await self._inner.chat(
+                messages, tool_schemas, bus, run_id, step=step, system=system
+            )
+        except Exception as exc:
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            self._trace.emit(
+                TraceRecord(
+                    ts=_now(),
+                    direction="LLM→CORE",
+                    layer="llm",
+                    kind="api_error",
+                    run_id=run_id,
+                    step=step,
+                    latency_ms=latency_ms,
+                    data={"error_type": type(exc).__name__, "error": str(exc)},
+                )
+            )
+            raise
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         resp_data: dict[str, Any]

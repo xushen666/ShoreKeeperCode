@@ -136,7 +136,15 @@ def test_list_all_merges_and_parses_extended_fields(
     )
 
     profiles = {p.name: p for p in AgentProfileLoader().list_all()}
-    assert {"planner", "executor", "reviewer", "explorer", "researcher", "critic", "paper_reader"} <= set(profiles)
+    assert {"planner", "executor", "reviewer", "explorer", "paper_reader"} <= set(profiles)
+    assert "researcher" not in profiles
+    assert "critic" not in profiles
+    all_profiles = {
+        p.name: p for p in AgentProfileLoader().list_all(include_disabled_builtin=True)
+    }
+    assert {
+        "planner", "executor", "reviewer", "explorer", "researcher", "critic", "paper_reader",
+    } <= set(all_profiles)
     assert profiles["explorer"].description == "custom explorer"
     assert profiles["explorer"].disallowed_tools == ["write_file"]
     assert profiles["explorer"].max_steps == 4

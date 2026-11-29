@@ -184,7 +184,7 @@ class DreamingPipeline:
             analysis = await self._ask(
                 job_id, _ANALYZE_SYSTEM, source_text, check_authorized, step=1,
             )
-            observations = _OBSERVATIONS.validate_json(analysis)
+            observations = _OBSERVATIONS.validate_json(_strip_json_fence(analysis))
             if len(observations) > _RESULT_LIMIT:
                 raise ValueError("Dreaming 观察数量超限")
             for observation in observations:

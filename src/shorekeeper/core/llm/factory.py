@@ -46,6 +46,7 @@ def resolve_provider_kind(
     has_openai_hint = bool(
         llm_cfg.base_url
         or os.environ.get("SK_LLM_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
         or (os.environ.get("OPENAI_API_KEY") and not os.environ.get("ANTHROPIC_API_KEY"))
     )
     if has_openai_hint:

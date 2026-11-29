@@ -262,7 +262,12 @@ class MemoryProgressPanel(Panel):
         rows: list[Text] = []
         if self._run_id:
             line = Text()
-            state_style = S_MOTION if self._run_state == "运行中" else S_ADD
+            if self._run_state == "运行中":
+                state_style = S_MOTION
+            elif self._run_state == "失败":
+                state_style = S_ERROR
+            else:
+                state_style = S_ADD
             line.append(f"{self._run_state} ", style=state_style)
             line.append(self._run_id[:10], style=S_DIM)
             rows.append(line)
@@ -306,18 +311,31 @@ class TasksPanel(Panel):
     def __init__(self) -> None:
         super().__init__("任务", id="p-tasks")
         self.tasks: list[_TaskEntry] = []
+        self._pending_creates: dict[str, _TaskEntry] = {}
 
-    # 从 task_create 与 task_update 工具参数推导任务状态
-    def on_tool(self, tool_name: str, params: dict[str, Any]) -> bool:
+    # 从 task_create 与 task_update 工具参数推导或暂存任务状态
+    def on_tool(
+        self,
+        tool_name: str,
+        params: dict[str, Any],
+        *,
+        tool_use_id: str = "",
+    ) -> bool:
         if tool_name == "task_create":
             raw = params.get("subject") or params.get("content") or params.get("title") or ""
             title = str(raw).strip()
             if title:
-                task_id = str(params.get("id") or (len(self.tasks) + 1))
-                self.tasks.append(_TaskEntry(task_id=task_id, content=title))
+                provisional_id = str(params.get("id") or (len(self.tasks) + 1))
+                entry = _TaskEntry(task_id=provisional_id, content=title)
+                self.tasks.append(entry)
+                if tool_use_id:
+                    self._pending_creates[tool_use_id] = entry
                 self.refresh_view()
                 return True
         elif tool_name == "task_update":
+            if tool_use_id:
+                # 实际执行期间以服务端真实返回的 task_update 结果为准
+                return False
             tid = str(params.get("task_id") or params.get("id") or "")
             status = str(params.get("status") or "")
             subject = str(params.get("subject") or params.get("content") or "").strip()
@@ -331,8 +349,75 @@ class TasksPanel(Panel):
                     return True
         return False
 
+    # 依据服务端真实返回的任务 JSON 校正任务 ID、标题与状态，并在失败时回滚暂存条目
+    def finish_tool(
+        self,
+        tool_use_id: str,
+        tool_name: str,
+        output: str,
+        *,
+        is_error: bool = False,
+    ) -> bool:
+        if tool_name == "task_create":
+            entry = self._pending_creates.pop(tool_use_id, None)
+            if is_error:
+                if entry is not None and entry in self.tasks:
+                    self.tasks.remove(entry)
+                    self.refresh_view()
+                return False
+            parsed = self._parse_task_json(output)
+            if parsed is not None:
+                real_id = str(parsed.get("id", "")).strip()
+                subject = str(parsed.get("subject", "")).strip()
+                status = str(parsed.get("status", "pending")).strip() or "pending"
+                if entry is not None:
+                    if real_id:
+                        entry.task_id = real_id
+                    if subject:
+                        entry.content = subject
+                    entry.status = status
+                elif real_id and subject:
+                    self.tasks.append(_TaskEntry(task_id=real_id, content=subject, status=status))
+                self.refresh_view()
+                return True
+            return False
+        if tool_name == "task_update" and not is_error:
+            parsed = self._parse_task_json(output)
+            if parsed is None:
+                return False
+            real_id = str(parsed.get("id", "")).strip()
+            status = str(parsed.get("status", "")).strip()
+            subject = str(parsed.get("subject", "")).strip()
+            for item in self.tasks:
+                if item.task_id == real_id:
+                    if status:
+                        item.status = status
+                    if subject:
+                        item.content = subject
+                    self.refresh_view()
+                    return True
+            if real_id and subject:
+                self.tasks.append(
+                    _TaskEntry(task_id=real_id, content=subject, status=status or "pending")
+                )
+                self.refresh_view()
+                return True
+        return False
+
+    # 解析任务工具返回的单条 JSON 对象
+    @staticmethod
+    def _parse_task_json(output: str) -> dict[str, Any] | None:
+        import json
+
+        try:
+            data = json.loads(output)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
     # 清空上一轮任务列表
     def clear(self) -> None:
+        self._pending_creates.clear()
         self.tasks.clear()
         self.refresh_view()
 
