@@ -6,11 +6,11 @@ export function siteHref(path) {
 }
 
 export const topics = [
-  { slug: 'workbench', title: '工作台与命令', summary: '选择工作区、恢复会话，了解交互和单次运行入口。' },
-  { slug: 'models', title: '模型与配置', summary: '选择协议、服务端点与模型，了解配置范围。' },
-  { slug: 'knowledge', title: '记忆与知识库', summary: '管理读取授权，导入资料并查看来源。' },
-  { slug: 'tools', title: '工具与权限', summary: '了解哪些操作需要审批，以及怎样运行只读任务。' },
-  { slug: 'operations', title: '架构与排障', summary: '检查后台连接、定位运行失败和查看协议。' },
+  { slug: 'workbench', title: '工作台与命令', summary: '选择工作区、恢复会话，了解交互和单次运行入口。', documents: ['guide/workbench', 'architecture/tui', 'architecture/runtime'] },
+  { slug: 'models', title: '模型与配置', summary: '选择协议、服务端点与模型，了解配置范围。', documents: ['guide/installation', 'architecture/llm'] },
+  { slug: 'knowledge', title: '记忆与知识库', summary: '管理读取授权，导入资料并查看来源。', documents: ['guide/sessions-and-knowledge', 'architecture/memory', 'architecture/rag', 'architecture/dreaming'] },
+  { slug: 'tools', title: '工具与权限', summary: '了解哪些操作需要审批，以及怎样运行只读任务。', documents: ['guide/permissions', 'architecture/tools-and-permissions', 'architecture/extensibility'] },
+  { slug: 'operations', title: '架构与排障', summary: '检查后台连接、定位运行失败和查看协议。', documents: ['guide/troubleshooting', 'architecture/overview', 'architecture/observability', 'architecture/ipc-and-events'] },
 ];
 
 export const installCommands = [

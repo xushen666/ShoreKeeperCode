@@ -71,3 +71,14 @@ uv run python scripts/run_evals.py --mode deterministic
 - 入口命令为 `sk`（CLI 与 TUI 默认入口）、`sk-core`（常驻守护进程）和 `sk-tui`（Textual 工作台）。`sk-tui` 为主要交互界面，`sk` CLI 服务于批处理、运维排查与自动化流程。
 - 变更 `src/shorekeeper/core/bus/` 中的 Pydantic 契约模型后，必须重新执行 `uv run python scripts/gen_protocol_doc.py` 同步生成 `WIRE_PROTOCOL.md`。
 - 四层配置优先级：内建默认值 → `~/.shorekeeper/config.toml` → `.shorekeeper/config.toml` → `~/.shorekeeper/.env` → `.shorekeeper/.env` / `.env` → 系统环境变量（`SK_*`）。
+
+
+
+## 文档维护
+
+- 以当前源码和测试核对文档中的命令、配置和行为。命令示例注明执行目录、运行前提和预期结果，凭证统一使用占位符。
+- 修改安装、配置、命令或交互流程时，更新 `docs/guide/`。首次运行路径有变化时，同步 `README.md`。
+- 修改运行流程、数据或模块职责时，更新 `docs/architecture/`。修改工具、Skill、子 Agent 或 MCP 的扩展方式时，更新 `docs/development/`。
+- 修改 IPC 契约时，运行 `uv run python scripts/gen_protocol_doc.py` 生成 `WIRE_PROTOCOL.md`，再加 `--check` 校验。
+- 官网公开文档的正文以 `docs/` 为准。移动或重命名文档后，检查 GitHub 相对链接、站内路由和标题锚点。
+- 阶段设计、实际交付和验收记录写入对应的 `docs/stages/` 文档。

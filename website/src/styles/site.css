@@ -123,6 +123,8 @@ kbd { border: 1px solid var(--rule); border-radius: 4px; background: var(--surfa
 .prose > h3 { margin: 22px 0 10px; }
 .prose ul, .prose ol { padding-left: 1.45em; }
 .prose pre { margin: 15px 0; padding: 14px 16px; overflow: auto; border-radius: var(--radius-control); font-size: 14px; }
+.doc-diagram { margin-block: 16px; padding: 14px; overflow: auto; background: #f6f8fa; border-radius: var(--radius-control); }
+.doc-diagram svg { display: block; margin-inline: auto; height: auto; }
 .prose table { display: block; width: 100%; overflow-x: auto; border-collapse: collapse; margin: 14px 0; }
 .prose th, .prose td { padding: 10px 12px; border-bottom: 1px solid var(--rule); text-align: left; }
 

@@ -1,0 +1,32 @@
+---
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+import { documents } from '../../../documents.js';
+
+export function getStaticPaths() {
+  return documents.map(({ section, slug, document }) => ({
+    params: { section, slug },
+    props: { document },
+  }));
+}
+
+const { Content, frontmatter, getHeadings } = Astro.props.document;
+const headings = getHeadings().filter(({ depth }) => depth === 2);
+---
+<DocsLayout title={frontmatter.title} description={frontmatter.description} headings={headings} documentHeading>
+  <div class="prose"><Content /></div>
+</DocsLayout>
+<script>
+  const sources = Array.from(document.querySelectorAll('pre[data-mermaid-source]'));
+  if (sources.length) {
+    const { default: mermaid } = await import('mermaid');
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
+    const diagrams = sources.map((source) => {
+      const diagram = document.createElement('div');
+      diagram.className = 'doc-diagram';
+      diagram.textContent = source.textContent;
+      source.replaceWith(diagram);
+      return diagram;
+    });
+    await mermaid.run({ nodes: diagrams });
+  }
+</script>

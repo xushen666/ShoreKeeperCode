@@ -1,6 +1,6 @@
-# ShoreKeeperCode Operations Runbook
+# ShoreKeeperCode 运维手册
 
-Production operations, fault diagnosis, timeouts, and security policy management for `sk` / `sk-core`.
+安装和第一次运行见 [用户指南](docs/guide/README.md)。这里按实际运行顺序核对守护进程、诊断记录、工具审批和容器。已全局安装时直接用 `sk`，在源代码仓库根目录也可以用 `uv run sk`。
 
 ## 1. Daemon Lifecycle & Health Checks
 
@@ -43,7 +43,7 @@ sk trace <run_id> --raw | jq 'select(.fault_layer != null)'
 
 ## 3. Memory Authorization, Subagents & Timeouts
 
-- **Default Memory Authorization**: All sessions automatically enable `personal` memory + important memory preloading; project-bound sessions also enable `project` memory automatically. Users can toggle scopes at any time in `/knowledge`.
+- **记忆授权**。建立记录时可采用默认范围，已有授权按会话、项目和模型接收端检查。从 `/knowledge` 查看或调整。Dreaming 由项目另行启用。 [授权和审核](docs/guide/sessions-and-knowledge.md)
 - **Unbounded Cost for Long Tasks**: No artificial USD or total-token hard caps interrupt long-running tasks. Token usage and estimated USD cost remain tracked passively in `LlmUsageEvent`, `RunFinishedEvent`, TUI telemetry, and `sk trace --summary`.
 - **Optional Run Timeout**: `agent.run_timeout_s` (`SK_RUN_TIMEOUT_S`, default `0` = unlimited) can be set to enforce a wall-clock timeout via `asyncio.timeout` (failing cleanly with `reason="run_timeout"`), alongside `llm.timeout_s` (`90s`) for per-request HTTP calls.
 - **No Duplicate Subagent Retries**: Exhausted child runs (`exceeded_max_steps`) return `error_type="deterministic_error"` so `invoke_tool` never re-runs the full subagent tree repeatedly.
@@ -57,7 +57,7 @@ sk trace <run_id> --raw | jq 'select(.fault_layer != null)'
 
 ## 5. Logging & Secret Hygiene
 
-Set `SK_LOG_FORMAT=json` (default in Docker and `sk init`) to emit machine-parseable single-line JSON logs with `httpx` and SDK transport debug logs silenced. In private/personal-memory runs, prompts and secrets are isolated from persistent trace payloads (`trace.include_llm_payload = false` overrides).
+在解析日志的环境将 `SK_LOG_FORMAT` 设为 `json`。这会使日志按单行 JSON 输出。当前 Trace 可保存模型请求与响应内容。排障时仅需用量和耗时，可以在启动守护进程前设置 `SK_TRACE_INCLUDE_LLM_PAYLOAD=0`，或在 TOML 中将 `trace.include_llm_payload` 设为 `false`。IPC、事件和本地会话记录各自保留。需要分享诊断材料时先核对记录内容并脱敏。 [Trace 与运行记录](docs/architecture/observability.md)
 
 ## 6. Docker Operations
 

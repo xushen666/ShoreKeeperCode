@@ -2,20 +2,26 @@
 import BaseLayout from './BaseLayout.astro';
 import { projectName, siteHref, topics } from '../site.js';
 
-const { title, description, slug, headings = [] } = Astro.props;
+const { title, description, slug, headings = [], documentHeading = false } = Astro.props;
 ---
 <BaseLayout title={`${title} · ${projectName}`} description={description}>
   <div class="shell doc-layout">
     <nav class="doc-nav" aria-label="技术文档专题">
-      <a href={siteHref('/docs/')} aria-current={!slug ? 'page' : undefined}>技术文档</a>
+      <a href={siteHref('/docs/')} aria-current={!slug && !documentHeading ? 'page' : undefined}>技术文档</a>
       {topics.map((topic) => (
         <a href={siteHref(`/docs/${topic.slug}/`)} aria-current={slug === topic.slug ? 'page' : undefined}>{topic.title}</a>
       ))}
+      {documentHeading && headings.length > 0 && (
+        <div class="page-contents">
+          <h2>本页目录</h2>
+          <ul>{headings.map((heading) => <li><a href={`#${heading.slug}`}>{heading.text}</a></li>)}</ul>
+        </div>
+      )}
     </nav>
     <article class="reading-main">
-      <h1>{title}</h1>
-      <p class="lede">{description}</p>
-      {headings.length > 0 && (
+      {!documentHeading && <h1>{title}</h1>}
+      {!documentHeading && <p class="lede">{description}</p>}
+      {!documentHeading && headings.length > 0 && (
         <nav class="page-contents" aria-label="页内目录">
           <ul>{headings.map((heading) => <li><a href={`#${heading.slug}`}>{heading.text}</a></li>)}</ul>
         </nav>
