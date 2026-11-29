@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="zh-CN"> <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="检查 sk-core 的状态与日志，根据运行标识定位 Trace 中的故障。"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f7fa"><title>架构与排障 · ShoreKeeperCode</title><link rel="canonical" href="https://xushen666.github.io/ShoreKeeperCode/docs/operations/"><meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:site_name" content="ShoreKeeperCode"><meta property="og:title" content="架构与排障 · ShoreKeeperCode"><meta property="og:description" content="检查 sk-core 的状态与日志，根据运行标识定位 Trace 中的故障。"><meta property="og:url" content="https://xushen666.github.io/ShoreKeeperCode/docs/operations/"><link rel="icon" type="image/png" href="/ShoreKeeperCode/_astro/shorekeeper.BXH9p3-f_Z1QOAGE.png"><script>
+  (() => {
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    root.dataset.theme = systemTheme.matches ? 'dark' : 'light';
+
+    const theme = window.localStorage.getItem('shorekeeper-site-theme');
+    if (theme === 'light' || theme === 'dark') {
+      root.dataset.theme = theme;
+      root.dataset.themePreference = theme;
+    }
+  })();
+</script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.BfqsZq0N.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/" aria-current="page">架构与排障</a> </nav> <article class="reading-main"> <h1>架构与排障</h1> <p class="lede">检查 sk-core 的状态与日志，根据运行标识定位 Trace 中的故障。</p> <nav class="page-contents" aria-label="页内目录"> <ul><li><a href="#检查守护进程">检查守护进程</a></li><li><a href="#查询一次运行的-trace">查询一次运行的 Trace</a></li><li><a href="#按故障层排查">按故障层排查</a></li><li><a href="#使用-docker-compose">使用 Docker Compose</a></li></ul> </nav>  <div class="prose"><h2 id="检查守护进程">检查守护进程</h2>
+<p><code>sk</code> 和 <code>sk-tui</code> 是终端入口，<code>sk-core</code> 管理会话、模型调用和工具执行，并向终端返回运行事件。开发环境可用下列命令检查默认地址 <code>127.0.0.1:7437</code> 上的守护进程。<code>core status</code> 检查 TCP 端口，<code>ping</code> 检查 JSON-RPC 请求和响应。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/RUNBOOK.md">运维手册</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/WIRE_PROTOCOL.md">协议文档</a></p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="sh"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> core</span><span style="color:#9ECBFF"> status</span></span>
+<span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> ping</span></span></code></pre>
+<p>需要手动管理进程时，运行 <code>uv run sk core start</code> 或 <code>uv run sk core stop</code>。若启动失败，查看 <code>~/.shorekeeper/logs/daemon-boot.log</code>。进程日志默认在 <code>~/.shorekeeper/logs/core.log</code>，可用 <code>SK_LOG_FORMAT=json</code> 启用结构化日志。</p>
+<h2 id="查询一次运行的-trace">查询一次运行的 Trace</h2>
+<p>从 <code>sk run</code> 的 <code>[run]</code> 行取得完整运行标识，将命令里的 <code>RUN_ID</code> 替换为该标识。<code>--summary</code> 查看首个故障层、耗时、Token 与估算费用。<code>--layer llm</code> 查看模型请求和响应记录，<code>--raw</code> 输出 NDJSON。需要实时观察新记录时使用 <code>--follow</code>。</p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="sh"><code><span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> trace</span><span style="color:#9ECBFF"> RUN_ID</span><span style="color:#79B8FF"> --summary</span></span>
+<span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> trace</span><span style="color:#9ECBFF"> RUN_ID</span><span style="color:#79B8FF"> --layer</span><span style="color:#9ECBFF"> llm</span></span>
+<span class="line"><span style="color:#B392F0">uv</span><span style="color:#9ECBFF"> run</span><span style="color:#9ECBFF"> sk</span><span style="color:#9ECBFF"> trace</span><span style="color:#79B8FF"> --follow</span></span></code></pre>
+<p>Trace 默认保存在 <code>~/.shorekeeper/traces/daemon.jsonl</code>。可将 <code>[trace].include_llm_payload</code> 设置为 <code>false</code>，让模型 Trace 记录仅保留摘要。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/cli/commands/trace.py">Trace 命令源码</a></p>
+<h2 id="按故障层排查">按故障层排查</h2>
+<table>
+<thead>
+<tr>
+<th><code>fault_layer</code></th>
+<th>首先检查</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>prompt</code></td>
+<td>打开该运行的上下文，确认触发了哪项输入防护。</td>
+</tr>
+<tr>
+<td><code>retrieval</code></td>
+<td>检查资料是否已导入、当前会话是否有读取授权，以及索引或向量后端的报错。</td>
+</tr>
+<tr>
+<td><code>tool</code></td>
+<td>核对工具参数、目录边界、审批决定与工具失败原因。</td>
+</tr>
+<tr>
+<td><code>model</code></td>
+<td>检查模型名、端点和凭证，再查看错误是否与请求超时或运行步数有关。</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>检查是否有同一会话中的任务正在运行，或写入操作使用了过期修订。</td>
+</tr>
+</tbody>
+</table>
+<p>故障层来自 Trace 对事件与错误类型的归类，可结合日志中的具体错误定位问题。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/trace/record.py">归类源码</a> · <a href="../knowledge/">记忆与知识库</a> · <a href="../models/">模型与配置</a></p>
+<h2 id="使用-docker-compose">使用 Docker Compose</h2>
+<p>在仓库根目录按 <code>.env.example</code> 配置本机 <code>.env</code>。Compose 提供 <code>sk-core</code> 与 <code>sk-cli</code> 服务，适合启动守护进程并查看其日志。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/docker-compose.yml">Compose 配置</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/RUNBOOK.md">运维手册</a></p>
+<pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="sh"><code><span class="line"><span style="color:#B392F0">docker</span><span style="color:#9ECBFF"> compose</span><span style="color:#9ECBFF"> up</span><span style="color:#79B8FF"> -d</span><span style="color:#9ECBFF"> sk-core</span></span>
+<span class="line"><span style="color:#B392F0">docker</span><span style="color:#9ECBFF"> compose</span><span style="color:#9ECBFF"> logs</span><span style="color:#79B8FF"> -f</span><span style="color:#9ECBFF"> sk-core</span></span></code></pre></div>  </article> </div> </main> <footer class="site-footer"> <div class="shell footer-inner"> <span><strong>ShoreKeeperCode</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span> <nav aria-label="项目资源"> <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a> <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a> <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a> </nav> </div> </footer> <script type="module">const c=document.documentElement,m=document.querySelector("#theme-toggle"),g=document.querySelector('meta[name="theme-color"]'),f=window.matchMedia("(prefers-color-scheme: dark)");function u(t){c.dataset.theme=t,g.content=getComputedStyle(c).getPropertyValue("--paper").trim(),m.setAttribute("aria-pressed",String(t==="dark")),m.title=t==="dark"?"切换到浅色模式":"切换到深色模式"}u(c.dataset.themePreference??(f.matches?"dark":"light"));m.addEventListener("click",()=>{const t=c.dataset.theme==="dark"?"light":"dark";window.localStorage.setItem("shorekeeper-site-theme",t),c.dataset.themePreference=t,u(t)});f.addEventListener("change",t=>{c.dataset.themePreference||u(t.matches?"dark":"light")});const n=document.querySelector("#site-nav"),s=document.querySelector("#menu-button"),k=window.matchMedia("(max-width: 700px)");function r(t){n.toggleAttribute("data-open",t),s.setAttribute("aria-expanded",String(t))}s.addEventListener("click",()=>{const t=!n.hasAttribute("data-open");r(t),t&&n.querySelector("a").focus()});document.addEventListener("focusin",t=>{n.hasAttribute("data-open")&&t.target!==s&&!n.contains(t.target)&&r(!1)});document.addEventListener("keydown",t=>{t.key==="Escape"&&n.hasAttribute("data-open")&&(r(!1),s.focus())});n.addEventListener("click",t=>{t.target.closest("a")&&r(!1)});k.addEventListener("change",t=>{t.matches||r(!1)});const i=document.querySelector("#motion-button");if(i){let a=function(e){o=e,i.textContent=e?"暂停动图":"播放动图";for(const{image:l,still:p,animation:y}of d){const h=e?y:p;l.getAttribute("src")!==h&&(l.src=h)}};var E=a;const t=window.matchMedia("(prefers-reduced-motion: reduce)"),d=Array.from(document.querySelectorAll("[data-motion-src]"),e=>({image:e,still:e.getAttribute("src"),animation:e.dataset.motionSrc}));let o;a(!t.matches),i.addEventListener("click",()=>a(!o)),t.addEventListener("change",e=>a(!e.matches))}for(const t of document.querySelectorAll("[data-copy]")){const d=document.getElementById(t.dataset.copy),o=t.parentElement.querySelector("[data-copy-status]");t.addEventListener("click",async()=>{const a=d.textContent.trim();o.textContent="";try{await navigator.clipboard.writeText(a)}catch{o.textContent="复制失败，请选中命令后复制。";return}o.textContent="已复制"})}</script> </body> </html>

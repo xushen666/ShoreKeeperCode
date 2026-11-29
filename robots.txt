@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://xushen666.github.io/ShoreKeeperCode/sitemap-index.xml
