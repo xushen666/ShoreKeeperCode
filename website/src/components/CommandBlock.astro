@@ -1,0 +1,19 @@
+---
+const { id, command, inline = false, label = '终端', buttonLabel = '复制命令' } = Astro.props;
+---
+{inline ? (
+  <div class="inline-command" aria-label={label}>
+    <code id={id}>{command}</code>
+    <span data-copy-status role="status"></span>
+    <button type="button" data-copy={id} aria-label={buttonLabel}>复制</button>
+  </div>
+) : (
+  <div class="command">
+    <div class="command-toolbar">
+      <span>{label}</span>
+      <span data-copy-status role="status"></span>
+      <button type="button" data-copy={id}>复制命令</button>
+    </div>
+    <pre id={id} tabindex="0" aria-label={label}><code>{command}</code></pre>
+  </div>
+)}

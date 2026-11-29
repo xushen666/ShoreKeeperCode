@@ -1,0 +1,46 @@
+---
+import { getImage } from 'astro:assets';
+import SiteHeader from '../components/SiteHeader.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import ThemeInit from '../components/ThemeInit.astro';
+import favicon from '../../../src/shorekeeper/tui/assets/shorekeeper.png';
+import { projectName } from '../site.js';
+import '../styles/site.css';
+
+const { title, description, notFound = false } = Astro.props;
+const icon = await getImage({ src: favicon, width: 48, height: 48, format: 'png' });
+const canonical = Astro.site && !notFound ? new URL(Astro.url.pathname, Astro.site).href : undefined;
+---
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f3f7fa" />
+    <title>{title}</title>
+    {canonical ? (
+      <>
+        <link rel="canonical" href={canonical} />
+        <meta property="og:type" content="website" />
+        <meta property="og:locale" content="zh_CN" />
+        <meta property="og:site_name" content={projectName} />
+        <meta property="og:title" content={title} />
+        <meta property="og:description" content={description} />
+        <meta property="og:url" content={canonical} />
+      </>
+    ) : <meta name="robots" content="noindex" />}
+    <link rel="icon" type="image/png" href={icon.src} />
+    <ThemeInit />
+  </head>
+  <body>
+    <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a>
+    <SiteHeader path={Astro.url.pathname} />
+    <main id="main" tabindex="-1"><slot /></main>
+    <SiteFooter />
+    <script>
+      import '../scripts/site.js';
+    </script>
+  </body>
+</html>

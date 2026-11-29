@@ -1,0 +1,57 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import CommandBlock from '../components/CommandBlock.astro';
+import { features, installCommands, projectName, siteHref, topics } from '../site.js';
+import portraitStill from '../../../docs/design/prototypes/assets/shorekeeper-still.png';
+import portraitMotion from '../../../docs/design/prototypes/assets/shorekeeper-idle.gif';
+import runtimeStill from '../../../docs/design/prototypes/s14/assets/runtime-still.png';
+import runtimeMotion from '../../../docs/design/prototypes/s14/assets/runtime.gif';
+
+const description = 'ShoreKeeperCode 是在终端里工作的开源编程 Agent，支持工具审批、项目记忆和可追溯资料来源。';
+---
+<BaseLayout title={`${projectName} · 开源终端编程 Agent`} description={description}>
+  <div class="shell">
+    <section class="hero" aria-labelledby="product-title">
+      <div class="hero-copy">
+        <div class="product-identity">
+          <div class="hero-portrait">
+            <img src={portraitStill.src} data-motion-src={portraitMotion.src} width={portraitStill.width} height={portraitStill.height} alt="守岸人像素角色" />
+          </div>
+          <h1 id="product-title">ShoreKeeper<span>Code</span></h1>
+        </div>
+        <p class="hero-lead">在终端里工作的<strong>开源编程 Agent</strong></p>
+        <p class="hero-description">读懂项目、审批代码变更，在后续会话中找回项目决定和资料来源。</p>
+        <div class="actions">
+          <a class="button primary" href={siteHref('/quickstart/')}>快速开始</a>
+          <a class="button secondary" href={siteHref('/docs/')}>技术文档</a>
+        </div>
+        <div class="hero-install">
+          <p>克隆仓库后，在源码目录安装</p>
+          <CommandBlock id="hero-install-command" command={installCommands[2]} inline label="源码目录安装命令" buttonLabel="复制首页安装命令" />
+        </div>
+      </div>
+      <figure class="runtime-figure" aria-labelledby="runtime-title" aria-describedby="runtime-caption">
+        <div class="runtime-window">
+          <div class="runtime-bar">
+            <div class="runtime-label" id="runtime-title"><span aria-hidden="true"></span><code>sk</code><span>终端工作台</span></div>
+            <button class="motion-button" id="motion-button" type="button">播放动图</button>
+          </div>
+          <img class="runtime-image" src={runtimeStill.src} data-motion-src={runtimeMotion.src} width={runtimeStill.width} height={runtimeStill.height} fetchpriority="high" alt="ShoreKeeperCode 终端工作台的运行画面" />
+        </div>
+        <figcaption id="runtime-caption"><span>运行实录 · 登记项目、创建会话、导入并查看 README</span><a href={runtimeMotion.src}>查看原尺寸动图</a></figcaption>
+      </figure>
+    </section>
+    <section class="capabilities" aria-label="已交付功能">
+      <div class="feature-grid">
+        {features.map((feature) => (
+          <a href={siteHref(`/docs/${feature.topic}/`)} class="feature-card">
+            <span class="stage">{feature.stage}</span>
+            <h2>{feature.title}</h2>
+            <p>{feature.text}</p>
+            <span class="feature-link">{topics.find((topic) => topic.slug === feature.topic)?.title}</span>
+          </a>
+        ))}
+      </div>
+    </section>
+  </div>
+</BaseLayout>

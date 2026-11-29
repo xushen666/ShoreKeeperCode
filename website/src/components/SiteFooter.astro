@@ -1,0 +1,13 @@
+---
+import { projectName, repository } from '../site.js';
+---
+<footer class="site-footer">
+  <div class="shell footer-inner">
+    <span><strong>{projectName}</strong><small>基于程序员Carl 的 KamaClaude 项目</small></span>
+    <nav aria-label="项目资源">
+      <a href={`${repository}/blob/main/LICENSE`}>MIT 许可</a>
+      <a href={`${repository}#9-致谢与开源协议说明`}>致谢</a>
+      <a href={`${repository}/issues`}>反馈问题</a>
+    </nav>
+  </div>
+</footer>

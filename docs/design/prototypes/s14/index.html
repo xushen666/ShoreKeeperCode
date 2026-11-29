@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>ShoreKeeperCode · 官网原型</title>
+  <link rel="icon" type="image/png" href="../../../../src/shorekeeper/tui/assets/shorekeeper.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="prototype.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#home" data-route="home"><span>ShoreKeeper</span><span>Code</span></a>
+      <div class="header-actions">
+        <nav id="site-nav" aria-label="主导航">
+          <a href="#quickstart" data-route="quickstart">快速开始</a>
+          <a href="#docs" data-route="docs">技术文档</a>
+          <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a>
+        </nav>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"><span class="theme-symbol" aria-hidden="true"></span></button>
+        <button class="menu-button" id="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button>
+      </div>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section id="home" data-view>
+      <div class="shell">
+        <section class="hero" aria-labelledby="product-title">
+          <div class="hero-copy">
+            <div class="product-identity">
+              <div class="hero-portrait"><img src="../assets/shorekeeper-still.png" data-motion-src="../assets/shorekeeper-idle.gif" width="362" height="362" alt="守岸人像素角色"></div>
+              <h1 id="product-title" data-page-title tabindex="-1">ShoreKeeper<span>Code</span></h1>
+            </div>
+            <p class="hero-lead">在终端里工作的<strong>开源编程 Agent</strong></p>
+            <p class="hero-description">读懂项目、审批代码变更，在后续会话中找回项目决定和资料来源。</p>
+            <div class="actions">
+              <a class="button primary" href="#quickstart">快速开始</a>
+              <a class="button secondary" href="#docs">技术文档</a>
+            </div>
+            <div class="hero-install">
+              <p id="hero-install-label">克隆仓库后，在源码目录安装</p>
+              <div class="inline-command" aria-labelledby="hero-install-label">
+                <code id="hero-install-command">uv sync</code>
+                <span data-copy-status role="status"></span>
+                <button type="button" data-copy="hero-install-command" aria-label="复制首页安装命令">复制</button>
+              </div>
+            </div>
+          </div>
+          <figure class="runtime-figure" aria-labelledby="runtime-title">
+            <div class="runtime-window">
+              <div class="runtime-bar">
+                <div class="runtime-label" id="runtime-title"><span aria-hidden="true"></span><code>sk</code><span>终端工作台</span></div>
+                <button class="motion-button" id="motion-button" type="button">暂停动图</button>
+              </div>
+              <img class="runtime-image" src="assets/runtime-still.png" data-motion-src="assets/runtime.gif" width="1299" height="856" alt="ShoreKeeperCode 实际运行录制，展示终端工作台、项目会话和资料导入">
+            </div>
+            <figcaption><span>当前版本实录</span><a href="assets/runtime.gif" target="_blank" rel="noopener">打开原尺寸动图</a></figcaption>
+          </figure>
+        </section>
+        <section class="capabilities" aria-label="已交付功能">
+          <div class="feature-grid">
+            <a href="#workbench" class="feature-card"><span class="stage">S8.6</span><h2>终端工作台</h2><p>切换项目和会话，在终端查看对话、任务和工具动作。</p><span class="feature-link">工作台与命令</span></a>
+            <a href="#knowledge" class="feature-card"><span class="stage">S8.5</span><h2>记忆与证据</h2><p>在授权范围内检索过往会话和导入资料，打开可用引用来源。</p><span class="feature-link">记忆与知识库</span></a>
+            <a href="#tools" class="feature-card"><span class="stage">S13</span><h2>工具审批</h2><p>审阅待写入内容后决定是否允许。单次 CLI 任务可设为只读。</p><span class="feature-link">工具与权限</span></a>
+            <a href="#models" class="feature-card"><span class="stage">S13</span><h2>双协议模型</h2><p>支持 Anthropic 原生与 OpenAI 兼容端点，按需配置模型。</p><span class="feature-link">模型与配置</span></a>
+          </div>
+        </section>
+      </div>
+    </section>
+    <section id="quickstart" data-view hidden>
+      <div class="shell reader">
+        <div class="reading-main">
+          <h1 data-page-title tabindex="-1">快速开始</h1>
+          <p class="lede">从源码安装，在终端里完成第一次代码阅读任务。</p>
+          <section class="guide-section">
+            <h2>准备环境</h2>
+            <p>需要 <code>uv</code>、Python 3.12 或 3.13，以及可用的模型端点。配置向导会询问协议、模型名、服务地址与所需凭证。</p>
+            <a href="#models">查看模型与配置</a>
+          </section>
+          <section class="guide-section">
+            <h2>安装并打开工作台</h2>
+            <p>在终端依次执行。<code>sk init</code> 完成后，用最后一条命令启动工作台。</p>
+            <div class="command">
+              <div class="command-toolbar"><span>终端</span><span data-copy-status role="status"></span><button type="button" data-copy="install-command">复制命令</button></div>
+              <pre id="install-command"><code>git clone https://github.com/xushen666/ShoreKeeperCode.git
+cd ShoreKeeperCode
+uv sync
+uv run sk init
+uv run sk</code></pre>
+            </div>
+          </section>
+          <section class="guide-section">
+            <h2>完成第一次任务</h2>
+            <p>在工作台按 <kbd>Ctrl</kbd> + <kbd>P</kbd> 选择或登记仓库，确认当前会话已绑定工作区，再发送下面这项任务。</p>
+            <blockquote>只读取 README.md 和 pyproject.toml，说明项目的命令入口并列出对应文件。</blockquote>
+            <p>在回复中查看文件路径，在工具记录中核对读取过的文件。</p>
+          </section>
+          <section class="guide-section">
+            <h2>遇到启动问题</h2>
+            <p>用 <code>uv run sk ping</code> 检查守护进程连接。模型请求失败时，检查协议、端点与模型名。</p>
+            <div class="inline-links"><a href="#operations">架构与排障</a><a href="#models">模型与配置</a></div>
+          </section>
+        </div>
+        <aside class="quick-aside" aria-label="接下来可阅读"><h2>接下来</h2><a href="#workbench">工作台与命令</a><a href="#tools">工具与权限</a></aside>
+      </div>
+    </section>
+    <section id="docs" data-view hidden>
+      <div class="shell doc-layout">
+        <nav class="doc-nav" aria-label="技术文档专题">
+          <a href="#docs" data-topic-link>技术文档</a>
+          <a href="#workbench" data-topic-link>工作台与命令</a>
+          <a href="#models" data-topic-link>模型与配置</a>
+          <a href="#knowledge" data-topic-link>记忆与知识库</a>
+          <a href="#tools" data-topic-link>工具与权限</a>
+          <a href="#operations" data-topic-link>架构与排障</a>
+        </nav>
+        <div class="reading-main">
+          <article id="docs-index" data-topic>
+            <h1 data-page-title tabindex="-1">技术文档</h1>
+            <p class="lede">按任务选择专题，了解 ShoreKeeperCode 的用法和运行边界。</p>
+            <ul class="topic-list">
+              <li><a href="#workbench">工作台与命令</a><p>选择工作区、恢复会话，了解交互和单次运行入口。</p></li>
+              <li><a href="#models">模型与配置</a><p>选择协议、服务端点与模型，了解配置范围。</p></li>
+              <li><a href="#knowledge">记忆与知识库</a><p>管理访问范围，导入内容并查看来源。</p></li>
+              <li><a href="#tools">工具与权限</a><p>确认哪些操作需要审批，以及怎样运行只读任务。</p></li>
+              <li><a href="#operations">架构与排障</a><p>检查后台连接并定位运行失败。</p></li>
+            </ul>
+          </article>
+          <article id="workbench" data-topic hidden>
+            <h1 data-page-title tabindex="-1">工作台与命令</h1>
+            <p class="lede"><code>sk</code> 打开 Textual 工作台，适合在同一工作区查看对话、工具动作和审批。</p>
+            <section class="guide-section"><h2>项目和会话</h2><p>按 <kbd>Ctrl</kbd> + <kbd>P</kbd> 选择或登记项目，用 <code>/resume</code> 查看历史会话。</p></section>
+            <section class="guide-section"><h2>在命令行中使用</h2><p><code>sk chat</code> 用于多轮对话，<code>sk run</code> 执行单次任务。脚本与 CI 的审批模式见工具与权限。</p><a href="#tools">工具与权限</a></section>
+          </article>
+          <article id="models" data-topic hidden>
+            <h1 data-page-title tabindex="-1">模型与配置</h1>
+            <p class="lede">项目支持 Anthropic 原生协议和 OpenAI 兼容协议。</p>
+            <section class="guide-section"><h2>选择配置范围</h2><p><code>sk init</code> 保存用户配置。<code>sk init --local</code> 保存项目配置。凭证在本地向导或环境变量中设置。</p></section>
+            <section class="guide-section"><h2>核对连接</h2><p>确保协议、模型名和服务地址匹配。完成后运行一次任务来确认模型服务可用。</p><a href="#quickstart">返回快速开始</a></section>
+          </article>
+          <article id="knowledge" data-topic hidden>
+            <h1 data-page-title tabindex="-1">记忆与知识库</h1>
+            <p class="lede">在 <code>/knowledge</code> 查看个人与项目范围，管理读取授权与导入的资料。</p>
+            <section class="guide-section"><h2>管理可读取的内容</h2><p>首次使用默认开启个人记忆读取授权。绑定工作区后可读取项目范围。已授权内容可能交给配置的模型处理。</p></section>
+            <section class="guide-section"><h2>查阅来源</h2><p>可导入 Markdown、TXT 和 PDF。需要引用且存在有效证据时，运行会校验引用，工作台可打开可用来源。</p></section>
+          </article>
+          <article id="tools" data-topic hidden>
+            <h1 data-page-title tabindex="-1">工具与权限</h1>
+            <p class="lede">工具可定位、读取和修改代码。需要审批的操作会等待用户决定。</p>
+            <section class="guide-section"><h2>单次任务的审批模式</h2><p><code>deny</code> 是默认模式，拒绝需要临时确认的操作。<code>read-only</code> 限制为允许的只读工具。<code>interactive</code> 可在终端交互审批。</p></section>
+            <section class="guide-section"><h2>扩展工具</h2><p>可用 Skills、子 Agent 和 MCP 扩展任务。Web 搜索与浏览器工具需要配置对应的 MCP 服务。</p></section>
+          </article>
+          <article id="operations" data-topic hidden>
+            <h1 data-page-title tabindex="-1">架构与排障</h1>
+            <p class="lede">终端客户端通过本机连接与 <code>sk-core</code> 守护进程通信。</p>
+            <section class="guide-section"><h2>先确认后台连接</h2><p><code>sk core status</code> 查询进程状态，<code>sk ping</code> 核对协议连通性。</p></section>
+            <section class="guide-section"><h2>定位一次失败</h2><p>用运行标识执行 <code>sk trace &lt;run_id&gt; --summary</code>，查看故障层、耗时和估算用量。</p><a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/RUNBOOK.md">查看仓库运维手册</a></section>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <span><strong>ShoreKeeperCode</strong><small>官网交互原型</small></span>
+      <nav aria-label="项目资源">
+        <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/LICENSE">MIT 许可</a>
+        <a href="https://github.com/xushen666/ShoreKeeperCode#9-致谢与开源协议说明">致谢</a>
+        <a href="https://github.com/xushen666/ShoreKeeperCode/issues">反馈问题</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
