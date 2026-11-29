@@ -13,7 +13,7 @@
 </script><link rel="stylesheet" href="/ShoreKeeperCode/_astro/_slug_.BfqsZq0N.css"></head> <body> <a class="skip-link" id="skip-link" href="#main">跳到主要内容</a> <header class="site-header"> <div class="shell header-inner"> <a class="brand" href="/ShoreKeeperCode/"><span>ShoreKeeper</span><span>Code</span></a> <div class="header-actions"> <nav id="site-nav" aria-label="主导航"> <a href="/ShoreKeeperCode/quickstart/">快速开始</a> <a href="/ShoreKeeperCode/docs/" aria-current="location">技术文档</a> <a class="github-link" href="https://github.com/xushen666/ShoreKeeperCode">GitHub</a> </nav> <button id="theme-toggle" class="theme-toggle" type="button" aria-label="深色模式" aria-pressed="false" title="切换到深色模式"> <span class="theme-symbol" aria-hidden="true"></span> </button> <button id="menu-button" class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false">菜单</button> </div> </div> </header> <main id="main" tabindex="-1"> <div class="shell doc-layout"> <nav class="doc-nav" aria-label="技术文档专题"> <a href="/ShoreKeeperCode/docs/">技术文档</a> <a href="/ShoreKeeperCode/docs/workbench/">工作台与命令</a><a href="/ShoreKeeperCode/docs/models/">模型与配置</a><a href="/ShoreKeeperCode/docs/knowledge/">记忆与知识库</a><a href="/ShoreKeeperCode/docs/tools/" aria-current="page">工具与权限</a><a href="/ShoreKeeperCode/docs/operations/">架构与排障</a> </nav> <article class="reading-main"> <h1>工具与权限</h1> <p class="lede">查看内置工具和人工审批规则，选择 CLI 审批模式并配置 MCP 扩展。</p> <nav class="page-contents" aria-label="页内目录"> <ul><li><a href="#使用工具浏览项目">使用工具浏览项目</a></li><li><a href="#理解拦截和人工审批">理解拦截和人工审批</a></li><li><a href="#为单次任务选择审批模式">为单次任务选择审批模式</a></li><li><a href="#扩展-skills子-agent-和-mcp">扩展 Skills、子 Agent 和 MCP</a></li></ul> </nav>  <div class="prose"><h2 id="使用工具浏览项目">使用工具浏览项目</h2>
 <p>内置工具可以读取文件、列出目录、搜索文本、尝试写入文件或执行命令。<code>read_file</code>、<code>list_dir</code>、<code>glob_files</code> 和 <code>grep_search</code> 适合查看代码结构。<code>bash</code> 使用本地子进程执行，隔离边界取决于运行环境，项目自身在工具层应用权限校验。 <a href="https://github.com/xushen666/ShoreKeeperCode/tree/main/src/shorekeeper/core/tools/builtin">内置工具源码</a></p>
 <h2 id="理解拦截和人工审批">理解拦截和人工审批</h2>
-<p>权限规则先检查操作参数。内置硬拒绝会拦截访问 <code>.env</code>、私钥等凭证文件的操作，也会拦截命中明确禁止规则的 Shell 命令。配置要求强制审批的 MCP 写工具与越过目录边界的操作会按权限模式处理，常规放行记录无法跳过强制审批。工作台会显示待审批的工具及其参数。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/permissions/manager.py">权限管理源码</a> · <a href="../workbench/">工作台与命令</a></p>
+<p>权限规则先检查操作参数。内置硬拒绝会拦截访问 <code>.env</code>、私钥等凭证文件的操作，也会拦截命中明确禁止规则的 Shell 命令。配置为强制审批的 MCP 写工具，以及命中目录外规则的 Bash 命令，都按权限模式处理。常规放行记录无法跳过强制审批。工作台会显示待审批的工具及其参数。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/permissions/manager.py">权限管理源码</a> · <a href="../workbench/">工作台与命令</a></p>
 <h2 id="为单次任务选择审批模式">为单次任务选择审批模式</h2>
 <table>
 <thead>
@@ -33,7 +33,7 @@
 </tr>
 <tr>
 <td><code>interactive</code></td>
-<td>在终端显示审批请求，可查看参数并作出决定。</td>
+<td>在终端显示当前运行的审批请求，可查看参数并作出决定。</td>
 </tr>
 </tbody>
 </table>

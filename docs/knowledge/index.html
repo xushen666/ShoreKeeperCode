@@ -18,7 +18,7 @@
 <li>打开「资料」，输入本机的 Markdown、TXT 或 PDF 文件路径并选择「导入」。</li>
 <li>输入关键词查找资料，或在「记忆」中选择「新增记忆」，保存事实、偏好、决定或经验。</li>
 </ol>
-<p>本机没有可用向量后端时，仍可使用 SQLite FTS5 词法检索。配置了可用的向量后端时，可以结合向量检索。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/knowledge.py">知识库界面源码</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/retrieval/hybrid.py">混合检索源码</a></p>
+<p>会话中的混合检索结合 SQLite FTS5 词法查询与向量查询。使用前需配置可用的 Embedding 后端。使用远程端点时，在本机设置 <code>SK_EMBEDDING_API_URL</code> 和 <code>SK_EMBEDDING_MODEL_NAME</code>，然后重启守护进程。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/tui/knowledge.py">知识库界面源码</a> · <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/retrieval/hybrid.py">混合检索源码</a></p>
 <h2 id="阅读回答中的来源">阅读回答中的来源</h2>
 <p>可以请工作台「根据我导入的资料解释配置方式，并给出来源」。在需要引用且检索到有效证据时，运行时会检查 <code>[E1]</code> 这类证据标识是否符合要求。回答下方的来源条目可打开引用片段，便于核对上下文和回答所据内容。 <a href="https://github.com/xushen666/ShoreKeeperCode/blob/main/src/shorekeeper/core/citation_verifier.py">引用核验源码</a></p>
 <h2 id="审核记忆建议">审核记忆建议</h2>
