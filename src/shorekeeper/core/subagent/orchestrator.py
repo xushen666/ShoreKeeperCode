@@ -181,17 +181,38 @@ class MultiAgentOrchestrator:
             if isinstance(parsed_exec, ExecutionOutput):
                 last_exec = parsed_exec
 
-            review_res = await self._spawn.invoke({
-                "description": f"审查产出 第{round_idx}轮",
-                "subagent_type": "reviewer",
-                "prompt": (
-                    "请独立核查实际文件与测试结果是否达成原始目标（不要轻信执行自述）。\n\n"
-                    f"## Execution Report\n{last_exec_text}"
-                ),
-                "original_goal": original_goal,
-                "stop_criteria": ["区分 blocking_issues 与 minor_suggestions"],
-            })
-            if review_res.is_error:
+            review_prompt = (
+                "请独立核查实际文件与测试结果是否达成原始目标（不要轻信执行自述）。\n\n"
+                f"## Execution Report\n{last_exec_text}"
+            )
+            review_obj = None
+            for attempt in range(2):
+                prompt = review_prompt
+                if attempt:
+                    prompt += "\n\n上次结果缺少有效结论。请返回包含 passed 布尔值的 JSON 对象。"
+                review_res = await self._spawn.invoke({
+                    "description": f"审查产出 第{round_idx}轮",
+                    "subagent_type": "reviewer",
+                    "prompt": prompt,
+                    "original_goal": original_goal,
+                    "stop_criteria": ["区分 blocking_issues 与 minor_suggestions"],
+                })
+                if review_res.is_error:
+                    return OrchestrationOutcome(
+                        status="failed",
+                        route=route,
+                        plan=plan_obj,
+                        execution=last_exec,
+                        reviews=reviews,
+                        review_rounds=round_idx,
+                        final_summary=review_res.content,
+                        reason="reviewer_failed",
+                    )
+                parsed_review = parse_structured_output("review", review_res.content)
+                if isinstance(parsed_review, ReviewOutput):
+                    review_obj = parsed_review
+                    break
+            if review_obj is None:
                 return OrchestrationOutcome(
                     status="failed",
                     route=route,
@@ -199,19 +220,9 @@ class MultiAgentOrchestrator:
                     execution=last_exec,
                     reviews=reviews,
                     review_rounds=round_idx,
-                    final_summary=review_res.content,
-                    reason="reviewer_failed",
+                    final_summary="两次审查均未返回有效结论，请人工复核。",
+                    reason="reviewer_invalid_output",
                 )
-            parsed_review = parse_structured_output("review", review_res.content)
-            review_obj = (
-                parsed_review
-                if isinstance(parsed_review, ReviewOutput)
-                else ReviewOutput(
-                    passed=True,
-                    checked_artifacts=[],
-                    minor_suggestions=[review_res.content],
-                )
-            )
             reviews.append(review_obj)
 
             if review_obj.passed:

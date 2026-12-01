@@ -8,7 +8,7 @@ build-backend = "hatchling.build" # 使用 Hatchling 作为构建后端
 # ---- 项目元数据与运行时依赖（PEP 621）----
 [project]
 name = "shorekeeper"
-version = "0.1.0"
+dynamic = ["version"]
 description = "ShoreKeeperCode: Local-first Coding & Personal AI Agent built with pure Python/asyncio (Daemon + Multiplexed IPC + 4-Layer Memory/RAG + Guarded Multi-Agent + Textual TUI)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -34,6 +34,7 @@ dependencies = [
     "openai>=1.50",        # OpenAI-compatible LLM SDK（OpenAI / DeepSeek / OpenRouter / Ollama）
     "textual>=0.75",       # 终端 UI 框架（sk / sk-tui）
     "httpx[socks]>=0.28.1",
+    "filelock>=3.16,<4",
     "chromadb>=1.0,<2",
     "markdown-it-py>=3,<5",
     "numpy>=1.26,<3",
@@ -54,6 +55,9 @@ sk-core = "shorekeeper.core.app:run"
 sk-tui = "shorekeeper.tui.__main__:main"
 
 # ---- Hatch：打 wheel 时从 src 布局收录包 ----
+[tool.hatch.version]
+path = "src/shorekeeper/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/shorekeeper"] # 源码在 src/shorekeeper
 

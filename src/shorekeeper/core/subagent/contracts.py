@@ -4,7 +4,7 @@ import json
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, StrictBool, ValidationError, model_validator
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
@@ -59,7 +59,7 @@ class ExecutionOutput(BaseModel):
 
 
 class ReviewOutput(BaseModel):
-    passed: bool = True
+    passed: StrictBool
     blocking_issues: list[str] = Field(default_factory=list)
     minor_suggestions: list[str] = Field(default_factory=list)
     checked_artifacts: list[str] = Field(default_factory=list)
@@ -68,6 +68,9 @@ class ReviewOutput(BaseModel):
     # 规范化评审结论：无致命问题时自动放行，防止无休止吹毛求疵
     @model_validator(mode="after")
     def _normalize_verdict(self) -> ReviewOutput:
+        if self.next_action == "escalate":
+            self.passed = False
+            return self
         if self.blocking_issues:
             self.passed = False
             if self.next_action == "approve":

@@ -26,7 +26,7 @@ Anthropic 服务使用 `anthropic`。OpenAI、DeepSeek 和支持模型工具调�
 
 ```dotenv
 SK_LLM_PROVIDER=openai_compatible
-SK_LLM_DEFAULT_MODEL=deepseek-chat
+SK_LLM_DEFAULT_MODEL=deepseek-flash
 SK_LLM_BASE_URL=https://api.deepseek.com/v1
 SK_LLM_API_KEY=YOUR_API_KEY
 ```

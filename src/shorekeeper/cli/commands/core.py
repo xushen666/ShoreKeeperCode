@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import json
 import os
 import signal
@@ -10,12 +11,19 @@ import sys
 import time
 from pathlib import Path
 
+from filelock import FileLock
+
 from shorekeeper.core.config import ShoreKeeperConfig
 
 
-# 返回守护进程 PID 文件路径（动态解析当前 HOME，兼容测试环境隔离）
-def _pid_file() -> Path:
-    return Path.home() / ".shorekeeper" / "sk-core.pid"
+# 按监听地址返回 PID 文件路径，并保留默认端口的旧路径
+def _pid_file(config: ShoreKeeperConfig) -> Path:
+    default = ShoreKeeperConfig()
+    name = "sk-core.pid"
+    if (config.host, config.port) != (default.host, default.port):
+        suffix = hashlib.sha256(f"{config.host}:{config.port}".encode()).hexdigest()
+        name = f"sk-core-{suffix}.pid"
+    return Path.home() / ".shorekeeper" / name
 
 
 # 尝试连接 daemon 端口以检测监听状态
@@ -51,8 +59,8 @@ def _is_pid_alive(pid: int) -> bool:
 
 
 # 读取 PID 文件并确认进程存活，进程已消失则删除过期 PID 文件
-def _running_pid() -> int | None:
-    pid_path = _pid_file()
+def _running_pid(config: ShoreKeeperConfig) -> int | None:
+    pid_path = _pid_file(config)
     if not pid_path.exists():
         return None
     try:
@@ -66,7 +74,7 @@ def _running_pid() -> int | None:
 
 
 # 以跨平台分离进程方式在后台启动 sk-core，把启动期输出写入 daemon-boot.log 并记录 PID 文件
-def _spawn_daemon_process() -> subprocess.Popen[bytes]:
+def _spawn_daemon_process(config: ShoreKeeperConfig) -> subprocess.Popen[bytes]:
     log_path = Path.home() / ".shorekeeper" / "logs" / "daemon-boot.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("ab") as log_file:
@@ -86,7 +94,7 @@ def _spawn_daemon_process() -> subprocess.Popen[bytes]:
                 stderr=log_file,
                 start_new_session=True,
             )
-    pid_path = _pid_file()
+    pid_path = _pid_file(config)
     pid_path.parent.mkdir(parents=True, exist_ok=True)
     pid_path.write_text(str(proc.pid), encoding="utf-8")
     return proc
@@ -105,23 +113,37 @@ async def ensure_daemon_running(
     except (ConnectionRefusedError, OSError):
         pass
 
-    if not quiet:
-        print(
-            f"[core] starting sk-core on {config.host}:{config.port}...",
-            file=sys.stderr,
-        )
-    proc = _spawn_daemon_process()
+    pid_path = _pid_file(config)
+    pid_path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(pid_path.with_suffix(".lock")), timeout=timeout_s):
+        pid = _running_pid(config)
+        proc = None
+        if pid is None:
+            if not quiet:
+                print(
+                    f"[core] starting sk-core on {config.host}:{config.port}...",
+                    file=sys.stderr,
+                )
+            proc = _spawn_daemon_process(config)
+            pid = proc.pid
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        rc = proc.poll()
-        if rc is not None:
-            raise RuntimeError(f"sk-core exited immediately with code {rc}")
+        if proc is not None:
+            rc = proc.poll()
+            if rc is not None:
+                raise RuntimeError(f"sk-core exited before listening with code {rc}")
+        elif not _is_pid_alive(pid):
+            raise RuntimeError(f"sk-core pid={pid} exited before listening")
         try:
             await _ping_check(config)
-            return True
+            return proc is not None
         except (ConnectionRefusedError, OSError):
             await asyncio.sleep(0.1)
-    raise RuntimeError(f"sk-core did not start listening within {timeout_s:.1f}s")
+    raise RuntimeError(
+        f"sk-core pid={pid} did not start listening within {timeout_s:.1f}s; "
+        "it may still be initializing. Run sk ping or check "
+        "~/.shorekeeper/logs/daemon-boot.log."
+    )
 
 
 # 通过单次有界 JSON-RPC 发送 core.shutdown 并等待端口释放，失败或超时返回 False
@@ -199,23 +221,24 @@ def cmd_core_start(config: ShoreKeeperConfig) -> None:
         pass
 
     try:
-        asyncio.run(ensure_daemon_running(config, quiet=True))
+        started = asyncio.run(ensure_daemon_running(config, quiet=True))
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
-    pid = _running_pid()
+    pid = _running_pid(config)
     pid_label = f"pid={pid}  " if pid is not None else ""
-    print(f"started  {pid_label}({config.host}:{config.port})")
+    action = "started" if started else "already running"
+    print(f"{action}  {pid_label}({config.host}:{config.port})")
 
 
 # 优先通过 core.shutdown 优雅停机，必要时回退 PID 强杀
 def cmd_core_stop(config: ShoreKeeperConfig) -> None:
     if asyncio.run(_graceful_shutdown(config)):
-        _pid_file().unlink(missing_ok=True)
+        _pid_file(config).unlink(missing_ok=True)
         print(f"stopped  ({config.host}:{config.port})")
         return
 
-    pid = _running_pid()
+    pid = _running_pid(config)
     if pid is None:
         print("not running")
         return
@@ -223,5 +246,5 @@ def cmd_core_stop(config: ShoreKeeperConfig) -> None:
         _terminate_pid(pid)
     except OSError:
         pass
-    _pid_file().unlink(missing_ok=True)
+    _pid_file(config).unlink(missing_ok=True)
     print(f"stopped  pid={pid}")
