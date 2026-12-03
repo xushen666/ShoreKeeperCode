@@ -64,7 +64,7 @@ flowchart TD
 | 工作台 `/orchestrate` | 主模型遵循 Skill，判断简单任务能否自行完成，为复杂任务建清单、调用角色并处理审查意见。Skill 要求仅返工阻断项，最多返工两轮。实际调用以本次模型行为为准，运行时另有派生和步数限制。 | 查看 `skill.invoked`、工具结果、子运行开始及结束事件，并逐条核对最终答复。 |
 | `MultiAgentOrchestrator.run()` | 独立 Python 入口使用 `recommend_execution_mode()` 判定执行方式。默认最多执行两轮审查，达到上限仍有阻断项时返回 `escalated`。每轮若无法解析显式审查结论，只重试 Reviewer 一次；仍无有效结论时返回 `reviewer_invalid_output`。 | 用现有单元测试直接调用该入口，核对放行、失败和到达上限时的输出。 |
 
-`/orchestrate` 的会话入口展开提示词后运行普通 `AgentLoop`。独立编排器还定义了并行侦查路径，调用前需要对应角色处于可用状态。`explorer`、`researcher`、`critic` 的配置仍在源码中，S13.5 只默认启用三种经典角色。独立编排器会解析角色返回的结构化结果。审查文本解析失败时，现有实现将原文放入次要建议并放行，因此工程核查应结合证据和 `checked_artifacts` 判断。 [独立编排器](../../src/shorekeeper/core/subagent/orchestrator.py) · [路由规则](../../src/shorekeeper/core/subagent/router.py) · [S10 设计](../stages/s10.md) · [S13.5 角色与运行修复](../stages/s13.5.md)
+`/orchestrate` 的会话入口展开提示词后运行普通 `AgentLoop`。独立编排器还定义了并行侦查路径，调用前需要对应角色处于可用状态。`explorer`、`researcher`、`critic` 的配置仍在源码中，S13.5 只默认启用三种经典角色。独立编排器解析角色返回的结构化结果，工程核查可结合证据和 `checked_artifacts` 判断。 [独立编排器](../../src/shorekeeper/core/subagent/orchestrator.py) · [路由规则](../../src/shorekeeper/core/subagent/router.py) · [S10 设计](../stages/s10.md) · [S13.5 角色与运行修复](../stages/s13.5.md)
 
 ## 失败、取消与复核
 

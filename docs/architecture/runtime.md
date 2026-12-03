@@ -11,6 +11,8 @@ description: 沿 sk run 追踪守护进程、一次性会话、模型循环、�
 
 在 ShoreKeeperCode 仓库根目录完成 `uv sync` 和模型配置。确认本次连接的 `sk-core` 从该目录启动。没有守护进程在监听时，`sk run` 会尝试从当前目录启动一个。若已经有另一个项目的守护进程，请按[用户指南](../guide/README.md)使用独立监听端口，或用工作台打开目标项目再发起任务。
 
+自动启动按监听地址保存 PID 和进程创建时间。重复启动在文件锁内核对进程身份。身份匹配时等待原实例，记录失效时启动新实例。 [启动与停止实现](../../src/shorekeeper/cli/commands/core.py)
+
 ```bash
 uv run sk run "只读取 README.md 和 pyproject.toml，说明项目的命令入口并列出依据文件。" --approval-mode read-only
 ```

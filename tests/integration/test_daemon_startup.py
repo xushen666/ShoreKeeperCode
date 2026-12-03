@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from importlib.metadata import version
@@ -9,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from shorekeeper.cli.commands.core import _graceful_shutdown, _pid_file, ensure_daemon_running
+from shorekeeper.cli.commands.core import (
+    _graceful_shutdown,
+    _pid_file,
+    cmd_core_stop,
+    ensure_daemon_running,
+)
 from shorekeeper.core.config import get_config
 
 
@@ -22,10 +28,11 @@ def test_cli_version_matches_package() -> None:
     assert result.strip() == version("shorekeeper")
 
 
-# 功能：启动等待超时后应复用同一守护进程，并替换已退出的 PID。
-# 设计：用本机 TCP MCP 服务暂停真实握手，超时两次，放行后检查进程和端口。
+@pytest.mark.parametrize("stale_record", ["exited", "legacy_reused", "identity_reused"])
+# 功能：替换已退出或被复用的 PID，启动超时后仍复用正确的守护进程。
+# 设计：用真实进程验证过期记录，并通过本机 TCP MCP 服务延迟握手，检查两次超时只拉起一个实例。
 async def test_daemon_start_reuses_pending_process(
-    tmp_path: Path, free_port: int, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, free_port: int, monkeypatch: pytest.MonkeyPatch, stale_record: str,
 ) -> None:
     ready = asyncio.Event()
     release = asyncio.Event()
@@ -74,21 +81,36 @@ async def test_daemon_start_reuses_pending_process(
         monkeypatch.chdir(tmp_path)
         config = get_config()
         pid_path = _pid_file(config)
-        with subprocess.Popen([sys.executable, "-c", "pass"]) as exited:
-            assert exited.wait(timeout=5) == 0
-            stale_pid = exited.pid
+        stale_pid = os.getpid()
+        if stale_record == "exited":
+            with subprocess.Popen([sys.executable, "-c", "pass"]) as exited:
+                assert exited.wait(timeout=5) == 0
+                stale_pid = exited.pid
+        previous_record = (
+            {"pid": stale_pid, "create_time": 1.0}
+            if stale_record == "identity_reused" else stale_pid
+        )
         pid_path.parent.mkdir(parents=True)
-        pid_path.write_text(str(stale_pid), encoding="utf-8")
+        pid_path.write_text(json.dumps(previous_record), encoding="utf-8")
         try:
             with pytest.raises(RuntimeError, match="still be initializing"):
                 await ensure_daemon_running(config, timeout_s=0.1)
-            pid = pid_path.read_text(encoding="utf-8")
-            assert pid != str(stale_pid)
+            record_text = pid_path.read_text(encoding="utf-8")
+            record = json.loads(record_text)
+            pid = record["pid"]
+            assert pid != stale_pid
+            assert record["create_time"] > 1.0
             await asyncio.wait_for(ready.wait(), 10)
             with pytest.raises(RuntimeError, match=f"pid={pid} .*still be initializing"):
                 await ensure_daemon_running(config, timeout_s=0.1)
-            assert pid_path.read_text(encoding="utf-8") == pid
+            assert pid_path.read_text(encoding="utf-8") == record_text
             assert connections == 1
+            if stale_record == "legacy_reused":
+                pid_path.write_text(str(pid), encoding="utf-8")
+                with pytest.raises(RuntimeError, match="Legacy sk-core"):
+                    await ensure_daemon_running(config, timeout_s=0.1)
+                assert pid_path.read_text(encoding="utf-8") == str(pid)
+                pid_path.write_text(record_text, encoding="utf-8")
             release.set()
             assert await ensure_daemon_running(config) is False
         finally:
@@ -97,3 +119,32 @@ async def test_daemon_start_reuses_pending_process(
                 await ensure_daemon_running(config)
                 assert await _graceful_shutdown(config)
                 await asyncio.wait_for(closed.wait(), 5)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+# 功能：停止命令不能终止使用旧 PID 的无关进程。
+# 设计：用旧格式和创建时间不符的记录登记真实无关子进程，检查停机后的子进程和记录。
+def test_daemon_stop_does_not_terminate_reused_pid(
+    tmp_path: Path, free_port: int, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], legacy: bool,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("SK_HOST", "127.0.0.1")
+    monkeypatch.setenv("SK_PORT", str(free_port))
+    monkeypatch.chdir(tmp_path)
+    config = get_config()
+    pid_path = _pid_file(config)
+    pid_path.parent.mkdir(parents=True)
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as other:
+        try:
+            record = other.pid if legacy else {"pid": other.pid, "create_time": 1.0}
+            pid_path.write_text(json.dumps(record), encoding="utf-8")
+            cmd_core_stop(config)
+            assert capsys.readouterr().out.strip() == "not running"
+            with pytest.raises(subprocess.TimeoutExpired):
+                other.wait(timeout=0.2)
+            assert not pid_path.exists()
+        finally:
+            if other.poll() is None:
+                other.terminate()
