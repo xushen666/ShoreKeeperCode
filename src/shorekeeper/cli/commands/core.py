@@ -245,7 +245,7 @@ def cmd_core_start(config: ShoreKeeperConfig) -> None:
 
     try:
         started = asyncio.run(ensure_daemon_running(config, quiet=True))
-        process = _recorded_process(config)
+        process = _recorded_process(config) if started else None
     except (RuntimeError, Timeout) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
