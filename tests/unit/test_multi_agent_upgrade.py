@@ -392,6 +392,38 @@ async def test_orchestrator_anti_nitpick_and_max_review_rounds(tmp_path: Path) -
     assert out2.review_rounds == 2
     assert out2.reason == "max_review_rounds_exhausted"
 
+    # 两次无效结论必须失败；第二次返回有效结论时才能完成。
+    for last_response, expected_status in [
+        ("审查未结束", "failed"),
+        ('{"passed": true, "checked_artifacts": ["a.py"]}', "completed"),
+    ]:
+        responses = [
+            '{"steps": [{"step": "改代码"}]}',
+            '{"completed_steps": ["改代码"]}',
+            '{"minor_suggestions": ["缺少明确结论"]}',
+            last_response,
+        ]
+        reg3 = BackgroundTaskRegistry()
+        spawn3 = SpawnAgentTool(
+            provider=_SeqProvider(responses),
+            parent_bus=EventBus(),
+            parent_run_id="p3",
+            permission_manager=None,
+            max_steps=4,
+            task_registry=reg3,
+            runs_dir=tmp_path / expected_status,
+            session_id="s3",
+        )
+        orch3 = MultiAgentOrchestrator(spawn3, reg3, budget=SubagentBudget(max_review_rounds=1))
+        out3 = await orch3.run("重构 auth 模块", force_multi_agent=True)
+        assert out3.status == expected_status
+        assert out3.review_rounds == 1
+        if expected_status == "failed":
+            assert out3.reason == "reviewer_invalid_output"
+            assert not out3.reviews
+        else:
+            assert out3.reviews[0].checked_artifacts == ["a.py"]
+
 
 # 功能：单 Agent 与多 Agent 路由器应默认偏向单 Agent，仅在合适信号下升级多 Agent
 # 设计：分别传入简单改写、跨文件+知识库排查、全局重构三类目标，核对路由模式与角色列表

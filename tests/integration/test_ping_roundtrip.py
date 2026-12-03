@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from importlib.metadata import version
 
 
 # 功能：验证真实 daemon 响应 core.ping 命令并返回包含版本、uptime、时间戳的 PongResult
@@ -16,7 +17,7 @@ async def test_ping_returns_pong(
         "jsonrpc": "2.0",
         "id": "test-1",
         "method": "core.ping",
-        "params": {"client": "test/0.0.1"},
+        "params": {"client": "test"},
     }
     writer.write((json.dumps(req) + "\n").encode())
     await writer.drain()
@@ -29,7 +30,7 @@ async def test_ping_returns_pong(
     assert resp["jsonrpc"] == "2.0"
     assert resp["id"] == "test-1"
     assert "result" in resp
-    assert resp["result"]["server_version"] == "0.0.1"
+    assert resp["result"]["server_version"] == version("shorekeeper")
     assert resp["result"]["uptime_ms"] >= 0
     assert "received_at" in resp["result"]
 
