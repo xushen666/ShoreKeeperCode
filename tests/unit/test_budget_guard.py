@@ -16,13 +16,13 @@ from shorekeeper.core.dreaming.worker import DreamingWorker
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.knowledge_service import KnowledgeService
 from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
-from shorekeeper.core.memory.layers.transcripts import TranscriptMemory
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.rag.pipeline import RAGPipeline
 from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.runner import AgentRunner
 from shorekeeper.core.session.model import Session
 from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.session.transcripts import TranscriptMemory
 from shorekeeper.core.storage.sqlite_store import SQLiteStore
 from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
 from shorekeeper.core.subagent.tool import SpawnAgentTool
@@ -121,10 +121,13 @@ def test_knowledge_service_auto_authorizes_personal_and_project_scopes(tmp_path:
     access = AccessStore(sqlite_store)
     retriever = HybridRetriever(sqlite_store, tmp_path / "chroma", tmp_path / "missing-embed")
     sessions = SessionStore(tmp_path / "sessions")
-    memory = MemoryManager(sqlite_store, retriever, TranscriptMemory(sessions, access))
+    memory = MemoryManager(sqlite_store, retriever)
     rag = RAGPipeline(sqlite_store, retriever)
     worker = DreamingWorker(sqlite_store, None, "https://api.example.com · m", lambda _: False)
-    svc = KnowledgeService(memory, rag, retriever, access, worker, "https://api.example.com · m")
+    svc = KnowledgeService(
+        memory, rag, retriever, access, worker, "https://api.example.com · m",
+        transcripts=TranscriptMemory(sessions, access),
+    )
 
     unassigned = Session("s-free", "chat", "active", "", "2026-11-29T00:00:00Z", "2026-11-29T00:00:00Z")
     free_ev = svc.evidence(unassigned)
@@ -138,6 +141,19 @@ def test_knowledge_service_auto_authorizes_personal_and_project_scopes(tmp_path:
     proj_ev = svc.evidence(proj)
     assert proj_ev is not None
     assert proj_ev.allows_personal is True
+
+    # 同一轮撤回个人读取后继续发送项目证据。
+    memory.save_memory("proj-1", "项目代号是琥珀灯塔", "preference", important=True)
+    memory.save_memory("personal", "个人代号是紫藤", "preference", important=True)
+    project_run = svc.evidence(proj)
+    assert project_run is not None
+    message = [{"role": "user", "content": "代号是什么？"}]
+    before = str(project_run.request(message))
+    assert "个人代号是紫藤" in before and "项目代号是琥珀灯塔" in before
+    access.configure(proj.id, "proj-1", svc.recipient, project=True, personal=False, important=True)
+    after = str(project_run.request(message))
+    assert "来源已不可用" in after and "个人代号是紫藤" not in after
+    assert "项目代号是琥珀灯塔" in after
 
     # 用户显式撤销后不再自动重新打开
     access.configure("s-free", None, svc.recipient, project=False, personal=False, important=False)

@@ -29,6 +29,7 @@ class TranscriptAccess:
     session_id: str
     recipient: str
     grant: SessionAccess
+    scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,8 +96,10 @@ class TranscriptMemory:
         session = self._in_workspace(workspace, session_id)
         if session is None or self._workspace(access) != workspace:
             return None
-        run_ids = self._visible_runs(access, session)
-        can_show_title = access.session_id == session.id or session.project_history_start == 0
+        run_ids = self._visible_runs(access, session, workspace)
+        can_show_title = access.session_id == session.id or (
+            workspace != "personal" and session.project_history_start == 0
+        )
         title = session.title if can_show_title and not has_credential(session.title) else ""
         return replace(
             session, run_ids=run_ids, title=title,
@@ -111,7 +114,7 @@ class TranscriptMemory:
         if session is None or run_id not in session.run_ids:
             return ()
         sources = self._run_sources(access, session, run_id, self._read_history(session))
-        return sources if self._workspace(access) == session.workspace_id else ()
+        return sources if self._workspace(access) is not None else ()
 
     # 在调用者明确选择的项目会话近期轮次中检索并分页。
     def search(
@@ -132,7 +135,7 @@ class TranscriptMemory:
         ]
         results: list[MemorySource] = []
         for session in sorted(sessions, key=lambda item: (item.updated_at, item.id), reverse=True):
-            run_ids = self._visible_runs(access, session)[-_MAX_RUNS:]
+            run_ids = self._visible_runs(access, session, workspace)[-_MAX_RUNS:]
             if not run_ids:
                 continue
             history = self._read_history(session)
@@ -160,28 +163,36 @@ class TranscriptMemory:
             or has_credential(source.text + "\n" + source.locator)
         ):
             return TranscriptSource("unavailable")
-        if source.run_id is not None and source.run_id in self._visible_runs(access, session):
-            for candidate in self._run_sources(
-                access, session, source.run_id, self._read_history(session),
+        if source.run_id is not None:
+            visible = source.run_id in self._visible_runs(access, session, workspace)
+            if not visible and (
+                workspace == "personal" or session.project_history_start is not None
             ):
-                if candidate.locator == source.locator and candidate.text.startswith(source.text):
-                    if self._workspace(access) == workspace:
-                        return TranscriptSource("raw", source if source.text else candidate)
-                    return TranscriptSource("unavailable")
+                return TranscriptSource("unavailable")
+            if visible:
+                for candidate in self._run_sources(
+                    access, session, source.run_id, self._read_history(session),
+                ):
+                    if candidate.locator == source.locator and source.text in candidate.text:
+                        if self._workspace(access) == workspace:
+                            return TranscriptSource("raw", source if source.text else candidate)
+                        return TranscriptSource("unavailable")
+        elif workspace == "personal" and session.workspace_id is not None:
+            return TranscriptSource("unavailable")
         if source.text and self._workspace(access) == workspace:
             return TranscriptSource("snapshot", source)
         return TranscriptSource("unavailable")
 
-    # 结合发起会话的磁盘归属及当前接收端授权版本确定可查项目。
+    # 结合发起会话的实际归属与授权版本核对查询范围。
     def _workspace(self, access: TranscriptAccess) -> str | None:
         session = self._session(access.session_id)
-        if session is None or session.workspace_id in (None, "personal"):
+        if session is None:
             return None
-        workspace = session.workspace_id
-        if workspace not in access.grant.scopes:
+        scope = access.scope or session.workspace_id or "personal"
+        if scope not in access.grant.scopes or scope not in {session.workspace_id, "personal"}:
             return None
-        current_grant = self._access.read(session.id, workspace, access.recipient)
-        return workspace if current_grant == access.grant else None
+        current_grant = self._access.read(session.id, session.workspace_id, access.recipient)
+        return scope if current_grant == access.grant else None
 
     # 从会话元数据核对归属，并拒绝读取通过外部路径解析的目录。
     def _session(self, session_id: str) -> Session | None:
@@ -195,14 +206,20 @@ class TranscriptMemory:
         except FileNotFoundError:
             return None
 
-    # 仅返回属于已授权项目的会话。
+    # 核对项目归属，个人范围可查绑定之前的轮次。
     def _in_workspace(self, workspace: str, session_id: str) -> Session | None:
         session = self._session(session_id)
-        return session if session is not None and session.workspace_id == workspace else None
+        return session if session is not None and (
+            workspace == "personal" or session.workspace_id == workspace
+        ) else None
 
     # 只跨会话共享能由绑定起点确认归属的运行。
-    def _visible_runs(self, access: TranscriptAccess, session: Session) -> list[str]:
+    def _visible_runs(self, access: TranscriptAccess, session: Session, scope: str) -> list[str]:
         start = session.project_history_start
+        if scope == "personal":
+            if session.workspace_id is None:
+                return session.run_ids
+            return session.run_ids[:start] if start is not None else []
         if start is None:
             return session.run_ids if access.session_id == session.id else []
         return session.run_ids[start:]

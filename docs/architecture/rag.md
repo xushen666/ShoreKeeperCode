@@ -20,7 +20,7 @@ description: "从导入一份项目文档出发，理解检索模式、证据核
 ```
 
 1. 在 TUI 中按 `Ctrl+P`，登记该目录为「琥珀灯塔」，选择项目并新建会话。
-2. 按 `Ctrl+K`，选择「项目范围」和「资料」，输入相对项目目录的 `amber-lighthouse.md`，点击「导入」。预期看到「资料已导入」并能在资料列表中找到该文件。用「授权设置」确认当前会话开启「项目记忆和资料」。
+2. 按 `Ctrl+K`，选择「项目范围」的 RAG 页，输入相对项目目录的 `amber-lighthouse.md`，点击「导入」。预期看到「资料已导入」并能在资料列表中找到该文件。用「授权设置」确认当前会话开启「项目记忆和资料」。
 3. 回到聊天，发送「请只用 knowledge_search 查阅琥珀灯塔发布手册。琥珀灯塔部署失败后要等待多久才回退？请附证据引用。」模型完成检索并引用命中片段时，答案应为 17 分钟，回答下方出现来源条目。选中条目按 Enter，可核对手册章节及原文。
 
 ## 从文件到本轮证据
@@ -57,7 +57,7 @@ flowchart TD
 
 本地模型路径用 `SK_EMBEDDING_MODEL` 配置。外部 Embedding 使用 `SK_EMBEDDING_API_URL`、`SK_EMBEDDING_MODEL_NAME` 和服务所需的 `SK_EMBEDDING_API_KEY`。外部重排使用 `SK_RERANK_API_URL`、`SK_RERANK_MODEL` 和服务所需的 `SK_RERANK_API_KEY`。设置变更后，从读取新配置的目录重启守护进程。 [环境变量示例](../../.env.example) · [配置加载](../../src/shorekeeper/core/config.py#L582) · [混合检索](../../src/shorekeeper/core/retrieval/hybrid.py#L134)
 
-导入或更新资料、保存记忆及重建索引时，外部 Embedding 服务可接收用于索引的文本。使用外部服务检索时，Embedding 接收查询，Rerank 接收查询和候选正文。向聊天模型发送证据受当前会话、项目、接收端和授权版本约束。这项会话设置与知识库管理界面的索引和搜索操作分别生效。使用外部服务时，演示只使用上述合成资料。 [刷新索引](../../src/shorekeeper/core/knowledge_service.py#L125) · [Embedding 请求](../../src/shorekeeper/core/retrieval/embedding.py#L59) · [Rerank 请求](../../src/shorekeeper/core/retrieval/rerank.py#L44)
+导入或更新资料、手工保存记忆及重建索引时，外部 Embedding 服务可接收用于索引的文本。使用外部服务检索时，Embedding 接收查询，Rerank 接收查询和候选正文。Dreaming 用本地 SQLite 挑选后台输入，提交后登记待同步向量。已保存的活动记忆可在之后的前台检索和重建时进入外部索引。向聊天模型发送证据受当前会话、范围、模型接收端和授权版本约束。管理端索引与搜索仍按配置的检索服务运行。使用外部服务时，演示只使用上述合成资料。 [刷新索引](../../src/shorekeeper/core/knowledge_service.py) · [Embedding 请求](../../src/shorekeeper/core/retrieval/embedding.py#L59) · [Rerank 请求](../../src/shorekeeper/core/retrieval/rerank.py#L44)
 
 ## 引用核对和查不到资料时的行为
 

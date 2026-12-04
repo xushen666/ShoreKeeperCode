@@ -122,7 +122,10 @@ class SessionManager:
 
     # 判断工作区是否有任何会话正在运行
     def workspace_busy(self, workspace_id: str) -> bool:
-        return any(self._sessions[sid].workspace_id == workspace_id for sid in self._active_runs)
+        return any(
+            (self._sessions[sid].workspace_id or "personal") == workspace_id
+            for sid in self._active_runs.copy()
+        )
 
     # 从实际会话目录读取用户可选择的笔记内容
     def knowledge_notes(self, sid: str) -> str:
@@ -222,11 +225,12 @@ class SessionManager:
             self._read_history(session)
             run_id = run_id or new_run_id()
             workspace_id = session.workspace_id
+            scope = workspace_id or "personal"
             worker = self._memory_worker
             version = None
-            if worker and workspace_id:
+            if worker is not None:
                 try:
-                    version = worker.snapshot(workspace_id)
+                    version = await asyncio.to_thread(worker.snapshot, scope)
                 except Exception as exc:
                     log.error("读取记忆授权失败 run_id=%s category=%s",
                               run_id, type(exc).__name__)
@@ -237,11 +241,10 @@ class SessionManager:
                 )
             finally:
                 self._active_runs.remove(sid)
-        if worker and workspace_id and version is not None and outcome.status == "success":
+        if worker is not None and version is not None and outcome.status == "success":
             try:
-                worker.enqueue(
-                    workspace_id, sid, run_id, version, prepared.content,
-                    "" if outcome.personal_evidence else outcome.result,
+                await asyncio.to_thread(
+                    worker.enqueue, scope, sid, run_id, version, prepared.content,
                 )
             except Exception as exc:
                 log.error("记忆入队失败 run_id=%s category=%s", run_id, type(exc).__name__)

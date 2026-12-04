@@ -38,6 +38,18 @@ class AccessStore:
             ).fetchone()
         return row is not None
 
+    # 初始化首次访问的会话授权，保留同时保存的显式选择。
+    def initialize_default(
+        self, session_id: str, workspace_id: str | None, recipient: str,
+    ) -> SessionAccess:
+        with self._db.write() as db:
+            db.execute(
+                "INSERT INTO session_access VALUES (?, ?, ?, ?, 1, 1, 1) "
+                "ON CONFLICT(session_id) DO NOTHING",
+                (session_id, workspace_id, recipient, workspace_id is not None),
+            )
+        return self.read(session_id, workspace_id, recipient)
+
     # 将未归属会话的既有授权平滑迁移至新绑定的工作区，保留用户原有的范围与预加载选择
     def migrate_workspace(self, session_id: str, workspace_id: str, recipient: str) -> None:
         with self._db.write() as db:

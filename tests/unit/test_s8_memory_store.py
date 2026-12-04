@@ -4,9 +4,10 @@ from time import perf_counter
 
 import pytest
 
-from shorekeeper.core.memory.documents import import_document
-from shorekeeper.core.memory.retrieval import ContextRetriever, IndexUnavailable
-from shorekeeper.core.memory.store import (
+from shorekeeper.core.rag.pipeline import import_document
+from shorekeeper.core.retrieval.base import IndexUnavailable
+from shorekeeper.core.retrieval.hybrid import HybridRetriever as ContextRetriever
+from tests.unit.memory_fixture import (
     DocumentChunk,
     MemoryStore,
     MemoryTarget,

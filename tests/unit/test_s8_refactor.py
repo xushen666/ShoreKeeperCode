@@ -10,13 +10,12 @@ from shorekeeper.core.access import AccessStore
 from shorekeeper.core.citation_verifier import CitationVerifier, extract_citations
 from shorekeeper.core.compact.budget import estimate_tokens, offload_old_tool_results
 from shorekeeper.core.config import get_config
-from shorekeeper.core.dreaming.pipeline import parse_suggestions_tolerant
 from shorekeeper.core.dreaming.worker import DreamingWorker
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.evidence import EvidenceRun
 from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
 from shorekeeper.core.loop import AgentLoop
-from shorekeeper.core.memory.base import MemorySource, WriteGateInput, check_write_gate
+from shorekeeper.core.memory.base import WriteGateInput, check_write_gate
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.rag.pipeline import RAGPipeline
 from shorekeeper.core.retrieval.base import IndexUnavailable
@@ -64,9 +63,9 @@ def test_write_gate_and_分级_memory_management(tmp_path: Path) -> None:
     d1, rec = mgr.remember("proj", "项目使用 SQLite 保存记忆", confirmed=True)
     assert d1.allowed and not d1.requires_review
     assert hasattr(rec, "memory_id")
-    audits = mgr.list_audit_log("proj")
+    audits = mgr.list_changes("proj")
     assert len(audits) == 1
-    mgr.undo_audit("proj", audits[0].audit_id)
+    mgr.undo_change("proj", audits[0].change_id)
     assert db.keyword_search(("proj",), "memory", "SQLite", 5) == []
 
     d2, sid = mgr.remember("proj", "改用 DuckDB", is_conflict=True, confirmed=True)
@@ -74,36 +73,30 @@ def test_write_gate_and_分级_memory_management(tmp_path: Path) -> None:
     assert len(mgr.list_suggestions("proj")) == 1
 
 
-# 功能：验证情景、语义 Profile、程序性规则与衰减遗忘及核心上下文构建。
-# 设计：写入三类记忆并执行检索与低价值遗忘，断言核心注入只包含精简索引。
-def test_three_long_term_memories_and_forgetting(tmp_path: Path) -> None:
+# 功能：验证不同类别使用同一入口，经历检索保持类别限制。
+# 设计：新增偏好、规则和经验，再核对关键词检索与授权后的重要记忆预加载。
+def test_long_term_memory_categories_share_storage(tmp_path: Path) -> None:
     db = SQLiteStore(tmp_path / "data.db")
     mgr = MemoryManager(db, HybridRetriever(db, tmp_path / "chroma"))
     access = AccessStore(db).configure("s1", "proj", "rec", True, False, False)
 
-    mgr.semantic.upsert_profile("proj", {"lang": "zh-CN", "pkg": "uv"})
-    mgr.procedural.save_rule("proj", "测试规范", "修改核心模块", "运行 mypy 和 pytest")
-    mgr.episodic.record_episode(
-        "proj", "修复 Windows 路径越界", problem="符号链接读取", outcome="success", lesson="调用 resolve()",
+    pref = mgr.save_memory("proj", "我长期偏好使用简体中文", "preference", important=True)
+    rule = mgr.save_memory("proj", "修改核心模块后运行 mypy 和 pytest", "rule")
+    _, episode = mgr.remember(
+        "proj", "修复 Windows 路径越界", memory_type="episodic", problem="符号链接读取",
+        lesson="调用 resolve()",
     )
-    low = mgr.semantic.save_note("proj", "很早以前的低重要度旧记录", "fact", importance=0.1)
-    with db.write() as conn:
-        conn.execute(
-            "UPDATE memory_meta SET last_accessed_at = '2020-01-01T00:00:00+00:00' WHERE memory_id = ?",
-            (low.memory_id,),
-        )
-    retired = mgr.apply_forgetting("proj", stale_days=30, min_importance=0.3)
-    assert low.memory_id in retired
-    assert db.keyword_search(("proj",), "memory", "低重要度", 5) == []
-
-    core = mgr.build_core_context(access)
-    assert "Profile:proj" in core
-    assert "测试规范" in core
-    assert len(mgr.search_episodes(access, "符号链接")) == 1
+    assert episode is not None
+    assert mgr.list_memories("proj", category="preference") == [pref]
+    assert mgr.list_memories("proj", category="rule") == [rule]
+    assert mgr.search_episodes(access, "符号链接")[0].text.startswith("修复 Windows")
+    assert not mgr.preload(access, "")
+    important = AccessStore(db).configure("s1", "proj", "rec", True, False, True)
+    assert mgr.preload(important, "")[0].ref.source_id == pref.memory_id
 
 
-# 功能：验证结构化 SessionState、非破坏性压缩检查点与 Dreaming 单条容错及死信控制。
-# 设计：操作 state.json、追加 thread.jsonl 并写检查点、解析含坏条目的建议列表及触发 3 次失败。
+# 功能：验证结构化 SessionState、非破坏性压缩检查点与 Dreaming 死信控制。
+# 设计：操作 state.json、追加 thread.jsonl 并写检查点、使用真实任务执行三次失败处理。
 def test_session_state_checkpoint_and_dreaming_resilience(tmp_path: Path) -> None:
     state = SessionStateStore(tmp_path / "sessions")
     state.upsert("s1", "goal", "重构记忆")
@@ -132,28 +125,17 @@ def test_session_state_checkpoint_and_dreaming_resilience(tmp_path: Path) -> Non
     )
     assert "offloaded" in offloaded[0]["content"][0]["content"]
 
-    raw_json = json.dumps([
-        {
-            "operation": "create", "text": "合法建议", "category": "fact",
-            "reason": "明确决定", "source_ids": ["r1:user"], "targets": [],
-        },
-        {
-            "operation": "create", "text": "越界建议", "category": "fact",
-            "reason": "非法来源", "source_ids": ["unknown:user"], "targets": [],
-        },
-    ])
-    drafts = parse_suggestions_tolerant(raw_json, "dream", {"r1:user": MemorySource(text="hi")}, {})
-    assert len(drafts) == 1 and drafts[0].text == "合法建议"
-
     db = SQLiteStore(tmp_path / "worker.db")
     worker = DreamingWorker(db, None, "rec", set[str]().__contains__)
     worker.configure("p1", enabled=True, recipient="rec")
     ver = worker.snapshot("p1")
     assert ver is not None
-    worker.enqueue("p1", "s1", "run1", ver, "用户消息", "助手回复")
-    job = worker._claim()
-    assert job is not None
+    worker.enqueue("p1", "s1", "run1", ver, "用户消息")
     for _ in range(3):
+        with db.write() as conn:
+            conn.execute("UPDATE memory_worker_turns SET retry_at = 0 WHERE run_id = 'run1'")
+        job = worker._claim()
+        assert job is not None
         worker._release(job, error="RuntimeError")
     with db.connection() as conn:
         status, retries = conn.execute(

@@ -5,6 +5,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -74,6 +75,16 @@ class RetrievalConfig:
     timeout_s: float = 30.0
     evidence_max_hits: int = 15
     evidence_max_bytes: int = 24_576
+
+    # 提供授权界面可显示的外部检索域名，排除密码、查询参数和路径。
+    def recipient_names(self) -> tuple[str, ...]:
+        return tuple(
+            f"{label} · {host}"
+            for label, url in (
+                ("Embedding", self.embedding_api_url), ("Rerank", self.rerank_api_url),
+            )
+            if url.strip() and (host := urlsplit(url.strip()).hostname)
+        )
 
 
 @dataclass

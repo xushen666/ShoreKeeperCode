@@ -1,0 +1,63 @@
+# 验收方案
+
+本文件用于设计审查和实施验收。各场景使用临时数据库、合成会话内容和独立本地端口。 [阶段主文档](DESIGN.md)
+
+## 一、单元测试与迁移
+
+| 场景 | 验收行为 |
+| --- | --- |
+| 六类记忆 | 用统一入口保存全部类别，核对范围、类别筛选、编辑及删除。跨范围 ID、错误修订、凭证和非法正文被拒绝。 |
+| 写入与去重 | 授权轮次中的用户原文满足条件时产生一条活动记录。重复内容或重放任务不生成新条目。改写断言、规则与冲突进入待审。合并保存所有已核对来源，停用从索引撤下。 |
+| 授权与运行 | 项目和个人分别配置，同一轮只进入当前归属范围。授权前或失败、取消的轮次不入队。绑定起点保留。撤权、接收端变化和提交并发时，旧版本任务不能发布。过期输入和终止队列副本清除。 |
+| 后台预算与重试 | 周期到期只领取有限条数和字节，繁忙范围延后。模型异常只触发后台错误和退避。部分提交失败时活动数据、建议、审计和成功进度一并回滚。后台操作无外部 Embedding 或 Rerank 调用。 |
+| 撤销与硬删除 | 自动新增可撤销为停用。经审核的更新、合并和停用能原子恢复。任一目标后置修订已变化时整笔拒绝。删除清理索引及包含旧正文的动态快照，旧引用不复活，队列不重新生成已明确删除的同来源记录。 |
+| 证据预算与权限 | 在真实临时 SQLite 中验证查找、新会话上下文、字节预算、重要项开关和权威引用。撤权和修订变化后已分配编号保持，后续请求不会发送旧正文；其他项目内容不出现在结果中。 |
+| 项目会话读取个人记忆 | 准备可区分的个人、项目 A 和项目 B 记忆。在项目 A 会话中验证两个读取开关的四种组合。主动召回和工具检索仅使用开启的范围，始终排除项目 B。保存个人读取关闭后，验证重开会话和重启仍保持关闭。另验证开启个人读取时，该轮自动写入仍只归 A。 |
+| 升级与降级 | S8 v0、现状 v1 和全新数据库分别检查；原记录、时间、状态、修订、用户和项目范围、证据指纹、主题归档、待审 ID 及文档引用逐项核对。重复启动无新增记录，故意制造冲突验证事务失败与备份。删除旧向量后从 SQLite 重建，并用备份验证旧版启动。 |
+
+## 二、真实 IPC 与 Textual 验证
+
+- 启动真实 `sk-core`，用原格式 JSON-RPC 请求验证会话、个人与项目记忆、RAG、建议审核、旧源引用与错误语义。旧 TUI 不接收无法编辑的新分类。旧项目自动授权照旧进入待审，个人状态独立。新 TUI 连接旧守护进程时显示升级提示，原有聊天和会话恢复可用。
+- 用 Textual Pilot 在常规宽度和 60×22 窄屏走完 Ctrl+K、筛选、回车详情、编辑、确认删除和 Esc 返回；用 Ctrl+O 查原始历史并恢复，用 `/notes` 查看会话笔记和提交局部待审。通过 RAG 页导入外部资料、检索、回查并删除。
+- 在 TUI 输入未发送草稿或编辑记忆时，从另一连接制造当前范围与其他项目范围的提交。仅当前可见范围的更新触发通知，焦点、滚动位置和草稿保留。切换会话及断线重连时，丢弃过时回包，已提交变更可重新查询。
+
+## 三、真实模型和终端操作
+
+从仓库根运行 `uv run sk-tui`。前提是完成项目安装、配置可用模型和独立测试环境。使用两个登记项目和一组未绑定会话，测试资料不含真实个人数据。
+
+1. 未开启自动记忆时发送「我长期偏好使用简体中文回复。请复述。」等待完成并确认 Dreaming 无相应任务。开启个人自动记忆并确认接收端，发送同类确定陈述，观察对话先结束、后台后提交、侧栏提示出现。
+2. 从 Dreaming 打开变更，核对个人范围、用户原文和来源。新建未绑定会话，用与该偏好相关的问题检查 `[Ek]`、活动记录和来源。关闭个人读取后使用新会话复核，避免同会话历史影响判断。修改一次记忆，验证旧变更无法覆盖该修改。
+3. 在项目 A 启用自动记忆，发送「本项目已决定使用发布探针 Gull-Amber-19。请复述。」确认新记录只属于 A。在项目 B 查询，验证 B 无法检索或以引用绕过范围。在 A 的新会话打开会话读取设置，先开启「读取个人记忆与资料」并保留项目读取，验证两种记忆都可查。另开 A 的会话并在首条消息前关闭个人读取，验证只有项目决定可查。
+4. 重述同一条决定，确认不会重复新增。提出替代代号并指明旧条目停用，验证高风险建议进入待审。确认后核对新旧记录、来源、停用状态及撤销效果。用于周期整理的真实模型集成用例可令临时数据库到期，以观察周期整理，无需等待整天。
+5. 打开 Ctrl+K 验证三页、筛选、来源与 RAG 结果，记住 Ctrl+O 和 `/notes` 的原入口。保持输入草稿时触发后台提示，确认对话仍可用。在收到一个待处理任务后关闭该范围授权，验证后台不提交旧结果，并检查已有变更仍可手工管理。
+
+## 四、命令和记录
+
+以下命令在仓库根执行。需用 `uv sync` 完成依赖安装。本地用例使用临时数据。标记为真实模型的用例需要环境变量中的模型凭证，现有 Anthropic 和本地 Embedding 用例分别依赖 `ANTHROPIC_API_KEY` 与有效的 `SK_EMBEDDING_MODEL`。期望 Ruff、mypy、协议检查和固定评测成功，相关单元与集成测试通过，真模型用例实际执行。
+
+```bash
+uv run pytest tests/unit/test_memory_worker.py tests/unit/test_knowledge_access.py tests/unit/test_s85_migration.py tests/unit/test_transcript_memory.py -q
+uv run pytest tests/integration/test_s8_knowledge_ipc.py tests/integration/test_s8_knowledge_tui.py tests/integration/test_s8_memory_worker.py -v
+uv run ruff check src tests scripts
+uv run mypy src
+uv run pytest tests/unit -v
+uv run pytest tests/integration -v
+uv run python scripts/gen_protocol_doc.py
+uv run python scripts/gen_protocol_doc.py --check
+uv run python scripts/run_evals.py --mode deterministic
+```
+
+## 五、实施后的验证记录
+
+在 Windows Python 3.12.10 环境中安装锁定依赖，从仓库根执行。测试进程使用 UTF-8，并清除 `NO_COLOR` 以验证真实终端颜色。测试数据库、模型文件尝试下载目录和终端运行目录都与日常数据分开。
+
+| 验证 | 结果 |
+| --- | --- |
+| `pytest tests/unit` | 394 项通过，4 项因缺少本地 Embedding 文件跳过。 |
+| `pytest tests/integration/test_s8_knowledge_tui.py tests/integration/test_s8_workspace_tui.py` | 12 项通过，2 项依赖模型凭据与本地 Embedding 的测试跳过。通过项包括窄屏切页、项目记忆编辑、个人自动记忆授权、背景通知与撤销、断线恢复。 |
+| `pytest tests/integration --ignore=tests/integration/test_s8_knowledge_tui.py --ignore=tests/integration/test_s8_workspace_tui.py` | 39 项通过，2 项依赖模型凭据与本地 Embedding 的测试跳过。通过项包括真实模型的个人原文自动写入及撤销、项目周期整理与待审。 |
+| `ruff check src tests scripts`、`mypy src`、协议文档 `--check` | 全部通过。 |
+| `python scripts/run_evals.py --mode deterministic` | 28 项通过。 |
+| Windows 真实终端 | 使用 `python -m shorekeeper.tui --static-art` 在独立数据目录连接本地守护进程，验证 `Ctrl+K`、Memory/RAG/Dreaming 切换、`Esc` 回到工作区和 `Ctrl+Q` 退出。键盘编辑、授权和变更撤销另由连接真实守护进程的 Textual Pilot 验证。 |
+
+需要本地 Embedding 文件的用例仍待有模型文件时复验。本机连接固定版本模型下载地址超时，保留已通过的词法检索、外部检索测试和真实模型后台记忆结果。

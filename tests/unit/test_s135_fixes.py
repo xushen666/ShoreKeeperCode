@@ -18,18 +18,16 @@ from shorekeeper.core.bus.events import (
 )
 from shorekeeper.core.config import LlmConfig, ShoreKeeperConfig, get_config
 from shorekeeper.core.context import ExecutionContext
-from shorekeeper.core.dreaming.pipeline import DreamingPipeline
+from shorekeeper.core.dreaming.pipeline import _parse_suggestions
 from shorekeeper.core.dreaming.worker import DreamingWorker
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.knowledge_service import KnowledgeService
 from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
 from shorekeeper.core.loop import AgentLoop
-from shorekeeper.core.memory.base import MemorySource
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.permissions.manager import PermissionManager
 from shorekeeper.core.rag.document import _code_chunks
 from shorekeeper.core.rag.pipeline import RAGPipeline
-from shorekeeper.core.retrieval.base import content_hash
 from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.session.model import Session
 from shorekeeper.core.session.store import SessionStore
@@ -196,33 +194,17 @@ def test_ac01_ac02_access_preserve_and_triad_roles(tmp_path: Path) -> None:
     assert "explorer" not in names
 
 
-# 功能：验证 AC-04 超长单行 JSON 切片去重与 Dreaming Step 1 解析带围栏 JSON
-# 设计：构造超过块大小的单行 JSON 验证 locator 唯一；在 dream 模式下模拟 ```json 围栏返回确认不崩溃
-@pytest.mark.asyncio
-async def test_ac04_code_chunks_dedup_and_dreaming_fence(tmp_path: Path) -> None:
+# 功能：验证 AC-04 超长单行 JSON 切片去重与 Dreaming 解析带围栏 JSON。
+# 设计：构造超长 JSON 验证定位唯一，并直接解析带围栏的空建议列表。
+def test_ac04_code_chunks_dedup_and_dreaming_fence() -> None:
     long_json = ('{"k": "' + ("x" * 3200) + '"}\n').encode("utf-8")
     chunks = _code_chunks(long_json, ".json")
     locators = [c.locator for c in chunks]
     assert len(locators) > 1
     assert len(locators) == len(set(locators))
 
-    db = SQLiteStore(tmp_path / "dream.db")
-    fenced_obs = "```json\n[]\n```"
-    provider = _FakeProvider([LlmResponse(stop_reason="end_turn", text=fenced_obs)])
-    pipeline = DreamingPipeline(MemoryManager.for_store(db), provider)
-    sources = {
-        "r1:user": MemorySource(
-            session_id="s1",
-            run_id="r1",
-            text="hello",
-            content_hash=content_hash("hello"),
-            locator="用户消息",
-        )
-    }
-    drafts = await pipeline.prepare(
-        "project:p1", "job-1", "dream", sources, check_authorized=lambda: None,
-    )
-    assert drafts == []
+    drafts = _parse_suggestions("```json\n[]\n```", "dream", {}, {})
+    assert not drafts.automatic and not drafts.pending
 
 
 # 功能：验证 AC-05 受限子目录跳过、workspace 子目录检索、敏感路径识别及自动压缩保留新消息

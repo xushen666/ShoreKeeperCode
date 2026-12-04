@@ -19,9 +19,10 @@ description: "用工作台管理项目和会话，按使用场景选择交互或
 | --- | --- |
 | 项目列表、绑定当前会话 | `Ctrl+P`、`Ctrl+B` |
 | 打开会话列表、创建会话 | `Ctrl+O`、`/new` |
+| 查找已完成轮次或查看会话笔记 | 在 `Ctrl+O` 中选定会话。用 `/notes` 打开当前会话笔记 |
 | 结束当前会话、继续已结束的会话 | `Ctrl+E`、`Ctrl+R` |
 | 请求取消当前运行 | `Ctrl+X` |
-| 打开记忆与知识库 | `Ctrl+K` 或 `/knowledge` |
+| 管理记忆、导入资料或审核后台变更 | `Ctrl+K` 或 `/knowledge`，进入 Memory、RAG 或 Dreaming |
 | 压缩当前上下文 | `/compact`，可附一段希望保留的重点 |
 | 复制回答、退出工作台 | `Ctrl+Y`、`Ctrl+Q` |
 

@@ -40,7 +40,7 @@ sequenceDiagram
 
 历史窗口通过 `session.get_history` 读取已保存的消息。模型输入由 `SessionStore.read_messages()` 组装。它先读取全量历史，按已有检查点替换旧消息前缀，去除无法配对的 `tool_use` 和 `tool_result`，并按配置缩短过长的工具结果。默认超过 `8000` 字符时保留前 `4000` 字符。这个字符限制作用于模型输入。历史文件还可用于查看原始存储内容。 [存储实现](../../src/shorekeeper/core/session/store.py) · [上下文预算](../../src/shorekeeper/core/compact/budget.py) · [配置](../../src/shorekeeper/core/config.py)
 
-运行时还会加载用户和项目的 `context.md`、会话笔记和状态，并按授权生成记忆预加载内容。这些背景会参与模型输入。与项目资料的检索、跨会话记忆和来源核验有关的步骤见各自专题。 [上下文模型](../../src/shorekeeper/core/context.py) · [记忆](memory.md) · [检索与引用](rag.md)
+运行时还会加载用户和项目的 `context.md`、会话笔记和状态。`EvidenceRun` 根据本轮问题和会话的范围授权选择少量记忆，发送请求前复核来源与修订。用 `Ctrl+O` 选中会话后，可查找其已完成轮次或阅读会话笔记。聊天恢复仍从同一会话的消息视图开始。 [上下文模型](../../src/shorekeeper/core/context.py) · [会话来源](../../src/shorekeeper/core/session/transcripts.py) · [记忆](memory.md) · [检索与引用](rag.md)
 
 ## 压缩之后怎样继续
 

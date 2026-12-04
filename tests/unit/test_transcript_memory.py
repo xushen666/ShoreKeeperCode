@@ -4,9 +4,9 @@ from shorekeeper.core.access import AccessStore
 from shorekeeper.core.bus.events import RunFinishedEvent, RunStartedEvent
 from shorekeeper.core.events.writer import EventWriter
 from shorekeeper.core.memory.base import MemorySource
-from shorekeeper.core.memory.layers.transcripts import TranscriptAccess, TranscriptMemory
 from shorekeeper.core.session.model import Session
 from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.session.transcripts import TranscriptAccess, TranscriptMemory
 
 _TIME = "2026-11-25T00:00:00+00:00"
 
