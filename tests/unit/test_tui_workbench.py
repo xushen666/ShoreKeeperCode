@@ -105,11 +105,16 @@ async def test_sidebar_panels_reflect_tasks_changes_mcp_skills_and_memory() -> N
         app.memory_panel.start_run("run-1234567890")
         app.memory_panel.set_step(2)
         app.memory_panel.set_usage(320, 80, 0.25)
-        app.memory_panel.set_memory_status(project=True, personal=False, important=True, pending=3)
+        app.memory_panel.set_memory_status(
+            project=True, personal=False, important=True,
+            project_automation={"enabled": True, "queued": 1, "pending_review_count": 3},
+            personal_automation={"enabled": False},
+        )
         mem_text = _plain(app.memory_panel.body.content)
         assert "步骤 2" in mem_text
         assert "项目/偏好" in mem_text
-        assert "待审建议: 3" in mem_text
+        assert "项目开启  队列1 待审3" in mem_text
+        assert "个人关闭" in mem_text
 
         app.tasks_panel.on_tool("task_create", {"subject": "读取源码"})
         app.tasks_panel.on_tool("task_create", {"subject": "更新测试"})

@@ -132,6 +132,7 @@ class AnthropicProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         await bus.publish(
             LlmModelSelectedEvent(run_id=run_id, model=self._model, strategy="static", ts=_now())
@@ -159,6 +160,8 @@ class AnthropicProvider:
         }
         if tools:
             kwargs["tools"] = tools
+            if not allow_tools:
+                kwargs["tool_choice"] = {"type": "none"}
 
         text_parts: list[str] = []
         final_message: Any = None

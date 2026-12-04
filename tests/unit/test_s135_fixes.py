@@ -16,20 +16,18 @@ from shorekeeper.core.bus.events import (
     SessionMessageReceivedEvent,
     SubagentStartedEvent,
 )
-from shorekeeper.core.config import LlmConfig, ShoreKeeperConfig, get_config
+from shorekeeper.core.config import LlmConfig, get_config
 from shorekeeper.core.context import ExecutionContext
-from shorekeeper.core.dreaming.pipeline import DreamingPipeline
+from shorekeeper.core.dreaming.pipeline import _parse_suggestions
 from shorekeeper.core.dreaming.worker import DreamingWorker
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.knowledge_service import KnowledgeService
 from shorekeeper.core.llm.types import LlmResponse, ToolCallBlock, UsageStats
 from shorekeeper.core.loop import AgentLoop
-from shorekeeper.core.memory.base import MemorySource
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.permissions.manager import PermissionManager
 from shorekeeper.core.rag.document import _code_chunks
 from shorekeeper.core.rag.pipeline import RAGPipeline
-from shorekeeper.core.retrieval.base import content_hash
 from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.session.model import Session
 from shorekeeper.core.session.store import SessionStore
@@ -65,8 +63,9 @@ class _FakeProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
-        del tool_schemas, bus, run_id, step, system
+        del tool_schemas, bus, run_id, step, system, allow_tools
         self.seen_messages.append(list(messages))
         idx = self.calls
         self.calls += 1
@@ -100,7 +99,7 @@ def test_ac07_config_removes_router_and_validates_keep(
 
 
 # 功能：验证 AC-07 中 SessionStore、KnowledgeService 与 SubagentBudget.default_max_steps 真实生效
-# 设计：传入小上限构造三者后检查 read_messages 截断长度、EvidenceRun 参数以及未配步数子代理的实际步数上限
+# 设计：检查消息截断长度、EvidenceRun 参数，以及主 Agent 未配置上限时子 Agent 仍使用自身预算
 @pytest.mark.asyncio
 async def test_ac07_wired_runtime_limits(tmp_path: Path) -> None:
     store = SessionStore(tmp_path / "sessions", tool_result_limit=40, tool_result_keep=12)
@@ -167,7 +166,7 @@ async def test_ac07_wired_runtime_limits(tmp_path: Path) -> None:
         parent_bus=EventBus(),
         parent_run_id="p-run",
         permission_manager=None,
-        max_steps=30,
+        max_steps=None,
         task_registry=BackgroundTaskRegistry(),
         runs_dir=tmp_path / "runs",
         session_id=sess.id,
@@ -196,33 +195,17 @@ def test_ac01_ac02_access_preserve_and_triad_roles(tmp_path: Path) -> None:
     assert "explorer" not in names
 
 
-# 功能：验证 AC-04 超长单行 JSON 切片去重与 Dreaming Step 1 解析带围栏 JSON
-# 设计：构造超过块大小的单行 JSON 验证 locator 唯一；在 dream 模式下模拟 ```json 围栏返回确认不崩溃
-@pytest.mark.asyncio
-async def test_ac04_code_chunks_dedup_and_dreaming_fence(tmp_path: Path) -> None:
+# 功能：验证 AC-04 超长单行 JSON 切片去重与 Dreaming 解析带围栏 JSON。
+# 设计：构造超长 JSON 验证定位唯一，并直接解析带围栏的空建议列表。
+def test_ac04_code_chunks_dedup_and_dreaming_fence() -> None:
     long_json = ('{"k": "' + ("x" * 3200) + '"}\n').encode("utf-8")
     chunks = _code_chunks(long_json, ".json")
     locators = [c.locator for c in chunks]
     assert len(locators) > 1
     assert len(locators) == len(set(locators))
 
-    db = SQLiteStore(tmp_path / "dream.db")
-    fenced_obs = "```json\n[]\n```"
-    provider = _FakeProvider([LlmResponse(stop_reason="end_turn", text=fenced_obs)])
-    pipeline = DreamingPipeline(MemoryManager.for_store(db), provider)
-    sources = {
-        "r1:user": MemorySource(
-            session_id="s1",
-            run_id="r1",
-            text="hello",
-            content_hash=content_hash("hello"),
-            locator="用户消息",
-        )
-    }
-    drafts = await pipeline.prepare(
-        "project:p1", "job-1", "dream", sources, check_authorized=lambda: None,
-    )
-    assert drafts == []
+    drafts = _parse_suggestions("```json\n[]\n```", "dream", {}, {})
+    assert not drafts.automatic and not drafts.pending
 
 
 # 功能：验证 AC-05 受限子目录跳过、workspace 子目录检索、敏感路径识别及自动压缩保留新消息
@@ -393,4 +376,3 @@ async def test_ac06_ipc_scope_trace_and_tui_panels(monkeypatch: pytest.MonkeyPat
     first_row = captured[-1].renderables[0]
     assert first_row.plain.startswith("失败")
     assert any(span.style == S_ERROR for span in first_row.spans)
-    assert ShoreKeeperConfig().agent.max_steps > 0

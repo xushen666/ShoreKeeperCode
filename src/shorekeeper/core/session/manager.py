@@ -122,7 +122,10 @@ class SessionManager:
 
     # 判断工作区是否有任何会话正在运行
     def workspace_busy(self, workspace_id: str) -> bool:
-        return any(self._sessions[sid].workspace_id == workspace_id for sid in self._active_runs)
+        return any(
+            (self._sessions[sid].workspace_id or "personal") == workspace_id
+            for sid in self._active_runs.copy()
+        )
 
     # 从实际会话目录读取用户可选择的笔记内容
     def knowledge_notes(self, sid: str) -> str:
@@ -222,33 +225,53 @@ class SessionManager:
             self._read_history(session)
             run_id = run_id or new_run_id()
             workspace_id = session.workspace_id
+            scope = workspace_id or "personal"
             worker = self._memory_worker
             version = None
-            if worker and workspace_id:
+            if worker is not None:
                 try:
-                    version = worker.snapshot(workspace_id)
+                    version = await asyncio.to_thread(worker.snapshot, scope)
                 except Exception as exc:
                     log.error("读取记忆授权失败 run_id=%s category=%s",
                               run_id, type(exc).__name__)
             self._active_runs.add(sid)
+            cancelled: asyncio.CancelledError | None = None
             try:
-                event, outcome = await self._run_message(
+                outcome = await self._run_message(
                     session, prepared, run_id, workspace_root, approval_mode=approval_mode,
                 )
+            except asyncio.CancelledError as exc:
+                outcome = None
+                cancelled = exc
             finally:
                 self._active_runs.remove(sid)
-        if worker and workspace_id and version is not None and outcome.status == "success":
+            session.updated_at = _now()
+            event: SessionClosedEvent | SessionWaitingForInputEvent
+            if session.mode == "one_shot":
+                session.status = "closed"
+                event = SessionClosedEvent(session_id=sid, ts=session.updated_at)
+            else:
+                session.status = "waiting_for_input"
+                event = SessionWaitingForInputEvent(
+                    session_id=sid, last_run_id=run_id, ts=session.updated_at,
+                )
+            self._store.write_meta(session)
+        if (
+            outcome is not None and outcome.status == "success"
+            and worker is not None and version is not None
+        ):
             try:
-                worker.enqueue(
-                    workspace_id, sid, run_id, version, prepared.content,
-                    "" if outcome.personal_evidence else outcome.result,
+                await asyncio.to_thread(
+                    worker.enqueue, scope, sid, run_id, version, prepared.content,
                 )
             except Exception as exc:
                 log.error("记忆入队失败 run_id=%s category=%s", run_id, type(exc).__name__)
         await self._bus.publish(event)
+        if cancelled is not None:
+            raise cancelled
         return run_id
 
-    # 在会话锁内记录消息、执行运行并保存完成状态
+    # 在会话锁内记录消息并执行运行
     async def _run_message(
         self,
         session: Session,
@@ -257,7 +280,7 @@ class SessionManager:
         workspace_root: Path | None,
         *,
         approval_mode: str = "default",
-    ) -> tuple[SessionClosedEvent | SessionWaitingForInputEvent, RunOutcome]:
+    ) -> RunOutcome:
         sid = session.id
         self._store.append_message(sid, "user", prepared.content, run_id)
         if not session.title:
@@ -295,7 +318,7 @@ class SessionManager:
             run = partial(run, approval_mode=approval_mode)
         if skill is not None:
             run = partial(run, root_goal=prepared.skill_arguments or prepared.content)
-        outcome = await run(
+        return await run(
             prepared.goal,
             run_id=run_id,
             session=session,
@@ -303,17 +326,6 @@ class SessionManager:
             system_prompt_override=prepared.goal if skill else None,
             tool_whitelist=skill.allowed_tools if skill else None,
         )
-
-        session.updated_at = _now()
-        if session.mode == "one_shot":
-            session.status = "closed"
-            self._store.write_meta(session)
-            return SessionClosedEvent(session_id=sid, ts=session.updated_at), outcome
-        session.status = "waiting_for_input"
-        self._store.write_meta(session)
-        return SessionWaitingForInputEvent(
-            session_id=sid, last_run_id=run_id, ts=session.updated_at,
-        ), outcome
 
     # 关闭指定 session 并更新 meta.json
     async def close(self, sid: str) -> None:

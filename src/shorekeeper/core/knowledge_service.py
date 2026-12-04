@@ -12,12 +12,9 @@ from shorekeeper.core.memory.base import (
     MemoryRepresentation,
     MemorySource,
     MemoryTarget,
-    NoteRef,
-    SearchableLayer,
     SuggestionDraft,
 )
 from shorekeeper.core.memory.credentials import has_credential
-from shorekeeper.core.memory.layers.transcripts import TranscriptAccess
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.rag.document import DocumentRecord
 from shorekeeper.core.rag.pipeline import RAGPipeline
@@ -26,10 +23,10 @@ from shorekeeper.core.retrieval.base import (
     EvidenceRef,
     IndexUnavailable,
     StoreError,
-    content_hash,
 )
 from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.session.model import Session
+from shorekeeper.core.session.transcripts import TranscriptAccess, TranscriptMemory
 
 
 # 校验当前操作需要的参数已填写
@@ -42,7 +39,10 @@ def _required[T](value: T | None, field: str) -> T:
 # 返回终端可以查看和编辑的记忆记录
 def _memory_item(record: MemoryRecord | MemoryRepresentation) -> dict[str, Any]:
     if isinstance(record, MemoryRepresentation):
-        return {**record.model_dump(mode="json"), "id": record.representation_id}
+        return {
+            **record.model_dump(mode="json"), "id": record.representation_id,
+            "kind": "representation",
+        }
     return {
         **record.model_dump(mode="json"), "id": record.memory_id, "content": record.text,
     }
@@ -64,6 +64,8 @@ class KnowledgeService:
         worker: DreamingWorker,
         recipient: str,
         *,
+        transcripts: TranscriptMemory | None = None,
+        retrieval_services: tuple[str, ...] = (),
         evidence_max_hits: int = 15,
         evidence_max_bytes: int = 24_576,
     ) -> None:
@@ -73,20 +75,15 @@ class KnowledgeService:
         self._access = access
         self.worker = worker
         self.recipient = recipient
+        self._transcripts = transcripts
+        self._retrieval_services = retrieval_services
         self._evidence_max_hits = evidence_max_hits
         self._evidence_max_bytes = evidence_max_bytes
 
     # 为未显式配置过权限的新/已有会话自动启用个人记忆（有项目时一并启用项目记忆）与重要记忆预加载
     def ensure_default_access(self, session_id: str, workspace_id: str | None) -> SessionAccess:
         if not self._access.has_record(session_id, workspace_id, self.recipient):
-            return self._access.configure(
-                session_id,
-                workspace_id,
-                self.recipient,
-                project=(workspace_id is not None),
-                personal=True,
-                important=True,
-            )
+            return self._access.initialize_default(session_id, workspace_id, self.recipient)
         return self._access.read(session_id, workspace_id, self.recipient)
 
     # 在未归属会话绑定项目时平滑迁移既有授权记录，避免重开用户已关闭的权限
@@ -94,23 +91,17 @@ class KnowledgeService:
         self._access.migrate_workspace(session_id, workspace_id, self.recipient)
 
     # 只为明确授权且范围当前有效的会话运行创建证据状态
-    def evidence(self, session: Session) -> EvidenceRun | None:
+    def evidence(self, session: Session, query: str = "") -> EvidenceRun | None:
         grant = self.ensure_default_access(session.id, session.workspace_id)
         if not grant.scopes:
             return None
         return EvidenceRun(
             self._memory, self._rag, self._access, session.id, session.workspace_id,
             self.recipient, grant,
+            query=query,
             max_hits=self._evidence_max_hits,
             max_bytes=self._evidence_max_bytes,
         )
-
-    # 为已授权会话构建精简核心记忆注入视图（Profile + 规则 + 主题目录）
-    def core_context(self, session: Session) -> str:
-        grant = self.ensure_default_access(session.id, session.workspace_id)
-        if not grant.scopes:
-            return ""
-        return self._memory.build_core_context(grant)
 
     # 汇总当前作用域中的索引状态供终端显示
     def _index_status(self, scope: str) -> str:
@@ -139,8 +130,14 @@ class KnowledgeService:
             "id": hit.ref.source_id, "title": hit.title, "content": hit.text,
             "scope": hit.scope, "locator": hit.ref.locator, "ref": hit.ref.model_dump(mode="json"),
         }
-        if hit.ref.source_kind in {"memory", "representation"}:
+        if hit.ref.source_kind in {"memory", "representation", "episode", "procedural"}:
             records = self._memory.source_notes(hit)
+            if hit.ref.source_kind != "representation":
+                record = records[0]
+                result.update(
+                    category=record.category, important=record.important,
+                    status=record.status, revision=record.revision,
+                )
             result["sources"] = [
                 self._source_item(source, history)
                 for record in records for source in record.sources
@@ -154,41 +151,50 @@ class KnowledgeService:
     def _source_item(
         self, source: MemorySource, history: TranscriptAccess | None,
     ) -> dict[str, Any]:
-        if history is None or source.session_id is None:
+        if source.session_id is None:
             return source.model_dump(mode="json")
-        result = self._memory.get_transcript_source(history, source)
-        if result.source is None:
+        result = (
+            self._transcripts.get_source(history, source)
+            if self._transcripts is not None and history is not None else None
+        )
+        if result is None or result.source is None:
             hidden = {"text", "content_hash"}
             if has_credential(source.locator):
                 hidden.add("locator")
             return {
                 **source.model_dump(mode="json", exclude=hidden),
-                "status": result.status,
+                "status": "unavailable",
             }
         return {**result.source.model_dump(mode="json"), "status": result.status}
 
-    # 从当前活动笔记捕获来源修订并提交待审主题。
-    def _propose_theme(self, cmd: KnowledgeManageCommand, scope: str) -> KnowledgeManageResult:
-        refs = []
-        for item in cmd.items:
-            note = self._memory.get_memory(scope, item.id)
-            refs.append(NoteRef(
-                memory_id=note.memory_id, revision=note.revision,
-                content_hash=content_hash(note.text),
-            ))
-        if bool(cmd.id) != bool(cmd.expected_revision):
-            raise StoreError("更新主题需要主题 ID 和预期修订")
-        representation = (
-            MemoryTarget(memory_id=cmd.id, revision=_required(cmd.expected_revision, "主题修订"))
-            if cmd.id else None
+    # 返回指定会话当前获得授权的历史片段。
+    async def search_history(
+        self, session_id: str, workspace_id: str | None, query: str, *,
+        session_ids: list[str], offset: int, limit: int,
+    ) -> KnowledgeManageResult:
+        if self._transcripts is None:
+            raise StoreError("当前服务没有会话历史入口")
+        scope = workspace_id or "personal"
+        grant = self.ensure_default_access(session_id, workspace_id)
+        if scope not in grant.scopes:
+            raise StoreError("请授权当前会话访问该范围的历史")
+        history_access = TranscriptAccess(session_id, self.recipient, grant, scope)
+        sources = await asyncio.to_thread(
+            self._transcripts.search, history_access, query,
+            session_ids=session_ids or [session_id], offset=offset, limit=limit,
         )
-        draft = SuggestionDraft(
-            operation="theme", text=_required(cmd.content, "主题正文"),
-            title=_required(cmd.query, "主题标题"), reason="用户选择已确认笔记",
-            source_notes=refs, representation_target=representation,
-        )
-        ids = self._memory.stage_suggestions(scope, [draft])
-        return KnowledgeManageResult(items=[{"id": suggestion_id} for suggestion_id in ids])
+        return KnowledgeManageResult(items=[{
+            **source.model_dump(mode="json"), "content": source.text, "status": "raw",
+            "id": f"{source.session_id}:{source.run_id}:{source.locator}",
+            "title": source.locator,
+        } for source in sources])
+
+    # 汇总队列进度、待审建议和已提交变更游标。
+    def _automation_status(self, scope: str) -> dict[str, Any]:
+        status = self.worker.status(scope).model_dump(mode="json")
+        status["pending_review_count"] = self._memory.pending_review_count(scope)
+        status["latest_change"] = self._memory.latest_change(scope)
+        return status
 
     # 返回当前会话的授权和本项目的后台任务状态
     def _status(
@@ -198,13 +204,17 @@ class KnowledgeService:
             self.ensure_default_access(session_id, workspace_id)
             if session_id else SessionAccess()
         )
+        project_automation = self._automation_status(workspace_id) if workspace_id else None
         return KnowledgeManageResult(
             recipient=self.recipient,
             project=workspace_id is not None and workspace_id in grant.scopes,
             personal="personal" in grant.scopes,
             important=grant.important,
-            automation=self.worker.status(workspace_id).model_dump(mode="json")
-            if workspace_id else None,
+            automation=project_automation,
+            memory_revision=2,
+            project_automation=project_automation,
+            personal_automation=self._automation_status("personal"),
+            retrieval_services=list(self._retrieval_services),
         )
 
     # 处理知识库管理操作，工作区归属已经由 IPC 入口核验
@@ -213,7 +223,7 @@ class KnowledgeService:
         workspace_root: Path | None, notes: str = "",
     ) -> KnowledgeManageResult:
         action = cmd.action
-        if action in {"status", "authorize", "automation"}:
+        if action in {"status", "authorize", "automation", "configure_automation"}:
             if action == "authorize":
                 if cmd.recipient != self.recipient and (cmd.project or cmd.personal):
                     raise StoreError("请确认当前模型接收端")
@@ -221,39 +231,58 @@ class KnowledgeService:
                     _required(cmd.session_id, "会话"), workspace_id, self.recipient,
                     cmd.project, cmd.personal, cmd.important,
                 )
-            if action == "automation":
-                self.worker.configure(
-                    _required(workspace_id, "项目"), enabled=_required(cmd.enabled, "启用状态"),
-                    recipient=cmd.recipient or "",
+            if action in {"automation", "configure_automation"}:
+                scope = (
+                    "personal" if action == "configure_automation" and cmd.scope == "personal"
+                    else _required(workspace_id, "项目")
                 )
-            return self._status(cmd.session_id, workspace_id)
+                enabled = _required(cmd.enabled, "启用状态")
+                mode = cmd.mode if enabled and action == "configure_automation" else None
+                if enabled and action == "configure_automation" and mode is None:
+                    raise StoreError("请选择写入模式")
+                await asyncio.to_thread(
+                    self.worker.configure, scope, enabled=enabled,
+                    recipient=cmd.recipient or "", mode=mode,
+                )
+            return await asyncio.to_thread(self._status, cmd.session_id, workspace_id)
 
         scope = "personal" if cmd.scope == "personal" else _required(workspace_id, "项目")
         if action == "history":
             if cmd.scope != "project":
                 raise StoreError("会话历史查询需要项目范围")
-            session_id = _required(cmd.session_id, "发起查询的会话")
-            grant = self.ensure_default_access(session_id, scope)
-            if scope not in grant.scopes:
-                raise StoreError("请授权当前会话访问本项目历史")
-            history_access = TranscriptAccess(session_id, self.recipient, grant)
-            sources = await asyncio.to_thread(
-                self._memory.search_transcripts, history_access, _required(cmd.query, "搜索内容"),
-                session_ids=cmd.history_session_ids or [session_id],
+            return await self.search_history(
+                _required(cmd.session_id, "发起查询的会话"), workspace_id,
+                _required(cmd.query, "搜索内容"), session_ids=cmd.history_session_ids,
                 offset=cmd.offset, limit=cmd.limit,
             )
-            return KnowledgeManageResult(items=[{
-                **source.model_dump(mode="json"), "content": source.text, "status": "raw",
-                "id": f"{source.session_id}:{source.run_id}:{source.locator}",
-                "title": source.locator,
-            } for source in sources])
         if action == "memories":
-            records = self._memory.list_memories(scope)
+            if cmd.memory_revision == 2 and cmd.record_status == "disabled" and not cmd.category:
+                items = [
+                    _memory_item(record)
+                    for record in self._memory.list_memories(scope, status="disabled")
+                ] + [
+                    _memory_item(record) for record in self._memory.list_representations(scope)
+                ]
+                items.sort(key=lambda record: (record["updated_at"], record["id"]), reverse=True)
+                items = items[cmd.offset:cmd.offset + cmd.limit]
+            elif cmd.memory_revision == 2:
+                records = self._memory.list_memories(
+                    scope, category=cmd.category, status=cmd.record_status,
+                    offset=cmd.offset, limit=cmd.limit,
+                )
+                items = [_memory_item(record) for record in records]
+            else:
+                items = [
+                    _memory_item(record) for record in self._memory.list_memories(scope)
+                    if record.category not in {"goal", "rule"}
+                ]
             return KnowledgeManageResult(
-                items=[_memory_item(record) for record in records],
+                items=items,
                 index_status=self._index_status(scope),
             )
         if action == "save":
+            if cmd.category in {"goal", "rule"} and cmd.memory_revision != 2:
+                raise StoreError("请使用新版记忆管理器保存该类别")
             memory = self._memory.save_memory(
                 scope, _required(cmd.content, "记忆正文"), cmd.category or "fact",
                 memory_id=cmd.id, expected_revision=cmd.expected_revision,
@@ -270,7 +299,7 @@ class KnowledgeService:
                 _memory_item(record) for record in self._memory.list_representations(scope)
             ], index_status=self._index_status(scope))
         if action == "propose_theme":
-            return self._propose_theme(cmd, scope)
+            raise StoreError("主题发布已停用，请在 Memory 或 Dreaming 管理记忆")
         if action in {"disable_representation", "delete_representation"}:
             target = MemoryTarget(
                 memory_id=_required(cmd.id, "主题 ID"),
@@ -307,14 +336,10 @@ class KnowledgeService:
         if action == "search":
             hits: list[EvidenceHit] = []
             query = _required(cmd.query, "搜索内容")
-            if cmd.kind != "document":
-                layers: tuple[SearchableLayer, ...] = ("notes", "representations")
-                if cmd.kind == "memory":
-                    layers = ("notes",)
-                elif cmd.kind == "representation":
-                    layers = ("representations",)
+            if cmd.kind in (None, "memory"):
                 hits.extend(await asyncio.to_thread(
-                    self._memory.search, SessionAccess(scopes=(scope,)), query, layers=layers,
+                    self._memory.search, SessionAccess(scopes=(scope,)), query,
+                    category=cmd.category if cmd.memory_revision == 2 else None,
                 ))
             if cmd.kind in (None, "document"):
                 hits.extend(await asyncio.to_thread(
@@ -345,10 +370,10 @@ class KnowledgeService:
             if hit is None:
                 raise StoreError("该来源不可访问，或其修订已变化")
             history = None
-            if cmd.session_id and cmd.scope == "project":
-                grant = self.ensure_default_access(cmd.session_id, scope)
+            if cmd.session_id:
+                grant = self.ensure_default_access(cmd.session_id, workspace_id)
                 if scope in grant.scopes:
-                    history = TranscriptAccess(cmd.session_id, self.recipient, grant)
+                    history = TranscriptAccess(cmd.session_id, self.recipient, grant, scope)
             item = await asyncio.to_thread(self._evidence_item, hit, history)
             return KnowledgeManageResult(items=[item])
         if action in {"pending", "themes"}:
@@ -361,8 +386,18 @@ class KnowledgeService:
                     "content": draft.text,
                     "current": [_memory_item(record) for record in draft.current],
                 }
-                for draft in drafts if action != "themes" or draft.operation == "theme"
+                for draft in drafts
+                if (action != "themes" or draft.operation == "theme")
+                and (cmd.memory_revision == 2 or draft.category not in {"goal", "rule"})
             ])
+        if action == "changes":
+            changes = self._memory.list_changes(scope, offset=cmd.offset, limit=cmd.limit)
+            return KnowledgeManageResult(items=[
+                {**change.model_dump(mode="json"), "id": change.change_id} for change in changes
+            ])
+        if action == "undo_change":
+            restored = self._memory.undo_change(scope, _required(cmd.id, "变更 ID"))
+            return await self._updated(scope, [_memory_item(record) for record in restored])
         if action == "review":
             if cmd.items and cmd.id:
                 raise StoreError("请明确选择单条或批量审核")
@@ -376,10 +411,12 @@ class KnowledgeService:
             )
             return await self._updated(scope, [_memory_item(record) for record in reviewed])
 
-        if cmd.scope != "project" or not cmd.session_id:
+        if not cmd.session_id or (cmd.memory_revision != 2 and cmd.scope != "project"):
             raise StoreError("请选择项目内的会话笔记")
         if action == "notes":
             return KnowledgeManageResult(items=[{"content": notes}])
+        if scope != (workspace_id or "personal"):
+            raise StoreError("会话笔记只能在所属范围创建建议")
         selected = _required(cmd.query, "笔记原文")
         start = notes.find(selected)
         if start < 0:

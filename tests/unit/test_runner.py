@@ -25,6 +25,7 @@ class _EndTurnProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         return LlmResponse(stop_reason="end_turn", text="done")
 
@@ -44,6 +45,7 @@ class _LoopingProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self._call += 1
         tc = ToolCallBlock(id=f"t{self._call}", name="unknown_tool", input={})
@@ -67,6 +69,7 @@ class _CapturingProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self.messages = [dict(m) for m in messages]
         self.system = system
@@ -279,6 +282,7 @@ async def test_session_registers_note_save_tool(tmp_path: Path) -> None:
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             self.calls += 1
             if self.calls == 1:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from shorekeeper.core.memory.loader import load_context_file
+from shorekeeper.core.context_files import load_context_file
 
 
 # 功能：验证文件存在时返回去除首尾空格的完整内容

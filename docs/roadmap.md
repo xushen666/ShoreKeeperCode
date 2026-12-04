@@ -19,6 +19,7 @@ ShoreKeeperCode 保留 TUI 和本机后台程序，逐步完成记忆体系、RA
 | [S14 · 独立网站](./stages/s14.md) | S13、S8.6 | Astro 官网、工作台实录、专题导航和 GitHub Pages 发布。 | 直接打开快速开始和专题页，核对子路径、资源与 404。 |
 | [S15 · 文档维护](./stages/s15.md) | S13.5、S14 | README、用户指南、架构与扩展开发文档，官网共用指南和架构正文。 | 跑一次首次任务，核对源码、相对链接和两种网站构建。 |
 | [S15.1 · 首次运行与审查结果修复](./stages/s15.1.md) | S10、S13、S15 | 更新 DeepSeek 示例，统一版本来源，复用仍在启动的守护进程，校验审查结论。 | 比较安装包和 CLI 版本；延迟 MCP 握手，核对 PID；检查无效审查结果的终态。 |
+| [Memory Refactor · 长期记忆、Dreaming 与 TUI](./stages/memory-refactor/DESIGN.md) | S7.5、S8/S8.5/S8.6、S13.5 | 统一长期记忆、个人和项目自动授权、分级写入与撤销、历史数据迁移和三个管理页面。 | 在授权范围内自动保存明确陈述，核对另一项目隔离、变更撤销及旧引用。 |
 
 使用项目从 [用户指南](guide/README.md) 开始。要查当前调用链，可读 [技术架构](architecture/README.md)。要了解当时为什么修改某个模块，以及验收覆盖哪些行为，则打开对应的阶段记录。
 
@@ -30,7 +31,9 @@ flowchart LR
     Trigger["手动、定时与文件事件 · S9 设计"] -.-> Jobs["Job 和检查点 · 待实施"]
     Jobs -.-> Core
     Core --> Run["AgentRunner & 守卫层"]
-    Run <-->|"三层记忆 / 自主 RAG / 统一引用"| S8["S8：Memory + RAG + 容错校验"]
+    Run <-->|"授权后的活动记忆与资料引用"| S8["Memory / RAG / 引用校验"]
+    Core -->|"授权范围内的成功轮次"| Dreaming["Dreaming · 提取、整理与分级写入"]
+    Dreaming -->|"应用或待审核"| S8
     Run -->|"模型可调用 spawn_agent"| Supervisor["多 Agent 工具与角色"]
     Run -->|"内置工具 + MCP 包装"| Tools["S11：五大工具领域"]
     S8 --> Checks["S12：固定评测、五层 Trace 与安全回归"]

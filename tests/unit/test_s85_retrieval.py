@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from shorekeeper.core.memory.retrieval import ContextRetriever
-from shorekeeper.core.memory.store import DocumentChunk, MemoryStore
 from shorekeeper.core.retrieval.base import EvidenceHit, EvidenceRef, SourceKind, content_hash
+from shorekeeper.core.retrieval.hybrid import HybridRetriever as ContextRetriever
+from tests.unit.memory_fixture import DocumentChunk, MemoryStore
 
 
 # 功能：验证 Chroma 按作用域、证据来源及检索文字过滤向量。

@@ -264,6 +264,7 @@ class OpenAICompatibleProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         await bus.publish(
             LlmModelSelectedEvent(run_id=run_id, model=self._model, strategy="static", ts=_now())
@@ -279,6 +280,8 @@ class OpenAICompatibleProvider:
         }
         if tool_schemas:
             request_kwargs["tools"] = convert_tools_to_openai(tool_schemas)
+            if not allow_tools:
+                request_kwargs["tool_choice"] = "none"
 
         text_parts: list[str] = []
         reasoning_parts: list[str] = []

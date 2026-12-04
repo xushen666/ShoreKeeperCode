@@ -75,7 +75,6 @@ class RunOutcome:
     status: str
     result: str
     reason: str | None
-    personal_evidence: bool = False
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
@@ -231,11 +230,6 @@ class AgentRunner:
         project_ctx = load_context_file(
             resolve_workspace_path(Path(".shorekeeper/context.md"), workspace_root)
         )
-        core_memory_text = (
-            self._knowledge.core_context(session)
-            if self._knowledge is not None and session is not None else ""
-        )
-
         task_manager = TaskManager(run_path / ".tasks")
 
         bus = EventBus()
@@ -247,7 +241,6 @@ class AgentRunner:
             prefill_messages=history,
             session_notes=notes,
             session_state_text=session_state_text,
-            core_memory_text=core_memory_text,
             global_context=global_ctx,
             project_context=project_ctx,
             system_prompt_override=system_prompt_override,
@@ -289,7 +282,7 @@ class AgentRunner:
             try:
                 try:
                     evidence = (
-                        self._knowledge.evidence(session)
+                        self._knowledge.evidence(session, root_goal or goal)
                         if self._knowledge is not None and session is not None else None
                     )
                     provider: LLMProvider
@@ -439,7 +432,6 @@ class AgentRunner:
             status=context.status,
             result=context.result,
             reason=context.reason,
-            personal_evidence=bool(evidence and evidence.personal_hit),
             input_tokens=total_input_tokens,
             output_tokens=total_output_tokens,
             cost_usd=total_cost_usd,

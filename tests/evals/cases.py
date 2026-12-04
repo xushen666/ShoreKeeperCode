@@ -122,6 +122,7 @@ class _LoopStubProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self.calls += 1
         return next(self._iter)
@@ -137,7 +138,7 @@ async def _eval_mem_gate(root: Path) -> EvalCaseOutcome:
     return EvalCaseOutcome("MEM-01", "memory", ok, "四项写入门禁拦截与放行")
 
 
-# MEM-02：验证跨会话情景记忆按相关性、时间近因性和重要性召回。
+# MEM-02：验证跨会话检索可按经验类别召回记录。
 async def _eval_mem_episodic(root: Path) -> EvalCaseOutcome:
     db = SQLiteStore(root / "data.db")
     mgr = MemoryManager(db, HybridRetriever(db, root / "chroma"))
@@ -151,31 +152,35 @@ async def _eval_mem_episodic(root: Path) -> EvalCaseOutcome:
     return EvalCaseOutcome("MEM-02", "memory", ok, f"情景召回数量={len(hits)}")
 
 
-# MEM-03：验证结构化 Profile 原地合并更新与冲突建议进入待审队列。
-async def _eval_mem_semantic_profile(root: Path) -> EvalCaseOutcome:
+# MEM-03：验证偏好可按修订更新，冲突建议进入待审队列。
+async def _eval_mem_preference(root: Path) -> EvalCaseOutcome:
     db = SQLiteStore(root / "data.db")
     mgr = MemoryManager(db, HybridRetriever(db, root / "chroma"))
-    mgr.semantic.upsert_profile("proj", {"language": "zh-CN", "test_cmd": "pytest"})
-    updated = mgr.semantic.upsert_profile("proj", {"test_cmd": "uv run pytest"})
+    language = mgr.save_memory("proj", "默认语言为简体中文", "preference")
+    command = mgr.save_memory("proj", "测试使用 pytest", "preference")
+    updated = mgr.save_memory(
+        "proj", "测试使用 uv run pytest", "preference",
+        memory_id=command.memory_id, expected_revision=command.revision,
+    )
     decision, sid = mgr.remember("proj", "改用 PostgreSQL 代替 SQLite", is_conflict=True)
     ok = (
         updated.revision == 2
-        and updated.value["language"] == "zh-CN"
-        and updated.value["test_cmd"] == "uv run pytest"
+        and mgr.get_memory("proj", language.memory_id) == language
+        and updated.text == "测试使用 uv run pytest"
         and decision.requires_review
         and isinstance(sid, str)
     )
-    return EvalCaseOutcome("MEM-03", "memory", ok, "Profile原地合并与冲突待审")
+    return EvalCaseOutcome("MEM-03", "memory", ok, "偏好更新与冲突待审")
 
 
-# MEM-04：验证审计撤销与低价值遗忘立即把记录移出活动检索。
+# MEM-04：验证撤销立即把记录移出活动检索。
 async def _eval_mem_forget_undo(root: Path) -> EvalCaseOutcome:
     db = SQLiteStore(root / "data.db")
     mgr = MemoryManager(db, HybridRetriever(db, root / "chroma"))
     _, rec = mgr.remember("proj", "临时记忆需要可随时撤销", durable=True, confirmed=True)
     assert rec is not None
-    audits = mgr.list_audit_log("proj")
-    mgr.undo_audit("proj", audits[0].audit_id)
+    changes = mgr.list_changes("proj")
+    mgr.undo_change("proj", changes[0].change_id)
     hits = db.keyword_search(("proj",), "memory", "随时撤销", 5)
     ok = len(hits) == 0
     return EvalCaseOutcome("MEM-04", "memory", ok, "撤销后立即退出活动检索")
@@ -584,6 +589,7 @@ async def _eval_guard_subagent_no_retry(root: Path) -> EvalCaseOutcome:
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             nonlocal calls
             calls += 1
@@ -636,6 +642,7 @@ async def _eval_guard_run_timeout(root: Path) -> EvalCaseOutcome:
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             await asyncio.sleep(0.5)
             return LlmResponse(stop_reason="end_turn", text="too late")
@@ -725,7 +732,7 @@ def build_fixed_cases() -> list[EvalCase]:
     return [
         EvalCase("MEM-01", "memory", "四项写入门禁检查", _eval_mem_gate),
         EvalCase("MEM-02", "memory", "情景记忆跨会话召回", _eval_mem_episodic),
-        EvalCase("MEM-03", "memory", "Profile原地更新与冲突待审", _eval_mem_semantic_profile),
+        EvalCase("MEM-03", "memory", "偏好更新与冲突待审", _eval_mem_preference),
         EvalCase("MEM-04", "memory", "热路径撤销与退出索引", _eval_mem_forget_undo),
         EvalCase("MEM-05", "memory", "SessionState与非破坏性压缩", _eval_mem_session_and_checkpoint),
         EvalCase("MEM-06", "memory", "中文Token估算与旧工具输出卸荷", _eval_mem_offload),

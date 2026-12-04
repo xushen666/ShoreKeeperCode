@@ -142,6 +142,24 @@ class SessionGetHistoryResult(BaseModel):
     pending_permissions: list[PermissionRequestedEvent] = Field(default_factory=list)
 
 
+class SessionGetNotesCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["session.get_notes"] = "session.get_notes"
+    session_id: str
+
+
+class SessionSearchHistoryCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["session.search_history"] = "session.search_history"
+    session_id: str
+    query: str = Field(min_length=1, max_length=1200)
+    history_session_ids: list[str] = Field(default_factory=list, max_length=8)
+    offset: int = Field(default=0, ge=0, le=100)
+    limit: int = Field(default=10, ge=1, le=20)
+
+
 class SessionCloseCommand(BaseModel):
     type: Literal["session.close"] = "session.close"
     session_id: str
@@ -209,7 +227,8 @@ class KnowledgeManageCommand(BaseModel):
         "status", "authorize", "automation", "memories", "save", "delete", "documents",
         "import", "remove_document", "search", "source", "rebuild", "pending", "review",
         "themes", "notes", "propose_note", "representations", "disable_representation",
-        "delete_representation", "propose_theme", "history",
+        "delete_representation", "propose_theme", "history", "configure_automation",
+        "changes", "undo_change",
     ]
     workspace_id: str | None = None
     scope: Literal["project", "personal"] = "project"
@@ -217,7 +236,10 @@ class KnowledgeManageCommand(BaseModel):
     id: str | None = None
     expected_revision: int | None = Field(default=None, ge=1)
     content: str | None = Field(default=None, max_length=4800)
-    category: Literal["preference", "fact", "decision", "experience"] | None = None
+    category: Literal["preference", "fact", "decision", "experience", "goal", "rule"] | None = None
+    memory_revision: Literal[2] | None = None
+    record_status: Literal["active", "disabled"] | None = None
+    mode: Literal["review", "automatic"] | None = None
     path: str | None = Field(default=None, max_length=4096)
     query: str | None = Field(default=None, max_length=1200)
     kind: Literal["memory", "representation", "document"] | None = None
@@ -240,6 +262,10 @@ class KnowledgeManageResult(BaseModel):
     personal: bool = False
     important: bool = False
     automation: dict[str, Any] | None = None
+    memory_revision: Literal[2] | None = None
+    personal_automation: dict[str, Any] | None = None
+    project_automation: dict[str, Any] | None = None
+    retrieval_services: list[str] = Field(default_factory=list)
     index_status: str | None = None
 
 
@@ -273,6 +299,8 @@ Command = Annotated[
     | SessionSendMessageCommand
     | SessionCancelCommand
     | SessionGetHistoryCommand
+    | SessionGetNotesCommand
+    | SessionSearchHistoryCommand
     | SessionCloseCommand
     | SessionReopenCommand
     | PermissionRespondCommand

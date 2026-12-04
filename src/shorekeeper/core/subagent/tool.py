@@ -141,7 +141,7 @@ class SpawnAgentTool(BaseTool):
         parent_bus: EventBus,
         parent_run_id: str,
         permission_manager: PermissionManager | None,
-        max_steps: int,
+        max_steps: int | None,
         task_registry: BackgroundTaskRegistry,
         runs_dir: Path,
         session_id: str,
@@ -287,10 +287,12 @@ class SpawnAgentTool(BaseTool):
             child_goal = p.prompt
 
         child_max_steps = (
-            min(self._max_steps, profile.max_steps)
-            if (profile is not None and profile.max_steps is not None)
-            else min(self._max_steps, self._budget.default_max_steps)
+            profile.max_steps
+            if profile is not None and profile.max_steps is not None
+            else self._budget.default_max_steps
         )
+        if self._max_steps is not None:
+            child_max_steps = min(self._max_steps, child_max_steps)
         try:
             child_provider, owns_provider = self._select_provider(profile)
         except (SystemExit, ValueError) as exc:

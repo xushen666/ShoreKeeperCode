@@ -1,14 +1,14 @@
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
 from shorekeeper.core.memory.credentials import has_credential
 from shorekeeper.core.retrieval.base import StoreError, content_hash
 
-MemoryCategory = Literal["fact", "decision", "preference", "experience"]
+MemoryCategory = Literal["fact", "decision", "preference", "experience", "goal", "rule"]
 MemoryKind = Literal["episodic", "semantic", "procedural"]
-SearchableLayer = Literal["notes", "representations", "episodic", "procedural"]
 SuggestionOperation = Literal["create", "update", "disable", "merge", "theme"]
+MemoryStatus = Literal["active", "disabled"]
 MAX_MEMORY_BYTES = 4096
 
 _EPHEMERAL_HINTS = (
@@ -62,7 +62,9 @@ def check_write_gate(item: WriteGateInput) -> WriteGateDecision:
         reasons.append("内容尚未经过用户确认或已验证事实支撑")
     if reasons:
         return WriteGateDecision(allowed=False, requires_review=True, reasons=reasons)
-    requires_review = item.is_conflict or item.memory_type == "procedural"
+    requires_review = (
+        item.is_conflict or item.memory_type == "procedural" or item.category == "rule"
+    )
     return WriteGateDecision(allowed=True, requires_review=requires_review, reasons=[])
 
 
@@ -90,19 +92,13 @@ class MemoryRecord(BaseModel):
     scope: str
     text: str
     category: MemoryCategory
-    status: Literal["active", "disabled"] = "active"
+    status: MemoryStatus = "active"
     revision: int
     updated_at: str
     important: bool = False
     sources: list[MemorySource] = Field(default_factory=list)
-
-
-class ProfileEntry(BaseModel):
-    scope: str
-    profile_key: str
-    value: dict[str, Any]
-    revision: int
-    updated_at: str
+    edited: bool = False
+    valid_until: str | None = None
 
 
 class EpisodeRecord(BaseModel):
@@ -135,20 +131,21 @@ class ProceduralRule(BaseModel):
     source_episodes: list[str] = Field(default_factory=list)
 
 
-class MemoryAuditEntry(BaseModel):
-    audit_id: str
-    scope: str
-    target_type: str
-    target_id: str
-    action: str
-    previous_payload: str | None = None
-    new_payload: str | None = None
-    created_at: str
-
-
 class MemoryTarget(BaseModel):
     memory_id: str
     revision: int = Field(ge=1)
+
+
+class MemoryChange(BaseModel):
+    change_id: str
+    scope: str
+    operation: str
+    origin: str
+    created_at: str
+    targets: list[MemoryTarget]
+    undoable: bool
+    content: str = ""
+    sources: list[MemorySource] = Field(default_factory=list)
 
 
 class NoteRef(BaseModel, frozen=True):
@@ -179,6 +176,7 @@ class SuggestionDraft(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=160)
     source_notes: list[NoteRef] = Field(default_factory=list, max_length=20)
     representation_target: MemoryTarget | None = None
+    automation_version: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     # 校验建议操作的目标和正文，同时允许读取旧版待审主题。
@@ -210,3 +208,4 @@ class SuggestionRecord(SuggestionDraft):
     suggestion_id: str
     scope: str
     current: list[MemoryRecord] = Field(default_factory=list)
+    stale: bool = False

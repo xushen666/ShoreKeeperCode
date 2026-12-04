@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from shorekeeper.core.memory.access import AccessStore
-from shorekeeper.core.memory.evidence import EvidenceError, EvidenceRun
-from shorekeeper.core.memory.retrieval import ContextRetriever
-from shorekeeper.core.memory.store import MemoryStore
+from shorekeeper.core.access import AccessStore
+from shorekeeper.core.evidence import EvidenceError, EvidenceRun
+from shorekeeper.core.retrieval.hybrid import HybridRetriever
+from tests.unit.memory_fixture import MemoryStore
 
 
 # 功能：验证模型授权绑定会话、工作区和接收端，撤回后旧运行的授权失效
@@ -22,6 +22,7 @@ def test_access_is_bound_to_session_workspace_and_recipient(tmp_path: Path) -> N
     assert not reopened.read("session-b", "project-a", "endpoint").scopes
 
     reopened.configure("session-a", "project-a", "endpoint", False, False, False)
+    assert not reopened.initialize_default("session-a", "project-a", "endpoint").scopes
     replacement = reopened.configure("session-a", "project-a", "endpoint", True, True, True)
     assert replacement.revision > grant.revision
 
@@ -35,7 +36,7 @@ def test_preloaded_evidence_is_transient_and_rechecked(tmp_path: Path) -> None:
     access = AccessStore(path)
     grant = access.configure("session-a", "project-a", "endpoint", True, False, True)
     run = EvidenceRun(
-        memories, ContextRetriever(memories, tmp_path / "chroma", None), access,
+        memories, HybridRetriever(memories, tmp_path / "chroma", None), access,
         "session-a", "project-a", "endpoint", grant,
     )
     history = [{"role": "user", "content": "会议室是哪里？"}]
@@ -45,8 +46,9 @@ def test_preloaded_evidence_is_transient_and_rechecked(tmp_path: Path) -> None:
     with pytest.raises(EvidenceError, match="无法核验"):
         run.finish("在紫藤 [5]")
     memories.delete_memory("project-a", record.memory_id, record.revision)
-    with pytest.raises(EvidenceError, match="证据已修改或删除"):
-        run.request(history)
+    outgoing = str(run.request(history))
+    assert "来源已不可用" in outgoing
+    assert record.text not in outgoing
 
 
 # 功能：验证 UTF-8 字节预算只接收完整片段
@@ -61,7 +63,7 @@ def test_preload_budget_counts_bytes_and_keeps_whole_records(tmp_path: Path) -> 
     access = AccessStore(path)
     grant = access.configure("session-a", "project-a", "endpoint", True, False, True)
     run = EvidenceRun(
-        memories, ContextRetriever(memories, tmp_path / "chroma", None), access,
+        memories, HybridRetriever(memories, tmp_path / "chroma", None), access,
         "session-a", "project-a", "endpoint", grant,
     )
     request = run.request([{"role": "user", "content": "有重要偏好吗？"}])

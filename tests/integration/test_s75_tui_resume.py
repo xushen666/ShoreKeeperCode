@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -98,3 +99,53 @@ async def test_tui_resumes_chat_with_real_model(tmp_path: Path, free_port: int) 
     run_ids = store.read_meta(session_id).run_ids
     assert len(run_ids) == len(previous_run_ids) + 1
     assert run_ids[:-1] == previous_run_ids
+
+
+# 功能：在正常会话中断开模型运行后，验证同一个输入框可继续使用已读的文件结果。
+# 设计：用真实模型读临时文件，观察工具完成后按 Ctrl+X，再发送后续指示读取同一会话历史。
+async def test_tui_continues_chat_after_interrupt(tmp_path: Path, free_port: int) -> None:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        pytest.skip("需要通过环境变量配置 ANTHROPIC_API_KEY")
+    marker = "alder-672941"
+    record = tmp_path / "record.txt"
+    record.write_text(f"Project marker: {marker}\n", encoding="utf-8")
+    (tmp_path / "other.txt").write_text("This is the second check.", encoding="utf-8")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
+
+    async with daemon_process(tmp_path, free_port, with_model=True):
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
+        async with app.run_test() as pilot:
+            await _select(pilot, app, "new")
+            session_id = app._session_id
+            assert session_id is not None
+            prompt = app.query_one("#prompt", TextArea)
+            prompt.load_text(
+                "Call read_file on record.txt first, wait for its result, then call "
+                "read_file again for other.txt and report both results."
+            )
+            await pilot.press("enter")
+
+            # 等待真实工具结果进入运行日志。
+            def tool_result_saved() -> bool:
+                for path in store.runs_dir(session_id).glob("*/events.jsonl"):
+                    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+                    if any(event["type"] == "tool.call_finished" and
+                           marker in event.get("output", "") for event in events):
+                        return True
+                return False
+
+            await _wait_until(tool_result_saved, pilot, 90)
+            assert app._busy
+            await pilot.press("ctrl+x")
+            await _wait_until(lambda: not prompt.disabled and not prompt.read_only, pilot, 10)
+            assert "cancelled" in _render_widget(app.query(".run-err").last())
+            record.unlink()
+
+            prompt.load_text("Reply with the exact project marker from the first tool result. Use no tools.")
+            prompt.focus()
+            await pilot.press("enter")
+            await _wait_until(lambda: bool(app.query(".run-ok")) and not app._busy, pilot, 90)
+            assert app._session_id == session_id
+            assert len(store.read_meta(session_id).run_ids) == 2
+            assert marker in _assistant_text(store.read_messages(session_id)[-1]["content"])

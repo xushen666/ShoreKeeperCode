@@ -39,6 +39,7 @@ def test_cmd_init_local_non_interactive(tmp_path: Path, monkeypatch: object) -> 
     assert parsed["llm"]["provider"] == "openai_compatible"
     assert parsed["llm"]["default_model"] == "gpt-4o-mini"
     assert parsed["agent"]["run_timeout_s"] == 0.0
+    assert "max_steps" not in parsed["agent"]
     assert "budget" not in parsed
 
     env_text = env_path.read_text(encoding="utf-8")
