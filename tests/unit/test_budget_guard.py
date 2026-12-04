@@ -64,6 +64,7 @@ async def test_runner_optional_timeout_and_unbounded_usage_telemetry(tmp_path: P
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             await asyncio.sleep(0.5)
             return LlmResponse(stop_reason="end_turn", text="done")
@@ -87,6 +88,7 @@ async def test_runner_optional_timeout_and_unbounded_usage_telemetry(tmp_path: P
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             from shorekeeper.core.bus.events import LlmUsageEvent
 
@@ -178,6 +180,7 @@ async def test_subagent_failure_is_not_retried_by_invoke_tool(tmp_path: Path) ->
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             nonlocal calls
             calls += 1

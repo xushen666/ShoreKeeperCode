@@ -4,6 +4,7 @@ import asyncio
 import logging
 from copy import deepcopy
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING
 
 from shorekeeper.core.bus.events import LlmTokenEvent, StepFinishedEvent, StepStartedEvent
@@ -72,9 +73,13 @@ class AgentLoop:
         standalone_ledger = EvidenceLedger() if evidence is None else None
         live = deepcopy(context)
         repair_used = False
+        needs_follow_up = False
 
         while not context.is_done():
             context.step += 1
+            limit_reached = context.max_steps is not None and context.step >= context.max_steps
+            allow_tools = not limit_reached or context.step == 1
+            summarize_progress = not allow_tools and needs_follow_up
             await self._bus.publish(
                 StepStartedEvent(run_id=context.run_id, step=context.step, ts=_now())
             )
@@ -95,13 +100,26 @@ class AgentLoop:
                     "When the goal is fully achieved, respond with a final answer "
                     "and do not call any more tools."
                 )
-                response = await self._provider.chat(
+                if evidence:
+                    system += EVIDENCE_INSTRUCTIONS
+                if summarize_progress:
+                    messages = [*messages, {
+                        "role": "user",
+                        "content": (
+                            "[Step limit] Summarize the findings verified so far and identify the "
+                            "work that remains. Only answer in text using the results above."
+                        ),
+                    }]
+                chat = self._provider.chat
+                if not allow_tools:
+                    chat = partial(chat, allow_tools=False)
+                response = await chat(
                     messages=messages,
                     tool_schemas=self._registry.tool_schemas(),
                     bus=self._bus,
                     run_id=context.run_id,
                     step=context.step,
-                    system=system + EVIDENCE_INSTRUCTIONS if evidence else system,
+                    system=system,
                 )
             except asyncio.CancelledError:
                 context.mark_failed("cancelled")
@@ -114,21 +132,28 @@ class AgentLoop:
                 context.mark_failed("llm_error")
                 break
 
+            # 阻止最后一步执行工具，并保留收尾答复已经返回的文字。
+            tool_calls = response.tool_calls if allow_tools else []
+            stop_reason = response.stop_reason
+            if summarize_progress and response.text:
+                stop_reason = "end_turn"
+            needs_follow_up = stop_reason != "end_turn"
+
             # [observe] append assistant content blocks to context
             blocks: list[dict[str, object]] = list(response.thinking_blocks)
             if response.text:
                 blocks.append({"type": "text", "text": response.text})
-            for tc in response.tool_calls:
+            for tc in tool_calls:
                 blocks.append(
                     {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.input}
                 )
             live.add_assistant_message(blocks)
-            if response.tool_calls or (response.stop_reason == "max_tokens" and blocks):
+            if tool_calls or (stop_reason == "max_tokens" and blocks):
                 context.add_assistant_message(list(blocks))
 
             # [act] execute each requested tool with runtime guard
-            if response.stop_reason == "tool_use":
-                for tc in response.tool_calls:
+            if stop_reason == "tool_use" and tool_calls:
+                for tc in tool_calls:
                     result = await invoke_tool(
                         self._registry, tc, self._bus, context.run_id,
                         permission_manager=self._permission_manager,
@@ -144,7 +169,7 @@ class AgentLoop:
                     elif standalone_ledger is not None and result.evidence:
                         for item in result.evidence:
                             standalone_ledger.add_tool_evidence(item)
-                if self._guard.loop_guard.should_converge() and context.step < context.max_steps:
+                if self._guard.loop_guard.should_converge() and not limit_reached:
                     live.messages.append({
                         "role": "user",
                         "content": (
@@ -152,8 +177,8 @@ class AgentLoop:
                             "请停止继续试错，直接整理已核实信息作答或向用户说明缺失项。"
                         ),
                     })
-            elif response.stop_reason == "max_tokens" and response.tool_calls:
-                for tc in response.tool_calls:
+            elif stop_reason == "max_tokens" and tool_calls:
+                for tc in tool_calls:
                     live.add_tool_result(
                         tc.id,
                         "Error: output token limit reached before the tool call completed. "
@@ -163,13 +188,13 @@ class AgentLoop:
                     context.add_tool_result(tc.id, "工具参数未生成完整", is_error=True)
 
             # Termination & citation verification with up to 1 bounded self-repair turn
-            if response.stop_reason == "end_turn":
+            if stop_reason == "end_turn":
                 raw_answer = response.text or ""
                 answer = raw_answer
                 if evidence:
                     try:
                         check = await evidence.verify(answer)
-                        if not check.ok and not repair_used and context.step < context.max_steps:
+                        if not check.ok and not repair_used and not limit_reached:
                             repair_used = True
                             feedback = "；".join(check.issues)
                             live.messages.append({
@@ -205,14 +230,22 @@ class AgentLoop:
                 else:
                     context.add_assistant_message(list(blocks))
                 context.result = answer
-                context.mark_success()
-            elif context.step >= context.max_steps:
+                if summarize_progress:
+                    context.mark_failed("exceeded_max_steps")
+                else:
+                    context.mark_success()
+            elif limit_reached:
                 context.mark_failed("exceeded_max_steps")
+            elif stop_reason == "max_tokens" and not tool_calls:
+                context.result = response.text or ""
+                context.mark_failed("llm_output_limit")
+            elif not tool_calls or stop_reason not in ("tool_use", "max_tokens"):
+                context.mark_failed("llm_error")
 
             # 多轮非破坏性压缩（隔离模型视图与待写盘消息，支持单轮内连续压缩与检查点持久化）
             if (
                 not context.is_done()
-                and response.stop_reason == "tool_use"
+                and stop_reason == "tool_use"
                 and self._compactor is not None
                 and self._compact_threshold > 0
                 and response.usage is not None

@@ -15,7 +15,6 @@ _DEFAULT_LOG_LEVEL = "INFO"
 _DEFAULT_LOG_FILE = "~/.shorekeeper/logs/core.log"
 _DEFAULT_LOG_FORMAT = "text"
 _DEFAULT_CONFIG_PATH = "~/.shorekeeper/config.toml"
-_DEFAULT_MAX_STEPS = 20
 _DEFAULT_MODEL = "claude-sonnet-4-6"
 _DEFAULT_TRACE_FILE = "~/.shorekeeper/traces/daemon.jsonl"
 _ALLOWED_PROVIDERS = frozenset({"auto", "anthropic", "openai_compatible"})
@@ -30,7 +29,7 @@ class LoggingConfig:
 
 @dataclass
 class AgentConfig:
-    max_steps: int = _DEFAULT_MAX_STEPS
+    max_steps: int | None = None
     run_timeout_s: float = 0.0  # 单次 run 总超时秒数（0 表示不限）
 
 

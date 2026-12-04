@@ -16,7 +16,7 @@ from shorekeeper.core.bus.events import (
     SessionMessageReceivedEvent,
     SubagentStartedEvent,
 )
-from shorekeeper.core.config import LlmConfig, ShoreKeeperConfig, get_config
+from shorekeeper.core.config import LlmConfig, get_config
 from shorekeeper.core.context import ExecutionContext
 from shorekeeper.core.dreaming.pipeline import _parse_suggestions
 from shorekeeper.core.dreaming.worker import DreamingWorker
@@ -63,8 +63,9 @@ class _FakeProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
-        del tool_schemas, bus, run_id, step, system
+        del tool_schemas, bus, run_id, step, system, allow_tools
         self.seen_messages.append(list(messages))
         idx = self.calls
         self.calls += 1
@@ -98,7 +99,7 @@ def test_ac07_config_removes_router_and_validates_keep(
 
 
 # 功能：验证 AC-07 中 SessionStore、KnowledgeService 与 SubagentBudget.default_max_steps 真实生效
-# 设计：传入小上限构造三者后检查 read_messages 截断长度、EvidenceRun 参数以及未配步数子代理的实际步数上限
+# 设计：检查消息截断长度、EvidenceRun 参数，以及主 Agent 未配置上限时子 Agent 仍使用自身预算
 @pytest.mark.asyncio
 async def test_ac07_wired_runtime_limits(tmp_path: Path) -> None:
     store = SessionStore(tmp_path / "sessions", tool_result_limit=40, tool_result_keep=12)
@@ -165,7 +166,7 @@ async def test_ac07_wired_runtime_limits(tmp_path: Path) -> None:
         parent_bus=EventBus(),
         parent_run_id="p-run",
         permission_manager=None,
-        max_steps=30,
+        max_steps=None,
         task_registry=BackgroundTaskRegistry(),
         runs_dir=tmp_path / "runs",
         session_id=sess.id,
@@ -375,4 +376,3 @@ async def test_ac06_ipc_scope_trace_and_tui_panels(monkeypatch: pytest.MonkeyPat
     first_row = captured[-1].renderables[0]
     assert first_row.plain.startswith("失败")
     assert any(span.style == S_ERROR for span in first_row.spans)
-    assert ShoreKeeperConfig().agent.max_steps > 0

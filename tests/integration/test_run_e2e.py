@@ -103,3 +103,31 @@ async def test_run_e2e_reads_file_and_succeeds(
         assert "input_tokens" in ue
         assert "output_tokens" in ue
         assert "cache_read_input_tokens" in ue
+
+
+# 功能：验证显式步数用尽时仍返回来自真实文件的阶段答复。
+# 设计：两步预算分别用于读第一个文件和收尾，核对第二个文件未读且结果包含第一个文件的数字。
+async def test_run_e2e_summarizes_when_step_limit_is_reached(
+    sample_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        pytest.skip("需要通过环境变量配置 ANTHROPIC_API_KEY")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "other.txt").write_text("The other number is 2684.\n", encoding="utf-8")
+    config = ShoreKeeperConfig()
+    config.agent.max_steps = 2
+    runs_dir = tmp_path / "runs"
+    runner = AgentRunner(config, runs_dir=runs_dir)
+    outcome = await runner.run_and_capture(
+        f"Read {sample_file.name} with read_file first. Wait for its result before requesting "
+        "a separate call to read other.txt. Report the number from each file you read.",
+        tool_whitelist=["read_file"],
+    )
+
+    assert outcome.reason == "exceeded_max_steps"
+    assert "7391" in outcome.result
+    events_file = next(runs_dir.rglob("events.jsonl"))
+    events = [json.loads(line) for line in events_file.read_text(encoding="utf-8").splitlines()]
+    reads = [event["params"]["path"] for event in events if event["type"] == "tool.call_started"]
+    assert reads == [sample_file.name]
+    assert events[-1]["steps"] == 2

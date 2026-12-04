@@ -5,7 +5,7 @@
 | 阶段 | Memory Refactor · 长期记忆精简、Dreaming 与 TUI 重构 |
 | 起始分支与提交 | `main`，`a00b8d8` |
 | 开发分支 | `feature/memory-refactor` |
-| 本次范围 | 统一长期记忆，完善自动写入和撤销，调整 Ctrl+K 与会话入口，迁移旧数据 |
+| 本次范围 | 统一长期记忆，完善自动写入和撤销，调整 Ctrl+K 与会话入口，迁移旧数据，修正长任务的默认停止行为 |
 | 依赖 | S7.5 的 Session 和 IPC，S8/S8.5 的存储、检索、来源与后台任务，S8.6 的 TUI，S13.5 的授权和检索链路，S15/S15.1 的文档和启动约定 |
 | 状态 | 已实施，验证结果见 [验收记录](ACCEPTANCE.md)，待 PR 审查 |
 
@@ -19,6 +19,8 @@ flowchart LR
     User --> Manage["Ctrl+K · Memory / RAG / Dreaming"]
     Chat --> Store["SessionStore · 原文、笔记、检查点"]
     Store --> Runner["Runner / EvidenceRun · 组装请求"]
+    Runner --> Loop["AgentLoop · 执行、压缩和收尾"]
+    Loop -->|"答复、停止原因"| Chat
     Chat -->|"当前会话读取设置"| Access["AccessStore · 个人与项目分别授权"]
     Access --> Runner
     Chat -->|"成功轮次与授权版本"| Worker["DreamingWorker / Pipeline"]
@@ -43,6 +45,12 @@ flowchart LR
 | Context | `Runner` 沿现有流程组装工作区约定和 Session 状态。由 `EvidenceRun` 按本轮查询补充可引用的长期记忆，发送前复核范围、修订和预算。停用和删除的条目不得进入请求。 |
 | RAG | 保留文档导入、分块、版本、向量与证据解析，根据 `source_kind=knowledge` 与长期记忆分开查询。 |
 | IPC 与 TUI | `CoreApp` 核对会话和工作区，`KnowledgeService` 执行本地管理操作。TUI 通过 IPC 读取状态、按范围操作记录并提示结果。前端不直读存储。 |
+
+### 主对话与步数上限
+
+主 Agent 默认可以超过 20 步，按模型答复、用户中断或运行错误结束。执行中沿用上下文压缩与重复调用检测。被中断的聊天在工具结果写入历史、会话锁释放后回到等待输入，用户可在原会话补充指示。
+
+`agent.max_steps` 和 `SK_MAX_STEPS` 显式设为正整数时继续限制主 Agent。子 Agent 以角色或现有默认值确定步数，主 Agent 显式设置的上限仍可收紧子 Agent 的上限。有限运行在已有工具结果可整理时，用预算内最后一次模型调用给出阶段答复。模型请求带上已有工具定义，并用协议的 `tool_choice` 禁用调用。阶段答复使用现有的 `exceeded_max_steps` 结束原因，TUI 显示「已达到步数上限，本轮未完成」。只有一步预算且该步请求了工具时，执行该步后报告停止原因。
 
 ## 二、长期记忆模型和检索
 

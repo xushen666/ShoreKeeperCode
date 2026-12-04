@@ -122,6 +122,7 @@ class _LoopStubProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self.calls += 1
         return next(self._iter)
@@ -588,6 +589,7 @@ async def _eval_guard_subagent_no_retry(root: Path) -> EvalCaseOutcome:
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             nonlocal calls
             calls += 1
@@ -640,6 +642,7 @@ async def _eval_guard_run_timeout(root: Path) -> EvalCaseOutcome:
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             await asyncio.sleep(0.5)
             return LlmResponse(stop_reason="end_turn", text="too late")

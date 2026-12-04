@@ -35,6 +35,7 @@ class _MockProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         if self._exc is not None:
             raise self._exc

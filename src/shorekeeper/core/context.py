@@ -8,7 +8,7 @@ from typing import Any
 class ExecutionContext:
     run_id: str
     goal: str
-    max_steps: int
+    max_steps: int | None
     prefill_messages: list[dict[str, Any]] = field(default_factory=list)
     session_notes: str = ""
     session_state_text: str = ""

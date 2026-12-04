@@ -2140,7 +2140,8 @@ class ShoreKeeperTuiApp(App[None]):
                 status = str(event.get("status") or "")
                 steps = int(event.get("steps") or 0)
                 reason = str(event.get("reason") or "")
-                self.p_memory.finish_run(status, steps)
+                reached_step_limit = status == "failed" and reason == "exceeded_max_steps"
+                self.p_memory.finish_run(reason if reached_step_limit else status, steps)
                 elapsed_text = (
                     f" · {time.monotonic() - self._run_start:.1f}s"
                     if self._run_start is not None
@@ -2153,6 +2154,15 @@ class ShoreKeeperTuiApp(App[None]):
                         Text(f"completed · {steps} 步{elapsed_text}", style=S_ADD),
                         gutter_style=S_ADD,
                         classes="run-ok",
+                    )
+                elif reached_step_limit:
+                    self._append_event(
+                        SYM["idle"],
+                        Text(
+                            f"已达到步数上限，本轮未完成 · {steps} 步{elapsed_text}",
+                            style=S_WARN,
+                        ),
+                        gutter_style=S_WARN,
                     )
                 else:
                     detail = f" ({reason})" if reason else ""

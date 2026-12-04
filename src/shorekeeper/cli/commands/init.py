@@ -27,7 +27,6 @@ def _render_config_toml(
         'host = "127.0.0.1"\n'
         'port = 7437\n\n'
         '[agent]\n'
-        'max_steps = 20\n'
         f'run_timeout_s = {run_timeout_s}\n\n'
         '[llm]\n'
         f"provider = {json.dumps(provider)}\n"

@@ -61,3 +61,17 @@ uv run python scripts/run_evals.py --mode deterministic
 | Windows 真实终端 | 使用 `python -m shorekeeper.tui --static-art` 在独立数据目录连接本地守护进程，验证 `Ctrl+K`、Memory/RAG/Dreaming 切换、`Esc` 回到工作区和 `Ctrl+Q` 退出。键盘编辑、授权和变更撤销另由连接真实守护进程的 Textual Pilot 验证。 |
 
 需要本地 Embedding 文件的用例仍待有模型文件时复验。本机连接固定版本模型下载地址超时，保留已通过的词法检索、外部检索测试和真实模型后台记忆结果。
+
+## 六、长任务与中断续接
+
+使用同一 Windows Python 3.12 环境，以 `python -X utf8 -m pytest` 从仓库根运行测试。真实模型使用已有的模型配置，测试仅提交临时文件内容。TUI 验收使用独立端口、独立会话目录和真实守护进程。
+
+| 验证 | 结果 |
+| --- | --- |
+| 主 Agent 默认步数 | 真实模型依次读取 21 个相互指向的临时文件，第 22 步返回尾文件的校验码。 |
+| `tests/integration/test_run_e2e.py` | 真实模型在两步上限内读取第一个文件并报告已读取的数字，第二步未调用工具。普通读取任务成功。 |
+| `tests/integration/test_s75_tui_resume.py` | 真实守护进程和 Textual Pilot 验证重启续接，以及 `Ctrl+X` 中断后恢复输入并在原会话继续。 |
+| 两步预算的终端交互 | Textual Pilot 验证阶段答复和「已达到步数上限，本轮未完成」提示保留在对话区，在同一会话可追问已读结果。 |
+| 单元回归 | `pytest tests/unit` 共 398 项通过，4 项依赖本地 Embedding 的测试跳过。 |
+| 集成回归 | `pytest tests/integration` 一次通过 49 项，4 项跳过。3 项启动握手超时的用例随 `test_daemon_startup.py` 单独复测通过。记忆 IPC 的重启断线用例也单独复测通过。最终 53 项已有通过记录，跳过项均需本地 Embedding。 |
+| 静态检查与固定评测 | Ruff、mypy、协议文档校验通过，固定评测 28 项全部通过。 |

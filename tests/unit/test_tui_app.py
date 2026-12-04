@@ -5,6 +5,7 @@ from io import StringIO
 from rich.console import Console
 from textual.widget import Widget
 
+from shorekeeper.core.bus.events import LlmTokenEvent, RunFinishedEvent, RunStartedEvent
 from shorekeeper.tui.app import (
     LLMStreamBlock,
     ShoreKeeperTuiApp,
@@ -155,6 +156,30 @@ def test_run_finished_failed_shows_red() -> None:
     rendered = stream.getvalue()
     assert "failed" in rendered
     assert "llm_error" in rendered
+
+
+# 功能：验证步数触顶时对话保留阶段答复，结束行和侧栏显示达到上限。
+# 设计：挂载真实工作台并发送合法事件，渲染结束行和侧栏检查文字。
+async def test_run_finished_at_step_limit_preserves_answer(free_port: int) -> None:
+    app = ShoreKeeperTuiApp("127.0.0.1", free_port)
+    async with app.run_test(size=(120, 36)) as pilot:
+        run_id = "run-123456"
+        ts = "2026-12-04T08:20:00Z"
+        app._handle_event(RunStartedEvent(run_id=run_id, goal="检查配置", ts=ts).model_dump())
+        app._handle_event(LlmTokenEvent(run_id=run_id, token="已核对配置。", ts=ts).model_dump())
+        app._handle_event(RunFinishedEvent(
+            run_id=run_id, status="failed", reason="exceeded_max_steps", steps=2, ts=ts,
+        ).model_dump())
+        await pilot.pause()
+
+        assert app.query_one(LLMStreamBlock).answer_text == "已核对配置。"
+        stream = StringIO()
+        console = Console(file=stream, width=100)
+        console.print(app.query(EventRow).last().content)
+        console.print(app.p_memory.body.content)
+        rendered = stream.getvalue()
+        assert "已达到步数上限，本轮未完成" in rendered
+        assert rendered.count("已达到步数上限") == 2
 
 
 # 功能：验证写入/命令工具追加独立 ToolRow，只读工具归入 ToolGroup。

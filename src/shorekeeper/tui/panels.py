@@ -15,7 +15,16 @@ from textual.widgets import Static
 
 from shorekeeper.core.bus.commands import McpServerSummary, SessionListItem
 from shorekeeper.tui.ledger import SYM, fit
-from shorekeeper.tui.theme import S_ADD, S_DIM, S_ERROR, S_LABEL, S_MEMORY, S_MOTION, S_STRUCT
+from shorekeeper.tui.theme import (
+    S_ADD,
+    S_DIM,
+    S_ERROR,
+    S_LABEL,
+    S_MEMORY,
+    S_MOTION,
+    S_STRUCT,
+    S_WARN,
+)
 
 _TASK_SYM = {
     "pending": "○",
@@ -227,7 +236,11 @@ class MemoryProgressPanel(Panel):
 
     # 更新运行终态和总步数
     def finish_run(self, status: str, steps: int) -> None:
-        self._run_state = {"success": "已完成", "failed": "失败"}.get(status, "已结束")
+        self._run_state = {
+            "success": "已完成",
+            "failed": "失败",
+            "exceeded_max_steps": "已达到步数上限",
+        }.get(status, "已结束")
         self._step = steps
         self.refresh_view()
 
@@ -267,6 +280,8 @@ class MemoryProgressPanel(Panel):
                 state_style = S_MOTION
             elif self._run_state == "失败":
                 state_style = S_ERROR
+            elif self._run_state == "已达到步数上限":
+                state_style = S_WARN
             else:
                 state_style = S_ADD
             line.append(f"{self._run_state} ", style=state_style)

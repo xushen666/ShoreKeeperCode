@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from shorekeeper.core.events.bus import EventBus
@@ -50,6 +51,7 @@ class TracingProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         call_data: dict[str, Any]
         if self._include_payload:
@@ -59,6 +61,8 @@ class TracingProvider:
                 "message_count": len(messages),
                 "tool_count": len(tool_schemas),
             }
+        if not allow_tools:
+            call_data["allow_tools"] = False
 
         self._trace.emit(
             TraceRecord(
@@ -73,10 +77,11 @@ class TracingProvider:
         )
 
         t0 = time.monotonic()
+        chat = self._inner.chat
+        if not allow_tools:
+            chat = partial(chat, allow_tools=False)
         try:
-            result = await self._inner.chat(
-                messages, tool_schemas, bus, run_id, step=step, system=system
-            )
+            result = await chat(messages, tool_schemas, bus, run_id, step=step, system=system)
         except Exception as exc:
             latency_ms = int((time.monotonic() - t0) * 1000)
             self._trace.emit(
