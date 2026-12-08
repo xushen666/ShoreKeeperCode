@@ -95,3 +95,6 @@ uv run python scripts/run_evals.py --mode deterministic
 | --- | --- |
 | `python -X utf8 -m pytest tests/unit/test_s85_rag.py tests/unit/test_s85_retrieval.py tests/unit/test_s8_memory_store.py -q -s` | 固定版本本地 ONNX 模型下 14 项通过。标注召回 18/18，两条无关查询无命中，旧向量集合可重建并保持活动引用。 |
 | `python -X utf8 -m pytest tests/unit/test_tui_app.py tests/integration/test_s75_tui_resume.py::test_tui_continues_after_no_progress -q` | 15 项通过。真实模型连续遇到无进展结果时收尾，TUI 显示中文原因并保留阶段答复，同一会话继续使用已有工具结果。 |
+| `python -X utf8 -m pytest tests/integration/test_s8_knowledge_ipc.py -v` | 集成分支完整批次中本文件 7 项通过。真实模型分别返回资料和长期记忆引用。通过引用可查看原文，会话、事件与完整 Trace 中均未出现测试用的检索原文。 |
+| `python -X utf8 -m pytest tests/unit/test_tracing_provider.py -q` | 5 项通过。核对 Trace 快照保留普通消息，排除明文和加密推理块，模型续调使用的原消息保持完整。 |
+| `python -X utf8 -m shorekeeper.tui --static-art` | 在隔离目录的 Windows 终端启动并连接真实守护进程。按 `Ctrl+K` 打开 Memory，切到 RAG、Dreaming，查看自动记忆入口，再按 `Esc` 返回和 `Ctrl+Q` 退出。守护进程正常停止。 |
