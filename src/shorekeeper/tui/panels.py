@@ -240,6 +240,7 @@ class MemoryProgressPanel(Panel):
             "success": "已完成",
             "failed": "失败",
             "exceeded_max_steps": "已达到步数上限",
+            "no_progress": "工具暂无新结果",
         }.get(status, "已结束")
         self._step = steps
         self.refresh_view()
@@ -280,7 +281,7 @@ class MemoryProgressPanel(Panel):
                 state_style = S_MOTION
             elif self._run_state == "失败":
                 state_style = S_ERROR
-            elif self._run_state == "已达到步数上限":
+            elif self._run_state in ("已达到步数上限", "工具暂无新结果"):
                 state_style = S_WARN
             else:
                 state_style = S_ADD

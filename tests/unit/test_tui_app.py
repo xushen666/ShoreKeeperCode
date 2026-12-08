@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import StringIO
 
+import pytest
 from rich.console import Console
 from textual.widget import Widget
 
@@ -158,9 +159,18 @@ def test_run_finished_failed_shows_red() -> None:
     assert "llm_error" in rendered
 
 
-# 功能：验证步数触顶时对话保留阶段答复，结束行和侧栏显示达到上限。
-# 设计：挂载真实工作台并发送合法事件，渲染结束行和侧栏检查文字。
-async def test_run_finished_at_step_limit_preserves_answer(free_port: int) -> None:
+@pytest.mark.parametrize(
+    ("reason", "conversation_label", "sidebar_label"),
+    [
+        ("exceeded_max_steps", "已达到步数上限", "已达到步数上限"),
+        ("no_progress", "工具调用没有产生新结果", "工具暂无新结果"),
+    ],
+)
+# 功能：达到步数上限或因无进展而结束时，工作台保留阶段答复并显示具体原因。
+# 设计：向已挂载的工作台传入协议事件，分别检查对话区和侧栏的渲染结果。
+async def test_incomplete_run_preserves_answer(
+    free_port: int, reason: str, conversation_label: str, sidebar_label: str,
+) -> None:
     app = ShoreKeeperTuiApp("127.0.0.1", free_port)
     async with app.run_test(size=(120, 36)) as pilot:
         run_id = "run-123456"
@@ -168,7 +178,7 @@ async def test_run_finished_at_step_limit_preserves_answer(free_port: int) -> No
         app._handle_event(RunStartedEvent(run_id=run_id, goal="检查配置", ts=ts).model_dump())
         app._handle_event(LlmTokenEvent(run_id=run_id, token="已核对配置。", ts=ts).model_dump())
         app._handle_event(RunFinishedEvent(
-            run_id=run_id, status="failed", reason="exceeded_max_steps", steps=2, ts=ts,
+            run_id=run_id, status="failed", reason=reason, steps=2, ts=ts,
         ).model_dump())
         await pilot.pause()
 
@@ -176,10 +186,11 @@ async def test_run_finished_at_step_limit_preserves_answer(free_port: int) -> No
         stream = StringIO()
         console = Console(file=stream, width=100)
         console.print(app.query(EventRow).last().content)
+        assert f"{conversation_label}，本轮未完成" in stream.getvalue()
+        stream.seek(0)
+        stream.truncate()
         console.print(app.p_memory.body.content)
-        rendered = stream.getvalue()
-        assert "已达到步数上限，本轮未完成" in rendered
-        assert rendered.count("已达到步数上限") == 2
+        assert sidebar_label in stream.getvalue()
 
 
 # 功能：验证写入/命令工具追加独立 ToolRow，只读工具归入 ToolGroup。

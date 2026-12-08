@@ -2140,8 +2140,13 @@ class ShoreKeeperTuiApp(App[None]):
                 status = str(event.get("status") or "")
                 steps = int(event.get("steps") or 0)
                 reason = str(event.get("reason") or "")
-                reached_step_limit = status == "failed" and reason == "exceeded_max_steps"
-                self.p_memory.finish_run(reason if reached_step_limit else status, steps)
+                incomplete_label = None
+                if status == "failed":
+                    incomplete_label = {
+                        "exceeded_max_steps": "已达到步数上限",
+                        "no_progress": "工具调用没有产生新结果",
+                    }.get(reason)
+                self.p_memory.finish_run(reason if incomplete_label else status, steps)
                 elapsed_text = (
                     f" · {time.monotonic() - self._run_start:.1f}s"
                     if self._run_start is not None
@@ -2155,11 +2160,11 @@ class ShoreKeeperTuiApp(App[None]):
                         gutter_style=S_ADD,
                         classes="run-ok",
                     )
-                elif reached_step_limit:
+                elif incomplete_label:
                     self._append_event(
                         SYM["idle"],
                         Text(
-                            f"已达到步数上限，本轮未完成 · {steps} 步{elapsed_text}",
+                            f"{incomplete_label}，本轮未完成 · {steps} 步{elapsed_text}",
                             style=S_WARN,
                         ),
                         gutter_style=S_WARN,

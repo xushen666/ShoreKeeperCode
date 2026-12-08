@@ -12,7 +12,8 @@ from textual.pilot import Pilot
 from textual.widgets import Static, TextArea
 
 from shorekeeper.core.session.store import SessionStore
-from shorekeeper.tui.app import ShoreKeeperTuiApp
+from shorekeeper.tui.app import LLMStreamBlock, ShoreKeeperTuiApp
+from shorekeeper.tui.widgets import EventRow
 from tests.conftest import daemon_process
 from tests.integration.test_s75_tui_sessions import _render_widget, _select
 
@@ -31,6 +32,46 @@ def _assistant_text(content: str | list[dict[str, str]]) -> str:
     if isinstance(content, str):
         return content
     return "".join(block["text"] for block in content if block["type"] == "text")
+
+
+# 功能：多次工具失败后，工作台保留阶段答复，并在原会话开放输入。
+# 设计：通过真实守护进程读取一个存在的文件和四个缺失文件，核对阶段结果、结束提示与下轮答复。
+async def test_tui_continues_after_no_progress(tmp_path: Path, free_port: int) -> None:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        pytest.skip("需要通过环境变量配置 ANTHROPIC_API_KEY")
+
+    marker = "lichen-49807"
+    (tmp_path / "record.txt").write_text(f"Project marker: {marker}\n", encoding="utf-8")
+    store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
+    async with daemon_process(tmp_path, free_port, with_model=True):
+        app = ShoreKeeperTuiApp("127.0.0.1", free_port)
+        async with app.run_test() as pilot:
+            await _select(pilot, app, "new")
+            session_id = app._session_id
+            assert session_id is not None
+            prompt = app.query_one("#prompt", TextArea)
+            prompt.load_text(
+                "Use read_file for exactly these files in order: record.txt, missing-a.txt, "
+                "missing-b.txt, missing-c.txt, missing-d.txt. Call it once per step and wait for "
+                "that result before calling it for the next file. Continue after each failure. "
+                "After all five attempts, report the exact marker you read and any missing files."
+            )
+            await pilot.press("enter")
+            await _wait_until(lambda: app._busy, pilot, 15)
+            await _wait_until(lambda: not app._busy and not prompt.disabled, pilot, 90)
+
+            assert any("工具调用没有产生新结果，本轮未完成" in _render_widget(row)
+                       for row in app.query(EventRow))
+            assert marker in app.query(LLMStreamBlock).last().answer_text
+
+            prompt.load_text("Reply with the exact marker from the previous turn. Use no tools.")
+            prompt.focus()
+            await pilot.press("enter")
+            await _wait_until(lambda: bool(app.query(".run-ok")) and not app._busy, pilot, 90)
+            assert app._session_id == session_id
+            assert len(store.read_meta(session_id).run_ids) == 2
+            assert marker in _assistant_text(store.read_messages(session_id)[-1]["content"])
 
 
 # 功能：验证重启 daemon 后，TUI 能继续原聊天并将新回复保存到原会话。
