@@ -155,6 +155,7 @@ class DreamingWorker:
         self._recipient = recipient
         self._is_busy = is_busy
         self._wake = asyncio.Event()
+        self._serve_loop: asyncio.AbstractEventLoop | None = None
         self._lock = asyncio.Lock()
         with store.connection() as conn:
             conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
@@ -273,7 +274,7 @@ class DreamingWorker:
                     "WHERE scope = ? AND version <> ?",
                     (scope, version),
                 )
-        self._wake.set()
+        self._notify()
         return self.status(scope)
 
     # 记录当前范围的运行开始时间并返回可用的授权版本
@@ -318,18 +319,27 @@ class DreamingWorker:
                 (run_id, scope, version, session_id, now, user, content_hash(user)),
             ).rowcount
         if inserted:
-            self._wake.set()
+            self._notify()
         return bool(inserted)
+
+    # 在后台任务所属的事件循环通知队列变化。
+    def _notify(self) -> None:
+        if (loop := self._serve_loop) is not None:
+            loop.call_soon_threadsafe(self._wake.set)
 
     # 持续处理已授权范围的任务直至 daemon 关闭
     async def serve(self) -> None:
-        while True:
-            self._wake.clear()
-            if not await self.process_once():
-                try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=1)
-                except TimeoutError:
-                    pass
+        self._serve_loop = asyncio.get_running_loop()
+        try:
+            while True:
+                self._wake.clear()
+                if not await self.process_once():
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), timeout=1)
+                    except TimeoutError:
+                        pass
+        finally:
+            self._serve_loop = None
 
     # 领取并处理至多一个任务，阶段运行期间只允许一个记忆任务
     async def process_once(self) -> bool:

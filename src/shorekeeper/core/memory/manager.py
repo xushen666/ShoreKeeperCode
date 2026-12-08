@@ -164,9 +164,10 @@ class MemoryManager:
     # 回溯证据使用的当前记忆及其原文定位。
     def source_notes(self, hit: EvidenceHit) -> list[MemoryRecord]:
         ids = self.note_ids(hit)
-        if not ids or self.resolve(SessionAccess((hit.scope,)), hit.ref) is None:
+        records = [self.get_memory(hit.scope, memory_id) for memory_id in sorted(ids)]
+        if not records or self.resolve(SessionAccess((hit.scope,)), hit.ref) is None:
             raise StoreError("该来源不可访问，或其修订已变化")
-        return [self.get_memory(hit.scope, memory_id) for memory_id in sorted(ids)]
+        return records
 
 # 对同一正文保留排序最靠前的证据。
 def _distinct(hits: Sequence[EvidenceHit], limit: int) -> list[EvidenceHit]:

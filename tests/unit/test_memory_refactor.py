@@ -49,6 +49,37 @@ def test_undo_automatic_create_suppresses_its_source(tmp_path: Path) -> None:
         memory.undo_change("personal", change.change_id)
 
 
+@pytest.mark.parametrize("edit_first", [False, True])
+# 功能：硬删除后不能从同一轮次重新生成原始记忆。
+# 设计：分别删除原文和改写后的条目，重启后验证两条 Dreaming 写入路径以及手工新建。
+def test_delete_prevents_replaying_the_original_turn(tmp_path: Path, edit_first: bool) -> None:
+    path = tmp_path / "data.db"
+    db = SQLiteStore(path)
+    memory = MemoryManager.for_store(db)
+    text = "当前项目每周五备份数据库。"
+    draft = SuggestionDraft(
+        operation="create", category="fact", text=text, reason="明确陈述", automation_version=1,
+        sources=[MemorySource(session_id="session", run_id="run", locator="用户消息", text=text)],
+    )
+    with db.write() as tx:
+        saved, = memory.apply_automatic("project", [draft], connection=tx)
+    if edit_first:
+        saved = memory.save_memory(
+            "project", "当前项目每周四备份数据库。", "decision",
+            memory_id=saved.memory_id, expected_revision=saved.revision,
+        )
+    memory.delete_memory("project", saved.memory_id, saved.revision)
+
+    db = SQLiteStore(path)
+    memory = MemoryManager.for_store(db)
+    with db.write() as tx:
+        assert memory.apply_automatic("project", [draft], connection=tx) == []
+    assert memory.stage_suggestions("project", [draft]) == []
+    assert memory.list_memories("project") == []
+    restored = memory.save_memory("project", text, "fact")
+    assert restored.memory_id != saved.memory_id and restored.text == text
+
+
 # 功能：验证人工编辑后的条目不会被旧变更覆盖。
 # 设计：提交后台记忆后由用户改正文，使用原变更标识尝试撤销。
 def test_undo_refuses_after_manual_edit(tmp_path: Path) -> None:

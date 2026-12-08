@@ -111,6 +111,8 @@ def _save(
         if existing is not None:
             raise StoreError("同一范围与类别中已有相同记忆")
         return duplicate
+    if existing is not None and (existing.text, existing.category) != (text, category):
+        _suppress(db, existing)
     record = MemoryRecord(
         memory_id=existing.memory_id if existing else f"memory-{uuid4().hex}",
         scope=scope, text=text, category=category, important=important,
@@ -197,7 +199,7 @@ def _source_digests(
     }
 
 
-# 禁止自动任务重新写入用户已撤销或明确删除的同一来源。
+# 禁止自动任务从同一来源重写已被替换、撤销或删除的正文。
 def _suppress(db: sqlite3.Connection, record: MemoryRecord) -> None:
     db.executemany(
         "INSERT OR IGNORE INTO memory_suppressed_sources(scope, digest) VALUES (?, ?)",

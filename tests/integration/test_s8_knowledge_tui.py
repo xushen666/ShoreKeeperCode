@@ -269,9 +269,12 @@ async def test_terminal_searches_selected_session_history(tmp_path: Path, free_p
             assert app.screen is original
 
 
-# 功能：后台授权按所选范围单独保存，并明确确认自动写入。
-# 设计：从 Dreaming 操作选定个人范围，核对真实守护进程返回的个人与项目授权。
-async def test_terminal_configures_personal_dreaming(tmp_path: Path, free_port: int) -> None:
+# 功能：个人后台授权独立保存，关闭后仍可查看和确认旧授权下的待审建议。
+# 设计：在 asyncio 调试模式下使用真实守护进程，从终端授权并检查待审列表和详情。
+async def test_terminal_configures_personal_dreaming(
+    tmp_path: Path, free_port: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
     root = tmp_path / "project"
     root.mkdir()
     async with daemon_process(tmp_path, free_port):
@@ -301,6 +304,38 @@ async def test_terminal_configures_personal_dreaming(tmp_path: Path, free_port: 
             assert status["personal_automation"]["mode"] == "automatic"
             assert status["personal_automation"]["enabled"]
             assert not status["project_automation"]["enabled"]
+
+            db = SQLiteStore(tmp_path / ".shorekeeper" / "memory" / "data.db")
+            store = MemoryRecords(db)
+            draft = SuggestionDraft(
+                operation="create", category="fact", text="我每周五归档会议纪要。",
+                reason="需要审核", automation_version=status["personal_automation"]["version"],
+            )
+            suggestion_id, = store.add_suggestions("personal", [draft])
+            args = {"action": "pending", "scope": "personal", "memory_revision": 2}
+            pending = await client.send_command("knowledge.manage", args)
+            assert pending["items"][0]["previous_automation"] is False
+            legacy = await client.send_command("knowledge.manage", {
+                "action": "pending", "scope": "personal",
+            })
+            assert "previous_automation" not in legacy["items"][0]
+
+            await _tab_to(pilot, "knowledge-disable-auto")
+            await pilot.press("enter")
+            disable = app.screen.query_one("#knowledge-disable-auto", Button)
+            await _wait_for(pilot, lambda: disable.disabled)
+            await _tab_to(pilot, "knowledge-dreaming-pending")
+            await pilot.press("enter")
+            records = app.screen.query_one("#knowledge-list", OptionList)
+            await _wait_for(pilot, lambda: records.option_count == 1)
+            records.focus()
+            await pilot.press("enter")
+            excerpt = app.screen.query_one("#knowledge-excerpt", Static)
+            assert "先前的后台授权" in str(excerpt.content)
+            await client.send_command("knowledge.manage", {
+                **args, "action": "review", "id": suggestion_id, "enabled": True,
+            })
+            assert store.list_memories("personal", active_only=True)[0].text == draft.text
 
 
 # 功能：后台自动提交仅提示当前范围，可在 Dreaming 撤销，聊天草稿和焦点保留。
@@ -452,8 +487,8 @@ async def test_terminal_searches_both_sources_from_documents(tmp_path: Path, fre
             assert str(app.screen.query_one("#knowledge-page-title", Static).content) == "RAG"
 
 
-# 功能：在正常聊天中授权资料检索、接受工具审批，并从答复直接查看引用的文件和行号。
-# 设计：Textual Pilot 连接真实 daemon，使用真实 Embedding、文本文件和获授权的模型确认链路。
+# 功能：为会话授权资料检索后，从答复直接查看引用的文件和行号。
+# 设计：Textual Pilot 连接真实 daemon，用真实模型与 Embedding 验证默认允许的只读工具。
 @pytest.mark.integration
 async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: int) -> None:
     load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
@@ -501,9 +536,6 @@ async def test_terminal_follows_real_model_citation(tmp_path: Path, free_port: i
             )
             prompt.focus()
             await pilot.press("enter")
-            await _wait_for(pilot, lambda: app.approval.has_class("-open"), seconds=90)
-            app.approval.focus()
-            await pilot.press("y")
             await _wait_for(pilot, lambda: bool(app.screen.query(CitationList)), seconds=120)
             citations = app.screen.query_one(CitationList)
             assert "[1] room.txt" in str(citations.get_option_at_index(0).prompt)

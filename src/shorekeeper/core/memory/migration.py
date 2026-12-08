@@ -70,7 +70,7 @@ def _migrate_record(
             )
 
 
-# 保存原有笔记标识、正文指纹和已登记的过期时间。
+# 核对并保留旧笔记和有效索引，补齐缺失的活动索引。
 def _migrate_notes(db: sqlite3.Connection) -> None:
     metadata = {
         row["memory_id"]: row["valid_until"] for row in db.execute(
@@ -84,15 +84,27 @@ def _migrate_notes(db: sqlite3.Connection) -> None:
             or row["body_hash"] != content_hash(record.text) or row["status"] != record.status
         ):
             raise StoreError("旧笔记与持久化记录不匹配")
-        original_status = record.status
+        evidence = db.execute(
+            "SELECT * FROM active_evidence WHERE source_id = ?", (record.memory_id,),
+        ).fetchall()
+        if len(evidence) > 1 or any(
+            item["scope"] != record.scope or item["source_kind"] != "memory"
+            or item["revision"] != record.revision or item["body"] != record.text
+            or item["digest"] != row["body_hash"]
+            for item in evidence
+        ):
+            raise StoreError("旧笔记与活动索引不匹配")
         record.valid_until = metadata.get(record.memory_id)
         _safe_record(record)
         db.execute(
             "UPDATE memories SET status = ?, body_hash = ?, payload = ? WHERE id = ?",
             (record.status, content_hash(record.text), record.model_dump_json(), record.memory_id),
         )
-        if original_status == "active" and record.status != "active":
+        if evidence and record.status != "active":
             remove_evidence(db, record.memory_id)
+        elif not evidence and record.status == "active":
+            add_evidence(db, record.scope, "memory", record.memory_id, record.revision,
+                         "记忆正文", record.category, record.text)
 
 
 # 转换旧画像、经历和操作规则，保留其范围与可核对的来源。

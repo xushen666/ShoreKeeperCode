@@ -167,6 +167,49 @@ def test_s8_database_preserves_records_across_repeated_migration(legacy_database
     assert manager.list_memories(_SCOPE, active_only=True) == [note]
 
 
+@pytest.mark.parametrize(("column", "value"), [
+    ("scope", "another-project"),
+    ("revision", 2),
+    ("digest", "unexpected-digest"),
+    ("body", "A different note"),
+])
+# 功能：禁止将与原始记忆不一致的活动索引迁入新数据库。
+# 设计：用真实 v0 数据库修改范围、修订或正文，检查回滚并核对迁移前备份。
+def test_s8_rejects_inconsistent_memory_evidence(
+    legacy_database: Path, column: str, value: str | int,
+) -> None:
+    with closing(sqlite3.connect(legacy_database)) as db, db:
+        db.execute(
+            f"UPDATE active_evidence SET {column} = ? WHERE source_id = 'memory-old'", (value,),
+        )
+    with pytest.raises(StoreError, match="旧笔记与活动索引不匹配"):
+        SQLiteStore(legacy_database)
+    for path in (legacy_database, legacy_database.with_name("data.db.v0.bak")):
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("PRAGMA user_version").fetchone() == (0,)
+            assert db.execute("SELECT scope FROM memories").fetchone() == (_SCOPE,)
+            assert db.execute(
+                f"SELECT {column} FROM active_evidence WHERE source_id = 'memory-old'",
+            ).fetchone() == (value,)
+
+
+# 功能：缺失可重建索引的旧活动记忆在升级后仍可搜索。
+# 设计：从真实 v0 库移除旧索引行，再验证迁移恢复活动记忆并登记待写入向量。
+def test_s8_rebuilds_missing_memory_evidence(legacy_database: Path) -> None:
+    with closing(sqlite3.connect(legacy_database)) as db, db:
+        db.execute(
+            "DELETE FROM evidence_fts WHERE rowid IN "
+            "(SELECT rowid FROM active_evidence WHERE source_id = 'memory-old')"
+        )
+        db.execute("DELETE FROM active_evidence WHERE source_id = 'memory-old'")
+    database = SQLiteStore(legacy_database)
+    hit, = database.keyword_search((_SCOPE,), "memory", "SQLite", 1)
+    assert hit.text == _NOTE_TEXT
+    assert hit.ref.source_id == "memory-old"
+    assert hit.ref.revision == 3
+    assert database.index_status(_SCOPE, "memory").pending == 1
+
+
 # 功能：验证 SQLite 迁移失败时撤销新表，保留旧数据并允许修复后重试。
 # 设计：预置名称冲突的旧表，使迁移在创建主题表后建立索引时抛出真实 SQLite 错误。
 def test_s8_schema_conflict_rolls_back_migration(legacy_database: Path) -> None:

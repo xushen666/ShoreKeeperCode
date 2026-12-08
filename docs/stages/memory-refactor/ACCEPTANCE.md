@@ -75,3 +75,16 @@ uv run python scripts/run_evals.py --mode deterministic
 | 单元回归 | `pytest tests/unit` 共 398 项通过，4 项依赖本地 Embedding 的测试跳过。 |
 | 集成回归 | `pytest tests/integration` 一次通过 49 项，4 项跳过。3 项启动握手超时的用例随 `test_daemon_startup.py` 单独复测通过。记忆 IPC 的重启断线用例也单独复测通过。最终 53 项已有通过记录，跳过项均需本地 Embedding。 |
 | 静态检查与固定评测 | Ruff、mypy、协议文档校验通过，固定评测 28 项全部通过。 |
+
+## 七、PR #9 记忆与界面专项复验
+
+在 Windows Python 3.12 锁定环境中，从专项工作区根目录执行下列命令。Textual 测试连到真实守护进程，各用例使用隔离的用户目录。资料用例通过 `SK_EMBEDDING_MODEL` 使用固定版本的本地 ONNX 模型，并通过环境变量使用有权限的模型接收端。
+
+| 验证命令 | 结果 |
+| --- | --- |
+| `python -X utf8 -m pytest tests/unit/test_memory_refactor.py tests/unit/test_s85_migration.py tests/unit/test_memory_worker.py tests/unit/test_knowledge_access.py tests/unit/test_transcript_memory.py -q` | 38 项通过。覆盖历史库索引冲突回滚及备份、缺失索引重建、来源修订、后台授权、作用域及经人工更正后删除的重放。 |
+| `python -X utf8 -m pytest tests/integration/test_s8_knowledge_tui.py -q` | 11 项通过。包含 Memory、RAG、Dreaming 切换、项目资料导入移除、用真实 Embedding 检索，以及从真实模型答复打开资料的文件和行号。 |
+| `python -X utf8 -m pytest tests/integration/test_s8_knowledge_tui.py::test_terminal_configures_personal_dreaming -q` | 1 项通过。在 asyncio 调试模式下确认个人授权，关闭后从界面查看「先前的后台授权」，验证旧 IPC 响应保留原字段并可手工审核。 |
+| `python -m ruff check src tests scripts`、`python -m mypy src`、`python -X utf8 scripts/gen_protocol_doc.py --check` | 全部通过。IPC 请求和响应的顶层模型沿用原契约。 |
+
+本次新增的替换记录指纹从使用该版本编辑记忆时开始保存。已编辑且没有旧正文记录的历史条目无法补算旧指纹。

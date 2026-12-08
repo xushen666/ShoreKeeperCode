@@ -93,6 +93,7 @@ def _details(row: dict[str, Any]) -> Text:
         ("路径", row.get("path")),
         ("建议操作", _OPERATION_LABELS.get(operation, operation)),
         ("审核状态", review_status),
+        ("授权来源", "先前的后台授权" if row.get("previous_automation") else ""),
         ("当前记忆", "\n\n".join(current)),
         ("建议内容" if operation else "正文", row.get("content")),
         ("理由", row.get("reason")),

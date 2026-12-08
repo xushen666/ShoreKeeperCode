@@ -39,11 +39,13 @@ flowchart TD
 | Memory | 在 SQLite 中统一保存事实、偏好、目标、决定、经验和规则。每条记录属于个人或一个项目，并有自己的修订与来源。`memory_search` 查询活动记录，`episode_search` 查询经验类别。 [MemoryManager](../../src/shorekeeper/core/memory/manager.py) · [记录存储](../../src/shorekeeper/core/memory/store.py) |
 | 请求组装 | `EvidenceRun` 根据当前问题、会话读取授权和证据预算准备预加载内容。会话允许预加载重要项时，标记为重要的记录也可进入该预算。每次构造请求时复核授权及来源。 [证据组装](../../src/shorekeeper/core/evidence.py) |
 
-升级时，历史画像、经历和规则迁入统一记忆。已有主题放入归档，只有范围、修订、指纹和底层来源仍匹配时才可解析旧引用。归档主题不参与活动检索。 [迁移与降级](../stages/memory-refactor/DESIGN.md#五历史数据迁移与降级)
+升级时，历史画像、经历和规则迁入统一记忆。普通记忆的已有活动索引须与原记录的范围、类型、修订和正文吻合，索引缺失时按原记录重建。已有主题放入归档，只有范围、修订、指纹和底层来源仍匹配时才可解析旧引用。查看详情时，在取得来源快照后复核引用以拒绝已被并发修改的来源。归档主题不参与活动检索。 [迁移与降级](../stages/memory-refactor/DESIGN.md#五历史数据迁移与降级)
 
 ## 写入、授权和撤回
 
 在 `Ctrl+K` 的 Memory 页可手工新增、编辑和删除记忆。模型请求 `memory_remember` 时，工具审批与记忆写入是两次检查。工具先过权限策略，再核对范围和内容是否持久、可复用、已确认且不含凭证。符合条件的普通事实或经历可以写入。冲突更新和模型提出的规则进入待审核流程。 [记忆写入](../../src/shorekeeper/core/memory/manager.py) · [写入条件](../../src/shorekeeper/core/memory/base.py) · [工具权限](../../src/shorekeeper/core/permissions/policy.py) · [资料检索](rag.md)
+
+编辑正文或类别时保存被替换版本的指纹。删除记忆或撤销自动新增时，同范围的后台任务不会再次从同一来源写回被移除的正文。需要恢复时可手工新建记忆。 [去重及撤回](../../src/shorekeeper/core/memory/store.py)
 
 `AccessStore` 将读取范围绑定到会话、项目和模型接收端。尚无授权记录的会话默认开启个人范围和重要记忆预加载。创建时已有项目归属的会话同时开启项目范围。用户可以在「授权设置」中独立开关「项目记忆和资料」和「个人记忆和资料」，保存后可以只允许一个范围、允许两者或同时关闭。切换模型接收端时，需重新授权。 [默认授权](../../src/shorekeeper/core/knowledge_service.py) · [授权迁移与读取](../../src/shorekeeper/core/access.py)
 

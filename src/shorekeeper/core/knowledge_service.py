@@ -378,6 +378,9 @@ class KnowledgeService:
             return KnowledgeManageResult(items=[item])
         if action in {"pending", "themes"}:
             drafts = self._memory.list_suggestions(scope)
+            version = (
+                self.worker.status(scope).version if cmd.memory_revision == 2 and drafts else None
+            )
             return KnowledgeManageResult(items=[
                 {
                     **draft.model_dump(mode="json"), "id": draft.suggestion_id,
@@ -385,6 +388,9 @@ class KnowledgeService:
                     else draft.operation,
                     "content": draft.text,
                     "current": [_memory_item(record) for record in draft.current],
+                    **({"previous_automation": (
+                        draft.automation_version is not None and draft.automation_version != version
+                    )} if version is not None else {}),
                 }
                 for draft in drafts
                 if (action != "themes" or draft.operation == "theme")
