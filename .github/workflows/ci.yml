@@ -6,18 +6,40 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    name: Verify (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.12"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up uv and Python 3.12
+      - name: Set up uv and Python
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           enable-cache: true
+
+      - name: Select Git for Windows Bash
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gitBashDirectory = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $gitBashDirectory 'bash.exe'))) {
+            throw 'Git for Windows Bash is required for the shell tool tests.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $gitBashDirectory -Encoding utf8
 
       - name: Install dependencies
         run: uv sync
