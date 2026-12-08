@@ -19,6 +19,20 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+# 复制安全调试消息，剔除只用于模型续调的推理与签名。
+def _trace_snapshot(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+    snapshot = deepcopy(messages)
+    for message in snapshot:
+        content = message.get("content")
+        if message["role"] == "assistant" and isinstance(content, list):
+            message["content"] = [
+                block for block in content
+                if not isinstance(block, dict)
+                or block.get("type") not in ("thinking", "redacted_thinking")
+            ]
+    return snapshot
+
+
 class TracingProvider:
     # 包裹真实 LLMProvider，记录每次模型调用的请求与响应。
     def __init__(
@@ -59,7 +73,7 @@ class TracingProvider:
         call_data: dict[str, Any]
         if self._include_payload:
             call_data = {
-                "messages": deepcopy(messages if trace_messages is None else trace_messages),
+                "messages": _trace_snapshot(messages if trace_messages is None else trace_messages),
                 "tool_schemas": tool_schemas,
                 "system": system,
             }

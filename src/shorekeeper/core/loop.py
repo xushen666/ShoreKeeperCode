@@ -76,6 +76,7 @@ class AgentLoop:
         live = deepcopy(context)
         repair_used = False
         needs_follow_up = False
+        received_evidence = False
 
         while not context.is_done():
             context.step += 1
@@ -95,6 +96,7 @@ class AgentLoop:
             try:
                 trace_messages = live.messages
                 messages = evidence.request(trace_messages) if evidence else trace_messages
+                received_evidence = received_evidence or messages != trace_messages
                 system = context.system_prompt(
                     "You are a helpful AI assistant. "
                     "Use the available tools to complete the user's goal. "
@@ -151,16 +153,19 @@ class AgentLoop:
             needs_follow_up = stop_reason != "end_turn"
 
             # [observe] append assistant content blocks to context
-            blocks: list[dict[str, object]] = list(response.thinking_blocks)
+            blocks: list[dict[str, object]] = []
             if response.text:
                 blocks.append({"type": "text", "text": response.text})
             for tc in tool_calls:
                 blocks.append(
                     {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.input}
                 )
-            live.add_assistant_message(blocks)
-            if tool_calls or (stop_reason == "max_tokens" and blocks):
-                context.add_assistant_message(list(blocks))
+            # 当轮工具续调按原样回传推理，含证据的推理不进入会话历史。
+            live_blocks = [*response.thinking_blocks, *blocks]
+            history_blocks = blocks if received_evidence else live_blocks
+            live.add_assistant_message(live_blocks)
+            if tool_calls or (stop_reason == "max_tokens" and history_blocks):
+                context.add_assistant_message(list(history_blocks))
 
             # [act] execute each requested tool with runtime guard
             if stop_reason == "tool_use" and tool_calls:
@@ -236,7 +241,7 @@ class AgentLoop:
                             transient=False, citations=citations,
                         ))
                 else:
-                    context.add_assistant_message(list(blocks))
+                    context.add_assistant_message(list(history_blocks))
                 context.result = answer
                 if closing_reason is not None:
                     context.mark_failed(closing_reason)
