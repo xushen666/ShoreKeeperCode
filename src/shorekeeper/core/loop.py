@@ -22,6 +22,7 @@ from shorekeeper.core.tools.base import ToolResult
 from shorekeeper.core.tools.guard import ToolRuntimeGuard
 from shorekeeper.core.tools.invocation import invoke_tool
 from shorekeeper.core.tools.registry import ToolRegistry
+from shorekeeper.core.trace.provider import TracingProvider
 
 if TYPE_CHECKING:
     from shorekeeper.core.compact.compactor import Compactor
@@ -92,7 +93,8 @@ class AgentLoop:
 
             # [plan] call LLM — API errors terminate the run
             try:
-                messages = evidence.request(live.messages) if evidence else live.messages
+                trace_messages = live.messages
+                messages = evidence.request(trace_messages) if evidence else trace_messages
                 system = context.system_prompt(
                     "You are a helpful AI assistant. "
                     "Use the available tools to complete the user's goal. "
@@ -108,14 +110,18 @@ class AgentLoop:
                     system += EVIDENCE_INSTRUCTIONS
                 if closing_reason is not None:
                     reason_text = "Step limit" if limit_reached else "No new tool results"
-                    messages = [*messages, {
+                    follow_up = {
                         "role": "user",
                         "content": (
                             f"[{reason_text}] Summarize the findings verified so far and identify "
                             "the work that remains. Only answer in text using the results above."
                         ),
-                    }]
+                    }
+                    messages = [*messages, follow_up]
+                    trace_messages = [*trace_messages, follow_up]
                 chat = self._provider.chat
+                if evidence and isinstance(self._provider, TracingProvider):
+                    chat = partial(self._provider.chat, trace_messages=trace_messages)
                 if not allow_tools:
                     chat = partial(chat, allow_tools=False)
                 response = await chat(

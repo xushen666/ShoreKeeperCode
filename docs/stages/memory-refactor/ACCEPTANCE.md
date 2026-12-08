@@ -88,3 +88,10 @@ uv run python scripts/run_evals.py --mode deterministic
 | `python -m ruff check src tests scripts`、`python -m mypy src`、`python -X utf8 scripts/gen_protocol_doc.py --check` | 全部通过。IPC 请求和响应的顶层模型沿用原契约。 |
 
 本次新增的替换记录指纹从使用该版本编辑记忆时开始保存。已编辑且没有旧正文记录的历史条目无法补算旧指纹。
+
+## 八、本地索引与运行收尾专项复验
+
+| 验证命令 | 结果 |
+| --- | --- |
+| `python -X utf8 -m pytest tests/unit/test_s85_rag.py tests/unit/test_s85_retrieval.py tests/unit/test_s8_memory_store.py -q -s` | 固定版本本地 ONNX 模型下 14 项通过。标注召回 18/18，两条无关查询无命中，旧向量集合可重建并保持活动引用。 |
+| `python -X utf8 -m pytest tests/unit/test_tui_app.py tests/integration/test_s75_tui_resume.py::test_tui_continues_after_no_progress -q` | 15 项通过。真实模型连续遇到无进展结果时收尾，TUI 显示中文原因并保留阶段答复，同一会话继续使用已有工具结果。 |

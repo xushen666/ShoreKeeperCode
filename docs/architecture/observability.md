@@ -65,6 +65,8 @@ uv run sk tui --replay RUN_ID
 
 默认 Trace 启用，并保存模型请求正文及响应中的文本和工具调用。可在守护进程启动时设置 `SK_TRACE_INCLUDE_LLM_PAYLOAD=0`，令模型调用记录改存消息数、工具数、停止原因、耗时和用量。独立的 IPC、事件、会话历史及错误内容仍按各自规则记录。需要禁用该守护进程 Trace 时，设置 `SK_TRACE_ENABLED=0`。以上配置在重启后生效，提交问题前应先检查日志和原始 Trace 中的内容。 [Trace 配置](../../src/shorekeeper/core/config.py#L44) · [模型追踪字段](../../src/shorekeeper/core/trace/provider.py#L44) · [IPC 日志字段](../../src/shorekeeper/core/transport/socket_server.py#L183)
 
+资料和长期记忆的检索原文只进入本轮模型请求。Trace 保存注入之前的消息，检索工具结果保留引用信息。用户直接输入的内容和模型复述的内容仍按 Trace 设置记录。 [证据组装](../../src/shorekeeper/core/evidence.py) · [运行循环](../../src/shorekeeper/core/loop.py)
+
 在仓库根目录运行下列测试。需要已用 `uv sync` 安装依赖。预期通过，覆盖 Trace 写盘、顺序、后台提交及重启后追加，无需连接模型。
 
 ```bash

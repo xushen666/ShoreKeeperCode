@@ -392,7 +392,8 @@ async def test_real_model_uses_authorized_knowledge(
         store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
         history = store.session_dir(sid) / "thread.jsonl"
         event_log = store.runs_dir(sid) / run_id / "events.jsonl"
-        await asyncio.sleep(0.15)
-        assert marker not in history.read_text(encoding="utf-8")
-        assert marker not in event_log.read_text(encoding="utf-8")
-        assert marker not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert marker not in history.read_text(encoding="utf-8")
+    assert marker not in event_log.read_text(encoding="utf-8")
+    trace = (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert prompt in trace
+    assert marker not in trace
