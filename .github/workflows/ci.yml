@@ -30,6 +30,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
+          cache-dependency-glob: pyproject.toml
 
       - name: Select Git for Windows Bash
         if: runner.os == 'Windows'

@@ -29,7 +29,9 @@ def test_wide_branding_emits_truecolor_terminal_cells() -> None:
     assert len(large.plain.splitlines()[0]) == 40
 
     stream = StringIO()
-    console = Console(file=stream, width=110, force_terminal=True, color_system="truecolor")
+    console = Console(
+        file=stream, width=110, force_terminal=True, color_system="truecolor", no_color=False,
+    )
     console.print(render_branding(width=110, height=28, pixel_art=True))
 
     ansi = stream.getvalue()
@@ -41,10 +43,22 @@ def test_wide_branding_emits_truecolor_terminal_cells() -> None:
 
 
 # 功能：验证字标流光动效可点击暂停、在隐藏或过窄时停止计时并保留暂停选择。
-# 设计：在真实 Textual 应用中挂载 ShoreKeeperBranding，检查缩放与显示切换后的播放状态。
+# 设计：等待真实 Textual 控件处理尺寸事件，再检查缩放和显示切换后的播放状态。
 async def test_textual_branding_pauses_animation_and_respects_window_width() -> None:
-    console = Console(file=StringIO(), width=100, force_terminal=True, color_system="truecolor")
-    branding = ShoreKeeperBranding(terminal=console, id="brand")
+    console = Console(
+        file=StringIO(), width=100, force_terminal=True, color_system="truecolor", no_color=False,
+    )
+    target_width = 100
+    resized = asyncio.Event()
+
+    class ObservedBranding(ShoreKeeperBranding):
+        # 在真实动画调整完成后记录目标尺寸的处理结果。
+        def on_resize(self) -> None:
+            super().on_resize()
+            if self.content_size.width == target_width:
+                resized.set()
+
+    branding = ObservedBranding(terminal=console, id="brand")
 
     class BrandingApp(App[None]):
         # 挂载生产欢迎页控件到测试应用
@@ -52,6 +66,7 @@ async def test_textual_branding_pauses_animation_and_respects_window_width() -> 
             yield branding
 
     async with BrandingApp().run_test(size=(100, 28)) as pilot:
+        await asyncio.wait_for(resized.wait(), timeout=2)
         still = branding.render().spans
         assert branding.animation_playing
         async with asyncio.timeout(2):
@@ -61,10 +76,16 @@ async def test_textual_branding_pauses_animation_and_respects_window_width() -> 
         await pilot.click("#brand")
         assert not branding.animation_playing
 
-        await pilot.resize_terminal(24, 14)
+        target_width = 24
+        resized.clear()
+        await pilot.resize_terminal(target_width, 14)
+        await asyncio.wait_for(resized.wait(), timeout=2)
         assert not branding.animation_playing
 
-        await pilot.resize_terminal(100, 28)
+        target_width = 100
+        resized.clear()
+        await pilot.resize_terminal(target_width, 28)
+        await asyncio.wait_for(resized.wait(), timeout=2)
         assert not branding.animation_playing
         assert branding.toggle_animation()
 
