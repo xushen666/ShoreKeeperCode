@@ -40,7 +40,7 @@ def _archive_theme(store: SQLiteStore, note: MemoryRecord) -> EvidenceRef:
 
 
 # 功能：验证归档主题只能按旧引用解析且来源改动会让引用失效。
-# 设计：记录真实旧主题和当前笔记，核对同范围来源、跨范围拒绝及改动后的状态。
+# 设计：用当前笔记和旧主题共有的词检索，核对只有当前笔记被召回，并检查旧引用失效。
 def test_archived_theme_reference_requires_same_scope_and_revision(tmp_path: Path) -> None:
     store = SQLiteStore(tmp_path / "data.db")
     memory = MemoryManager.for_store(store)
@@ -49,7 +49,8 @@ def test_archived_theme_reference_requires_same_scope_and_revision(tmp_path: Pat
     hit = memory.resolve(SessionAccess(("alpha",)), ref)
     assert hit is not None and memory.source_notes(hit) == [note]
     assert memory.resolve(SessionAccess(("beta",)), ref) is None
-    assert memory.search(SessionAccess(("alpha",)), "归纳旧版") == []
+    hits = memory.search(SessionAccess(("alpha",)), "SQLite")
+    assert [item.ref.source_id for item in hits] == [note.memory_id]
     assert store.keyword_search(("alpha",), "representation", "SQLite", 5) == []
 
     memory.save_memory("alpha", "SQLite 保存原始和派生结构", "fact",
