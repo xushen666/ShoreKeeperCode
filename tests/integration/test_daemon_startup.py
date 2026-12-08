@@ -20,7 +20,6 @@ from shorekeeper.cli.commands.core import (
     ensure_daemon_running,
 )
 from shorekeeper.core.config import ShoreKeeperConfig, get_config
-
 from tests.conftest import daemon_process, stop_owned_process_tree
 
 
@@ -31,6 +30,21 @@ def test_cli_version_matches_package() -> None:
         [sys.executable, "-m", "shorekeeper.cli", "--version"], text=True,
     )
     assert result.strip() == version("shorekeeper")
+
+
+# 功能：导入 Core 时不初始化尚未使用的模型 SDK。
+# 设计：在新 Python 进程导入实际入口，检查加载的模块，避免用耗时阈值判定回归。
+def test_daemon_import_does_not_load_model_sdks() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from shorekeeper.core.app import run; "
+            "assert not {'anthropic', 'openai'}.intersection(sys.modules), "
+            "{'anthropic', 'openai'}.intersection(sys.modules)",
+        ],
+        check=True,
+    )
 
 
 # 功能：真实守护进程离开测试上下文时释放进程和端口。

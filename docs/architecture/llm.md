@@ -16,6 +16,8 @@ description: "沿一次只读任务理解模型协议选择、流式响应、工
 | Anthropic | `SK_LLM_PROVIDER=anthropic`。通过 Messages 流式接口发送内部消息块与工具定义。系统提示词和工具定义末尾可带临时缓存标记。 |
 | OpenAI 兼容 | `SK_LLM_PROVIDER=openai_compatible`。适配器把内部消息和工具转换成 Chat Completions 结构，按响应增量组装文本、工具名称和参数。 |
 
+模型适配器在构造客户端或发送请求时加载对应的 SDK。查询模型接收端、检查凭证和启动没有模型凭证的守护进程时，均无需加载 SDK。
+
 `SK_LLM_DEFAULT_MODEL` 是发送给服务的模型名。自定义服务可通过 `SK_LLM_BASE_URL` 指定地址，凭证通过环境变量提供。OpenAI 兼容适配器允许环回地址上的服务省略外部凭证。端点和模型名共同形成知识授权里显示的模型接收端。更换接收端后，在知识库检查当前会话授权。配置读取发生在守护进程启动时。 [用户指南](../guide/README.md) · [环境变量示例](../../.env.example) · [接收端](../../src/shorekeeper/core/llm/factory.py#L85) · [记忆授权](memory.md#写入授权和撤回)
 
 ## 一次响应怎样进入下一步
