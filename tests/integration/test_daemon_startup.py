@@ -8,15 +8,20 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
+import psutil
 import pytest
 
 from shorekeeper.cli.commands.core import (
     _graceful_shutdown,
     _pid_file,
+    _ping_check,
+    _recorded_process,
     cmd_core_stop,
     ensure_daemon_running,
 )
-from shorekeeper.core.config import get_config
+from shorekeeper.core.config import ShoreKeeperConfig, get_config
+
+from tests.conftest import daemon_process, stop_owned_process_tree
 
 
 # 功能：CLI 和安装包应报告同一版本。
@@ -26,6 +31,28 @@ def test_cli_version_matches_package() -> None:
         [sys.executable, "-m", "shorekeeper.cli", "--version"], text=True,
     )
     assert result.strip() == version("shorekeeper")
+
+
+# 功能：真实守护进程离开测试上下文时释放进程和端口。
+# 设计：记录启动器的子进程，退出后核对进程状态并检查原地址可以重用。
+async def test_daemon_fixture_releases_process_tree_and_port(
+    tmp_path: Path, free_port: int,
+) -> None:
+    descendants: list[psutil.Process] = []
+    config = ShoreKeeperConfig(host="127.0.0.1", port=free_port)
+    try:
+        async with daemon_process(tmp_path, free_port) as proc:
+            descendants = psutil.Process(proc.pid).children(recursive=True)
+            await _ping_check(config)
+        assert [child.pid for child in descendants if child.is_running()] == []
+        assert proc.poll() == 0
+        with pytest.raises(ConnectionRefusedError):
+            await _ping_check(config)
+    finally:
+        for child in descendants:
+            if child.is_running():
+                child.kill()
+        await asyncio.to_thread(psutil.wait_procs, descendants, timeout=5)
 
 
 @pytest.mark.parametrize("stale_record", ["exited", "legacy_reused", "identity_reused"])
@@ -92,9 +119,12 @@ async def test_daemon_start_reuses_pending_process(
         )
         pid_path.parent.mkdir(parents=True)
         pid_path.write_text(json.dumps(previous_record), encoding="utf-8")
+        owned_daemon = None
         try:
             with pytest.raises(RuntimeError, match="still be initializing"):
                 await ensure_daemon_running(config, timeout_s=0.1)
+            owned_daemon = _recorded_process(config)
+            assert owned_daemon is not None and owned_daemon.pid != stale_pid
             record_text = pid_path.read_text(encoding="utf-8")
             record = json.loads(record_text)
             pid = record["pid"]
@@ -115,10 +145,17 @@ async def test_daemon_start_reuses_pending_process(
             assert await ensure_daemon_running(config) is False
         finally:
             release.set()
-            if ready.is_set():
-                await ensure_daemon_running(config)
-                assert await _graceful_shutdown(config)
-                await asyncio.wait_for(closed.wait(), 5)
+            if owned_daemon is not None and owned_daemon.is_running():
+                try:
+                    if ready.is_set():
+                        await ensure_daemon_running(config)
+                        assert await _graceful_shutdown(config)
+                        await asyncio.wait_for(closed.wait(), 5)
+                        await asyncio.to_thread(owned_daemon.wait, timeout=2)
+                        assert not owned_daemon.is_running()
+                finally:
+                    if owned_daemon.is_running():
+                        await asyncio.to_thread(stop_owned_process_tree, owned_daemon)
 
 
 @pytest.mark.parametrize("legacy", [True, False])
