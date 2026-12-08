@@ -6,7 +6,9 @@ import pytest
 
 from shorekeeper.core.rag.pipeline import import_document
 from shorekeeper.core.retrieval.base import IndexUnavailable
+from shorekeeper.core.retrieval.embedding import LocalEmbedding
 from shorekeeper.core.retrieval.hybrid import HybridRetriever as ContextRetriever
+from shorekeeper.core.storage.chroma_store import ChromaStore
 from tests.unit.memory_fixture import (
     DocumentChunk,
     MemoryStore,
@@ -184,7 +186,8 @@ def test_local_hybrid_search(tmp_path: Path) -> None:
     assert retriever.index_status("alpha").indexed == 1
     assert retriever.index_status("beta").pending == 1
     restored = ContextRetriever(MemoryStore(db_path), tmp_path / "index", model_dir)
-    assert restored.resolve({"alpha"}, found[0].ref) == found[0]
+    resolved = restored.resolve({"alpha"}, found[0].ref)
+    assert resolved == found[0].model_copy(update={"score": 0.0})
     current = store.save_memory(
         "alpha", "备份数据库改为每天早上九点。", "decision", memory_id=original.memory_id,
         expected_revision=original.revision,
@@ -198,6 +201,37 @@ def test_local_hybrid_search(tmp_path: Path) -> None:
     restored.refresh("alpha")
     assert restored.resolve({"alpha"}, updated.ref) is None
     assert restored.search({"alpha"}, "memory", query) == []
+
+
+# 功能：验证旧向量集合升级时会从活动修订生成新索引，并保留原始引用。
+# 设计：提前写入真实 v2 向量和 SQLite 索引标记，再从正常刷新入口检索中英文同义内容。
+def test_local_refresh_reindexes_v2_vectors(tmp_path: Path) -> None:
+    configured_model = os.environ.get("SK_EMBEDDING_MODEL")
+    if not configured_model:
+        pytest.skip("需要 SK_EMBEDDING_MODEL 指向本地 Embedding 文件")
+    model_dir = Path(configured_model)
+    store = MemoryStore(tmp_path / "memory.db")
+    path = tmp_path / "backup.txt"
+    path.write_text("每天下午五点备份数据库。\n", encoding="utf-8")
+    document = import_document(store, "personal", path)
+    queue, _ = store.index_work("personal", 1)
+    vector_id, evidence = queue[0]
+    old_text = f"[{evidence.title}] [{evidence.ref.locator}]\n{evidence.text}"
+    index_path = tmp_path / "index"
+    old = ChromaStore(
+        index_path, lambda: store.invalidate_index(None), collection_name="sk-e5-small-761b726-v2",
+    )
+    old.upsert(queue, LocalEmbedding(model_dir).encode([old_text]), encoded_texts=[old_text])
+    store.mark_indexed([vector_id], scope="personal")
+    assert store.index_status("personal").pending == 0
+    retriever = ContextRetriever(store, index_path, model_dir)
+    assert retriever.refresh("personal").indexed == 1
+
+    query = "When should the database be backed up?"
+    assert not store.keyword_search({"personal"}, "knowledge", query, 5)
+    [hit] = retriever.search({"personal"}, "knowledge", query)
+    assert hit.ref.source_id == document.document_id
+    assert hit.ref == evidence.ref
 
 
 # 功能：验证中英文同义查询、术语定位、活动修订和证据不足。

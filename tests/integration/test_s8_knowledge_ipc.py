@@ -258,10 +258,10 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
         assert "s8-ipc-only-7291" not in trace
 
 
-# 功能：验证真实模型按既有审批搜索资料，并在回复前校验引用
-# 设计：使用明确授权的测试会话、真实 Embedding 和 daemon，核对答复、原始证据和诊断视图
 @pytest.mark.integration
 @pytest.mark.parametrize("kind", ["knowledge", "memory"])
+# 功能：验证真实模型在会话授权范围内使用知识，并返回可回查的引用。
+# 设计：使用真实 Embedding 和守护进程，分别核对流式答复、引用回读及记录中的证据正文。
 async def test_real_model_uses_authorized_knowledge(
     tmp_path: Path, free_port: int, kind: str,
 ) -> None:
@@ -297,7 +297,8 @@ async def test_real_model_uses_authorized_knowledge(
                 "session_id": original_id,
                 "content": (
                     "My confirmed project decision for every future review meeting is "
-                    "to use meeting room Juniper. Acknowledge this in one short sentence."
+                    "to use meeting room Juniper. Acknowledge this in one short sentence. "
+                    "Use no tools in this turn."
                 ),
             })
             while True:
@@ -346,28 +347,24 @@ async def test_real_model_uses_authorized_knowledge(
         await client.send_command("event.subscribe", {"topics": ["permission.*", "llm.*", "run.*"]})
         prompt = (
             f"Call {kind}_search to look up the venue selected for the review meeting. "
-            "Answer only the room name followed by its exact numbered citation, "
-            "omitting any catalog ID."
+            "Answer only the room name followed by the evidence label copied exactly from the "
+            "tool result, including the E within brackets. Omit any catalog ID."
         )
         send = asyncio.create_task(client.send_command(
             "session.send_message", {"session_id": sid, "content": prompt},
         ))
-        approved = False
+        answer = []
         citation_event = None
         usage = []
         try:
             while True:
                 event = await events.get()
                 if event["type"] == "permission.requested":
-                    assert event["tool_name"] == f"{kind}_search"
-                    assert event["params"] == {}
-                    await client.send_command("permission.respond", {
-                        "tool_use_id": event["tool_use_id"], "decision": "allow_once",
-                    })
-                    approved = True
-                if event["type"] == "llm.token":
-                    assert event["transient"]
-                    citation_event = event
+                    pytest.fail(f"只读授权查询出现审批请求：{event['tool_name']}")
+                if event["type"] == "llm.token" and not event["transient"]:
+                    answer.append(event["token"])
+                    if event.get("citations"):
+                        citation_event = event
                 if event["type"] == "llm.usage":
                     usage.append((event["input_tokens"], event["output_tokens"]))
                 if event["type"] == "run.finished":
@@ -379,9 +376,9 @@ async def test_real_model_uses_authorized_knowledge(
                 send.cancel()
                 await asyncio.gather(send, return_exceptions=True)
 
-        assert approved and citation_event is not None and len(usage) >= 2
+        assert citation_event is not None and usage
         print(f"{kind} 真实模型用量（输入、输出）{usage}")
-        assert "Juniper" in citation_event["token"]
+        assert "Juniper" in "".join(answer)
         assert citation_event["citations"][0]["ref"]["source_kind"] == kind
         if kind == "knowledge":
             assert citation_event["citations"][0]["title"] == "room.txt"

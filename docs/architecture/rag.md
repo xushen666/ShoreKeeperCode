@@ -45,6 +45,8 @@ flowchart TD
 
 文档解析成功后，`DocumentStore` 在 SQLite 的一个事务中保存活动修订、证据片段和待同步向量。导入相同内容会复用记录。同一路径的内容改变后重新导入，会使旧修订失效。解析失败时，已有修订仍可查询。SQLite 保存正文及词法索引，Chroma 保存向量和过滤所需的元数据。向量索引可从活动资料重建。 [文档事务](../../src/shorekeeper/core/rag/pipeline.py#L72) · [活动证据](../../src/shorekeeper/core/storage/sqlite_store.py#L250) · [向量索引](../../src/shorekeeper/core/storage/chroma_store.py)
 
+资料向量由标题和正文生成。引用使用 SQLite 保存的原始定位，继续显示章节、行号或页码。向量集合升级到 v3 后，刷新和检索按作用域从活动修订重建向量。旧集合留在本地索引目录，当前检索使用 v3 集合。 [索引刷新](../../src/shorekeeper/core/retrieval/hybrid.py)
+
 ## 检索配置和数据边界
 
 | 条件或操作 | 本轮行为 |

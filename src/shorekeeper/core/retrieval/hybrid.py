@@ -31,7 +31,7 @@ from shorekeeper.core.retrieval.embedding import (
     has_local_embedding_files,
 )
 from shorekeeper.core.retrieval.rerank import CrossEncoderReranker, HttpRerankerClient
-from shorekeeper.core.storage.chroma_store import ChromaStore
+from shorekeeper.core.storage.chroma_store import DEFAULT_COLLECTION_NAME, ChromaStore
 
 if TYPE_CHECKING:
     import numpy as np
@@ -45,7 +45,6 @@ _MAX_DISTANCE = 0.24
 _MAX_NEAREST_DISTANCE = 0.22
 _MAX_NEAREST_HAN_DISTANCE = 0.17
 _MAX_CROSS_SCRIPT_NEAREST_DISTANCE = 0.21
-_MIN_CROSS_SCRIPT_MARGIN = 0.008
 _RANK_OFFSET = 60
 
 RewriteStrategy = Literal["auto", "direct", "mqe", "hyde"]
@@ -180,8 +179,8 @@ class HybridRetriever:
     def _resolve_collection_tag(embedding: EmbeddingBackend | None) -> str:
         if isinstance(embedding, HttpEmbeddingClient):
             slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", embedding._model).strip("-") or "ext"
-            return f"sk-ext-{slug[:40]}"
-        return "sk-e5-small-761b726-v2"
+            return f"sk-ext-{slug[:40]}-v3"
+        return DEFAULT_COLLECTION_NAME
 
     # 生成显式的向量并复用后端实例（未配置或异常时按 fail-fast 抛出）。
     def _encode(self, texts: Sequence[str], *, query: bool = False) -> NDArray[np.float32]:
@@ -197,20 +196,20 @@ class HybridRetriever:
             self._refresh_scope(scope)
         return self.index_status(scope)
 
-    # 清理废弃向量并写入待处理的活动修订（向量文本附带标题与定位前缀）。
+    # 清理废弃向量，并用文档标题和正文写入待处理的活动修订。
     def _refresh_scope(self, scope: str, source_kind: SourceKind | None = None) -> None:
         try:
+            self._vectors.ensure_collection()
             while True:
                 pending, deletions = self.store.index_work(scope, _VECTOR_BATCH, source_kind)
                 if not pending and not deletions:
                     return
-                self._vectors.ensure_collection()
                 if deletions:
                     self._vectors.delete_ids(deletions)
                     self.store.mark_removed(deletions)
                 if pending:
                     texts = [
-                        f"[{hit.title}] [{hit.ref.locator}]\n{hit.text}"
+                        f"[{hit.title}]\n{hit.text}"
                         if hit.ref.source_kind == "knowledge" else hit.text
                         for _, hit in pending
                     ]
@@ -272,16 +271,12 @@ class HybridRetriever:
             nearest = candidates[0][1]
             if nearest > _MAX_DISTANCE:
                 return []
-            if cross_script:
-                clear_match = (
-                    len(candidates) > 1 and candidates[1][1] - nearest >= _MIN_CROSS_SCRIPT_MARGIN
-                )
-                if nearest > _MAX_CROSS_SCRIPT_NEAREST_DISTANCE and not clear_match:
-                    return []
-            else:
-                nearest_limit = _MAX_NEAREST_HAN_DISTANCE if has_han else _MAX_NEAREST_DISTANCE
-                if nearest > nearest_limit:
-                    return []
+            nearest_limit = (
+                _MAX_CROSS_SCRIPT_NEAREST_DISTANCE if cross_script
+                else _MAX_NEAREST_HAN_DISTANCE if has_han else _MAX_NEAREST_DISTANCE
+            )
+            if nearest > nearest_limit:
+                return []
             return [candidate for candidate, distance in candidates if distance <= _MAX_DISTANCE]
         return [candidate for candidate, distance in candidates if distance <= 0.85]
 
@@ -349,7 +344,6 @@ class HybridRetriever:
                         for rank, hit in enumerate(keyword, start=1):
                             scores[hit.ref] += 1 / (_RANK_OFFSET + rank)
                 else:
-                    self._vectors.ensure_collection()
                     for scope in sorted(scopes):
                         self._refresh_scope(scope, index_kind)
                     for q in queries:

@@ -91,4 +91,5 @@ def test_notes_search_has_independent_limit(tmp_path: Path) -> None:
     assert len(background) == 20
     assert {hit.ref.source_id for hit in background} <= expected
     assert retriever.index_status("alpha").pending == 1
-    assert len(retriever.search({"alpha"}, "memory", "release checklist", 30)) == 5
+    assert len(retriever.search({"alpha"}, "memory", "release checklist")) == 5
+    assert len(retriever.search({"alpha"}, "memory", "release checklist", 30)) == 10
