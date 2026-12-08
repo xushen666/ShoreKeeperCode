@@ -70,7 +70,7 @@ flowchart TD
 
 派生工具先检查角色、嵌套深度和派生总量。默认每轮最多派生 6 个子运行，最多 3 个子运行同时持有执行名额。缺少角色和模型初始化失败会返回工具错误。前台子运行耗尽步数等失败返回确定性错误，工具执行层不会自动重跑同一次派生。 [派生预算](../../src/shorekeeper/core/subagent/contracts.py#L12) · [确定性错误处理](../../src/shorekeeper/core/tools/guard.py#L15)
 
-按 `Ctrl+X` 会请求取消本轮会话运行，Core 同时解除待审批操作。父运行在结束时取消并等待仍在运行的后台子任务，防止任务在用户已经收到结果后继续执行。取消结束的是运行，已经完成的工具操作需要按其自身效果处理。 [取消会话运行](../../src/shorekeeper/core/app.py#L323) · [父运行清理](../../src/shorekeeper/core/runner.py#L399) · [后台任务清理](../../src/shorekeeper/core/subagent/tool.py#L189)
+按 `Ctrl+X` 会请求取消本轮会话运行，Core 同时解除待审批操作。父运行在结束时取消并等待仍在运行的后台子任务。等待并发名额的子任务也会关闭独立模型客户端，并发布结束事件。已经完成的工具操作需要按其自身效果处理。 [取消会话运行](../../src/shorekeeper/core/app.py#L323) · [父运行清理](../../src/shorekeeper/core/runner.py#L399) · [后台任务清理](../../src/shorekeeper/core/subagent/tool.py#L189)
 
 在已同步依赖的仓库根目录运行以下命令，可复查工具调用、角色和任务清单的确定性行为。测试使用受控模型输出检查这些契约，工作台示例需用配置好的模型实际运行，才能核对本次角色选择、源码证据和答复。
 

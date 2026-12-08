@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -120,8 +121,10 @@ class CallLoopGuard:
     ) -> None:
         self._max_dups = max_consecutive_duplicates
         self._max_no_progress = max_no_progress_steps
-        self._history: list[tuple[str, bool, str]] = []
-        self._recent_queries: dict[str, list[tuple[tuple[str, str, str], set[str]]]] = {}
+        self._history: deque[tuple[str, bool, str]] = deque(
+            maxlen=max_consecutive_duplicates + max_no_progress_steps,
+        )
+        self._recent_queries: dict[str, deque[tuple[tuple[str, str, str], set[str]]]] = {}
         self._no_progress_steps = 0
 
     # 计算工具名与规范化参数的稳定指纹。
@@ -142,7 +145,7 @@ class CallLoopGuard:
     # 校验本次调用是否命中重复失败、重复相同结果或近似重复搜索。
     def check(self, tool_name: str, params: dict[str, Any]) -> str | None:
         fp = self.fingerprint(tool_name, params)
-        recent = self._history[-self._max_dups:]
+        recent = list(self._history)[-self._max_dups:]
         if len(recent) >= self._max_dups and all(item[0] == fp for item in recent):
             if all(item[1] for item in recent):
                 return f"相同参数的 {tool_name} 已连续失败 {self._max_dups} 次，请更换参数或方法。"
@@ -156,8 +159,7 @@ class CallLoopGuard:
             tokens = set(_WORD_RE.findall(query))
             scope = self._search_scope(params)
             if tokens:
-                prev_list = self._recent_queries.get(tool_name, [])
-                for prev_scope, prev in prev_list[-3:]:
+                for prev_scope, prev in self._recent_queries.get(tool_name, ()):
                     if prev_scope != scope:
                         continue
                     if prev == tokens:
@@ -171,20 +173,26 @@ class CallLoopGuard:
     def record(self, tool_name: str, params: dict[str, Any], result: ToolResult) -> None:
         fp = self.fingerprint(tool_name, params)
         out_hash = hashlib.sha256(result.content.encode("utf-8")).hexdigest()
-        self._history.append((fp, result.is_error, out_hash))
+        entry = (fp, result.is_error, out_hash)
+        repeated = entry in self._history
+        self._history.append(entry)
         if tool_name in _SEARCH_TOOL_NAMES:
             query = str(params.get("query") or params.get("pattern") or "").strip().casefold()
             tokens = set(_WORD_RE.findall(query))
             if tokens:
-                self._recent_queries.setdefault(tool_name, []).append(
+                self._recent_queries.setdefault(tool_name, deque(maxlen=3)).append(
                     (self._search_scope(params), tokens)
                 )
-        if result.is_error or result.status in ("empty", "all_duplicates", "budget_exhausted"):
+        if (
+            repeated
+            or result.is_error
+            or result.status in ("empty", "all_duplicates", "budget_exhausted")
+        ):
             self._no_progress_steps += 1
         else:
             self._no_progress_steps = 0
 
-    # 判断是否连续多步没有产生有效进展，需要提醒模型收敛作答。
+    # 判断是否连续多个工具调用没有新结果，需要结束工具阶段。
     def should_converge(self) -> bool:
         return self._no_progress_steps >= self._max_no_progress
 

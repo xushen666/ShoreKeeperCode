@@ -6,8 +6,12 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from openai import AsyncOpenAI
+from pydantic import BaseModel
 
+from shorekeeper.core.bus.events import SubagentFinishedEvent
 from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.llm.openai_provider import OpenAICompatibleProvider
 from shorekeeper.core.llm.types import LlmResponse, UsageStats
 from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
 from shorekeeper.core.subagent.tool import AgentResultTool, SpawnAgentTool
@@ -81,6 +85,55 @@ async def test_background_returns_run_id(tmp_path: Path) -> None:
     # extract run_id from message
     run_id = result.content.split("run_id=")[1].split(".")[0]
     assert registry.get(run_id) is not None
+
+
+@pytest.mark.asyncio
+# 功能：刚启动的后台子 Agent 被取消后，应关闭自己的模型客户端并发布结束事件。
+# 设计：让子 Agent 等待并发名额，启动返回后立即取消，检查实际客户端、运行状态和事件。
+async def test_cancel_new_background_agent_releases_provider(tmp_path: Path) -> None:
+    roles = tmp_path / ".shorekeeper" / "agents"
+    roles.mkdir(parents=True)
+    (roles / "cancel_test.toml").write_text('[agent]\nmodel = "cancel-test"\n', encoding="utf-8")
+    bus = EventBus()
+    registry = BackgroundTaskRegistry()
+    events: list[SubagentFinishedEvent] = []
+
+    # 记录子 Agent 的结束事件。
+    async def collect_finished(event: BaseModel) -> None:
+        if isinstance(event, SubagentFinishedEvent):
+            events.append(event)
+
+    bus.subscribe(collect_finished)
+    async with AsyncOpenAI(api_key="local", base_url="http://127.0.0.1:1/v1") as root_client:
+        async with AsyncOpenAI(api_key="local", base_url="http://127.0.0.1:1/v1") as child_client:
+            tool = SpawnAgentTool(
+                provider=OpenAICompatibleProvider("parent", root_client),
+                parent_bus=bus,
+                parent_run_id="parent",
+                permission_manager=None,
+                max_steps=5,
+                task_registry=registry,
+                runs_dir=tmp_path / "runs",
+                session_id="sess-test",
+                workspace_root=tmp_path,
+                provider_factory=lambda model: OpenAICompatibleProvider(model, child_client),
+                shared_semaphore=asyncio.Semaphore(0),
+            )
+            result = await tool.invoke({
+                "description": "等待并发名额",
+                "prompt": "整理项目文件",
+                "run_in_background": True,
+                "subagent_type": "cancel_test",
+            })
+            assert not result.is_error
+            [(task, context)] = registry.all()
+            await tool.cancel_pending()
+
+            assert task.cancelled()
+            assert context.reason == "cancelled"
+            assert child_client.is_closed()
+            assert not root_client.is_closed()
+            assert [(event.run_id, event.status) for event in events] == [(context.run_id, "failed")]
 
 
 # 功能：后台任务未完成时 agent_result 应返回 "still running"

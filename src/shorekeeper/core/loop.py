@@ -18,6 +18,7 @@ from shorekeeper.core.evidence import (
     EvidenceRun,
 )
 from shorekeeper.core.llm.base import LLMProvider
+from shorekeeper.core.tools.base import ToolResult
 from shorekeeper.core.tools.guard import ToolRuntimeGuard
 from shorekeeper.core.tools.invocation import invoke_tool
 from shorekeeper.core.tools.registry import ToolRegistry
@@ -78,8 +79,11 @@ class AgentLoop:
         while not context.is_done():
             context.step += 1
             limit_reached = context.max_steps is not None and context.step >= context.max_steps
-            allow_tools = not limit_reached or context.step == 1
-            summarize_progress = not allow_tools and needs_follow_up
+            no_progress = needs_follow_up and self._guard.loop_guard.should_converge()
+            allow_tools = not no_progress and (not limit_reached or context.step == 1)
+            closing_reason = None
+            if not allow_tools and needs_follow_up:
+                closing_reason = "exceeded_max_steps" if limit_reached else "no_progress"
             await self._bus.publish(
                 StepStartedEvent(run_id=context.run_id, step=context.step, ts=_now())
             )
@@ -102,12 +106,13 @@ class AgentLoop:
                 )
                 if evidence:
                     system += EVIDENCE_INSTRUCTIONS
-                if summarize_progress:
+                if closing_reason is not None:
+                    reason_text = "Step limit" if limit_reached else "No new tool results"
                     messages = [*messages, {
                         "role": "user",
                         "content": (
-                            "[Step limit] Summarize the findings verified so far and identify the "
-                            "work that remains. Only answer in text using the results above."
+                            f"[{reason_text}] Summarize the findings verified so far and identify "
+                            "the work that remains. Only answer in text using the results above."
                         ),
                     }]
                 chat = self._provider.chat
@@ -135,7 +140,7 @@ class AgentLoop:
             # 阻止最后一步执行工具，并保留收尾答复已经返回的文字。
             tool_calls = response.tool_calls if allow_tools else []
             stop_reason = response.stop_reason
-            if summarize_progress and response.text:
+            if closing_reason is not None and response.text:
                 stop_reason = "end_turn"
             needs_follow_up = stop_reason != "end_turn"
 
@@ -169,14 +174,6 @@ class AgentLoop:
                     elif standalone_ledger is not None and result.evidence:
                         for item in result.evidence:
                             standalone_ledger.add_tool_evidence(item)
-                if self._guard.loop_guard.should_converge() and not limit_reached:
-                    live.messages.append({
-                        "role": "user",
-                        "content": (
-                            "[System Guard] 连续多步工具调用未产生有效新进展，"
-                            "请停止继续试错，直接整理已核实信息作答或向用户说明缺失项。"
-                        ),
-                    })
             elif stop_reason == "max_tokens" and tool_calls:
                 for tc in tool_calls:
                     live.add_tool_result(
@@ -186,6 +183,11 @@ class AgentLoop:
                         is_error=True,
                     )
                     context.add_tool_result(tc.id, "工具参数未生成完整", is_error=True)
+                    self._guard.after_call(tc.name, tc.input, ToolResult(
+                        content="工具参数未生成完整",
+                        is_error=True,
+                        error_type="schema_error",
+                    ))
 
             # Termination & citation verification with up to 1 bounded self-repair turn
             if stop_reason == "end_turn":
@@ -194,7 +196,7 @@ class AgentLoop:
                 if evidence:
                     try:
                         check = await evidence.verify(answer)
-                        if not check.ok and not repair_used and not limit_reached:
+                        if not check.ok and not repair_used and allow_tools and not limit_reached:
                             repair_used = True
                             feedback = "；".join(check.issues)
                             live.messages.append({
@@ -230,10 +232,12 @@ class AgentLoop:
                 else:
                     context.add_assistant_message(list(blocks))
                 context.result = answer
-                if summarize_progress:
-                    context.mark_failed("exceeded_max_steps")
+                if closing_reason is not None:
+                    context.mark_failed(closing_reason)
                 else:
                     context.mark_success()
+            elif closing_reason is not None:
+                context.mark_failed(closing_reason)
             elif limit_reached:
                 context.mark_failed("exceeded_max_steps")
             elif stop_reason == "max_tokens" and not tool_calls:

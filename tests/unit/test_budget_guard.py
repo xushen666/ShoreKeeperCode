@@ -27,8 +27,29 @@ from shorekeeper.core.storage.sqlite_store import SQLiteStore
 from shorekeeper.core.subagent.registry import BackgroundTaskRegistry
 from shorekeeper.core.subagent.tool import SpawnAgentTool
 from shorekeeper.core.tools.builtin.read_file import ReadFileTool
+from shorekeeper.core.tools.guard import ToolRuntimeGuard
 from shorekeeper.core.tools.invocation import invoke_tool
 from shorekeeper.core.tools.registry import ToolRegistry
+
+
+# 功能：读取新文件可以持续推进，交替重读相同内容会触发无进展判定。
+# 设计：通过真实 read_file 连续读取 22 个临时文件，再交替重复末尾两个调用。
+async def test_guard_detects_alternating_repeated_file_results(tmp_path: Path) -> None:
+    registry = ToolRegistry()
+    registry.register(ReadFileTool(tmp_path))
+    bus = EventBus()
+    guard = ToolRuntimeGuard()
+    paths = [f"file-{index}.txt" for index in range(22)]
+    for path in paths:
+        (tmp_path / path).write_text(path, encoding="utf-8")
+
+    for index, path in enumerate([*paths, *paths[-2:] * 2]):
+        result = await invoke_tool(
+            registry, ToolCallBlock(id=str(index), name="read_file", input={"path": path}),
+            bus, "guard-run", guard=guard,
+        )
+        assert result.content == path
+        assert guard.loop_guard.should_converge() == (index == len(paths) + 3)
 
 
 # 功能：验证模型定价解析与单步费用被动估算准确性（仅作统计显示，无截断）

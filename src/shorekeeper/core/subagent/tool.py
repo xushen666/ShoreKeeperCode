@@ -348,7 +348,8 @@ class SpawnAgentTool(BaseTool):
         child_run_path.mkdir(parents=True, exist_ok=True)
 
         if p.run_in_background:
-            task: asyncio.Task[None] = asyncio.create_task(
+            # 在任务可被取消前进入协程的资源清理范围。
+            task: asyncio.Task[None] = asyncio.Task(
                 self._run_background(
                     child_loop,
                     child_context,
@@ -357,7 +358,9 @@ class SpawnAgentTool(BaseTool):
                     child_run_id,
                     child_provider if owns_provider else None,
                     child_evidence=child_evidence,
-                )
+                ),
+                loop=asyncio.get_running_loop(),
+                eager_start=True,
             )
             self._task_registry.register(child_run_id, task, child_context)
             return ToolResult(

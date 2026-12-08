@@ -9,15 +9,25 @@ Or with the marker:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
 
 import pytest
 from dotenv import load_dotenv
+from pydantic import BaseModel
 
-from shorekeeper.core.config import ShoreKeeperConfig
+from shorekeeper.core.bus.events import ToolCallStartedEvent
+from shorekeeper.core.config import ShoreKeeperConfig, get_config
+from shorekeeper.core.context import ExecutionContext
+from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.llm.factory import create_llm_provider, has_llm_credentials
+from shorekeeper.core.loop import AgentLoop
 from shorekeeper.core.runner import AgentRunner
+from shorekeeper.core.tools.builtin.read_file import ReadFileTool
+from shorekeeper.core.tools.guard import CallLoopGuard, ToolRuntimeGuard
+from shorekeeper.core.tools.registry import ToolRegistry
 
 # Load project .env so ANTHROPIC_API_KEY is available without going through get_config()
 load_dotenv(Path(__file__).parent.parent.parent / ".env", override=False)
@@ -131,3 +141,39 @@ async def test_run_e2e_summarizes_when_step_limit_is_reached(
     reads = [event["params"]["path"] for event in events if event["type"] == "tool.call_started"]
     assert reads == [sample_file.name]
     assert events[-1]["steps"] == 2
+
+
+# 功能：达到无进展条件后，真实模型只用于收尾，无步数上限的运行也能进入终态。
+# 设计：让模型读取不存在的临时文件，使用实际工具错误与事件验证下一步未调用工具。
+async def test_run_e2e_finishes_without_progress(tmp_path: Path) -> None:
+    config = get_config()
+    if not has_llm_credentials(config.llm):
+        pytest.skip("需要配置可用模型")
+    provider = create_llm_provider(config.llm)
+    registry = ToolRegistry()
+    registry.register(ReadFileTool(tmp_path))
+    bus = EventBus()
+    calls: list[ToolCallStartedEvent] = []
+
+    # 记录实际发出的工具调用。
+    async def record(event: BaseModel) -> None:
+        if isinstance(event, ToolCallStartedEvent):
+            calls.append(event)
+
+    bus.subscribe(record)
+    context = ExecutionContext(
+        run_id="no-progress-e2e",
+        goal="Call read_file once on missing-project-s16.txt, then report what you verified.",
+        max_steps=None,
+    )
+    guard = ToolRuntimeGuard(loop_guard=CallLoopGuard(max_no_progress_steps=1))
+    try:
+        async with asyncio.timeout(60):
+            await AgentLoop(provider, registry, bus, guard=guard).run(context)
+    finally:
+        await provider.close()
+
+    assert [call.params["path"] for call in calls] == ["missing-project-s16.txt"]
+    assert context.step == 2
+    assert context.reason == "no_progress"
+    assert context.result.strip()
