@@ -48,7 +48,7 @@ jobs:
 
       - name: Install dependencies
         if: env.HAS_REVIEW_CREDENTIALS == 'true'
-        run: uv sync --locked --no-dev
+        run: uv sync --no-dev
 
       - name: Prepare review input
         if: env.HAS_REVIEW_CREDENTIALS == 'true'
