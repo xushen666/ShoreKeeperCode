@@ -74,6 +74,10 @@ dev = [
     "pytest-asyncio>=0.23", # 异步测试支持
     "types-PyYAML",         # PyYAML 的类型声明
     "types-psutil>=7,<8",
+    { include-group = "review" },
+]
+review = [
+    "unidiff>=0.7.5,<0.8",
 ]
 
 # ---- Ruff：统一代码风格 ----
