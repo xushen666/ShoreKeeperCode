@@ -109,7 +109,7 @@ async def test_tui_registers_and_switches_workspaces(tmp_path: Path, free_port: 
 
 
 # 功能：从历史会话明确选择一个项目后，原会话及其消息归入该项目。
-# 设计：真实 daemon 提交绑定，在项目列表打开原会话并检查原消息和磁盘归属。
+# 设计：等待 TUI 处理真实 daemon 的绑定回执，检查磁盘归属并从项目列表重开原会话。
 async def test_tui_binds_an_existing_session(tmp_path: Path, free_port: int) -> None:
     project = tmp_path / "project"
     project.mkdir()
@@ -136,8 +136,9 @@ async def test_tui_binds_an_existing_session(tmp_path: Path, free_port: int) -> 
             picker.highlighted = picker.get_option_index(workspace)
             await pilot.press("enter")
             async with asyncio.timeout(5):
-                while store.read_meta(session_id).workspace_id != workspace:
+                while app._workspace is None or app._workspace.workspace_id != workspace:
                     await pilot.pause(0.02)
+            assert store.read_meta(session_id).workspace_id == workspace
             await _select(pilot, app, session_id)
             assert "已有会话记录" in _render_widget(app.query_one(".user-turn"))
 
