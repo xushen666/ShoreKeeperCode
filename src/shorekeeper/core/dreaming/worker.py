@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
@@ -15,11 +15,12 @@ from shorekeeper.core.dreaming.pipeline import (
     BATCH_BYTES,
     DreamingPipeline,
     JobMode,
+    PreparedSuggestions,
     encode_payload,
     source_payload,
 )
 from shorekeeper.core.llm.base import LLMProvider
-from shorekeeper.core.memory.base import MemorySource, SuggestionDraft
+from shorekeeper.core.memory.base import MemorySource
 from shorekeeper.core.memory.credentials import has_credential
 from shorekeeper.core.retrieval.base import content_hash
 from shorekeeper.core.storage.sqlite_store import SQLiteStore
@@ -34,7 +35,7 @@ _MAX_JOB_RETRIES = 3
 _TIMEOUT_S = 120
 _TURN_BYTES = 4096
 _BATCH_TURNS = 20
-_PERSONAL = "personal"
+AutomationMode = Literal["review", "automatic"]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memory_worker_settings (
@@ -46,7 +47,9 @@ CREATE TABLE IF NOT EXISTS memory_worker_settings (
     last_activity REAL NOT NULL,
     dream_running INTEGER NOT NULL DEFAULT 0,
     retry_at REAL NOT NULL DEFAULT 0,
-    error TEXT
+    error TEXT,
+    mode TEXT NOT NULL DEFAULT 'review',
+    retry_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS memory_worker_turns (
     run_id TEXT PRIMARY KEY,
@@ -55,12 +58,11 @@ CREATE TABLE IF NOT EXISTS memory_worker_turns (
     session_id TEXT NOT NULL,
     created_at REAL NOT NULL,
     user_text TEXT NOT NULL,
-    assistant_text TEXT NOT NULL,
     user_hash TEXT NOT NULL,
-    assistant_hash TEXT NOT NULL,
     extract_status TEXT NOT NULL DEFAULT 'pending',
     dream_done INTEGER NOT NULL DEFAULT 0,
-    retry_at REAL NOT NULL DEFAULT 0
+    retry_at REAL NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS memory_worker_turns_scope
     ON memory_worker_turns(scope, version, created_at);
@@ -72,9 +74,11 @@ log = logging.getLogger(__name__)
 class WorkerStatus(BaseModel):
     enabled: bool
     recipient: str
+    mode: AutomationMode = "review"
     version: int = 0
     next_dream_at: float | None = None
     pending: int = 0
+    queued: int = 0
     running: bool = False
     error: str | None = None
 
@@ -88,25 +92,20 @@ class _Turn:
     run_id: str
     session_id: str
     user_text: str
-    assistant_text: str
     user_hash: str
-    assistant_hash: str
 
     # 从已登记的轮次读取并校验有限来源
     def sources(self) -> dict[str, MemorySource]:
+        if not self.user_text:
+            return {}
         return {
-            f"{self.run_id}:{role}": MemorySource(
+            f"{self.run_id}:user": MemorySource(
                 session_id=self.session_id,
                 run_id=self.run_id,
-                text=text,
-                content_hash=digest,
-                locator=locator,
+                text=self.user_text,
+                content_hash=self.user_hash,
+                locator="用户消息",
             )
-            for role, text, digest, locator in [
-                ("user", self.user_text, self.user_hash, "用户消息"),
-                ("assistant", self.assistant_text, self.assistant_hash, "助手最终回复"),
-            ]
-            if text
         }
 
 
@@ -156,19 +155,33 @@ class DreamingWorker:
         self._recipient = recipient
         self._is_busy = is_busy
         self._wake = asyncio.Event()
+        self._serve_loop: asyncio.AbstractEventLoop | None = None
         self._lock = asyncio.Lock()
         with store.connection() as conn:
-            conn.executescript(_SCHEMA)
-            self._ensure_retry_columns(conn)
+            conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            self._upgrade_queue(conn)
+            conn.execute(
+                "UPDATE memory_worker_settings SET enabled = 0, version = version + 1, "
+                "error = '模型接收端已变更，需重新授权' WHERE enabled = 1 AND recipient <> ?",
+                (self._recipient,),
+            )
+            conn.execute(
+                "UPDATE memory_worker_turns SET user_text = '', user_hash = '', "
+                "extract_status = 'invalidated', dream_done = 1 WHERE (scope IN ("
+                "SELECT scope FROM memory_worker_settings WHERE enabled = 0"
+                ") OR version <> (SELECT version FROM memory_worker_settings "
+                "WHERE scope = memory_worker_turns.scope)) "
+                "AND (extract_status <> 'invalidated' OR user_text <> '' OR user_hash <> '')"
+            )
             conn.execute(
                 "UPDATE memory_worker_turns SET extract_status = 'pending' "
                 "WHERE extract_status = 'running'"
             )
             conn.execute("UPDATE memory_worker_settings SET dream_running = 0")
 
-    # 幂等补充重试次数列，支持死信隔离而不破坏旧表。
     @staticmethod
-    def _ensure_retry_columns(conn: sqlite3.Connection) -> None:
+    # 保留旧队列位置与待审授权，去除队列中的助手副本。
+    def _upgrade_queue(conn: sqlite3.Connection) -> None:
         for table in ("memory_worker_settings", "memory_worker_turns"):
             cols = {
                 row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -177,8 +190,17 @@ class DreamingWorker:
                 conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
                 )
+            if table == "memory_worker_settings" and "mode" not in cols:
+                conn.execute(
+                    "ALTER TABLE memory_worker_settings "
+                    "ADD COLUMN mode TEXT NOT NULL DEFAULT 'review'"
+                )
+            if table == "memory_worker_turns":
+                for column in ("assistant_text", "assistant_hash"):
+                    if column in cols:
+                        conn.execute(f"ALTER TABLE memory_worker_turns DROP COLUMN {column}")
 
-    # 返回当前项目的后台授权、队列进度和诊断状态
+    # 返回当前范围的后台授权、队列进度和诊断状态
     def status(self, scope: str) -> WorkerStatus:
         with self._store.connection() as conn:
             setting = self._setting(conn, scope)
@@ -199,51 +221,63 @@ class DreamingWorker:
         return WorkerStatus(
             enabled=enabled,
             recipient=self._recipient,
+            mode=setting["mode"],
             version=setting["version"],
             next_dream_at=setting["next_dream_at"] if enabled else None,
             pending=pending,
+            queued=pending,
             running=bool(extracting or setting["dream_running"]),
             error=error,
         )
 
     # 保存接收端授权并清除失效授权下尚存的轮次原文
-    def configure(self, scope: str, *, enabled: bool, recipient: str) -> WorkerStatus:
-        if not scope or scope == _PERSONAL:
-            raise ValueError("自动记忆必须绑定一个项目")
+    def configure(
+        self, scope: str, *, enabled: bool, recipient: str, mode: AutomationMode | None = None,
+    ) -> WorkerStatus:
+        if not scope:
+            raise ValueError("请选择自动记忆范围")
         if enabled and (not recipient or recipient != self._recipient):
             raise ValueError("模型接收端已变更，需重新确认")
         with self._store.write() as conn:
             setting = self._setting(conn, scope)
+            same_grant = (
+                setting is not None and setting["enabled"]
+                and setting["recipient"] == self._recipient
+            )
+            requested_mode = "review"
+            if enabled:
+                requested_mode = mode or (setting["mode"] if same_grant and setting else "review")
             changed = (
                 setting is None
                 or bool(setting["enabled"]) != enabled
                 or setting["recipient"] != self._recipient
+                or setting["mode"] != requested_mode
             )
             if changed:
                 version = 1 if setting is None else setting["version"] + 1
                 now = time.time()
                 conn.execute(
                     "INSERT INTO memory_worker_settings "
-                    "(scope, enabled, recipient, version, next_dream_at, last_activity) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "(scope, enabled, recipient, version, next_dream_at, last_activity, mode) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(scope) DO UPDATE SET enabled = excluded.enabled, "
                     "recipient = excluded.recipient, version = excluded.version, "
                     "next_dream_at = excluded.next_dream_at, "
                     "last_activity = excluded.last_activity, "
-                    "dream_running = 0, retry_at = 0, error = NULL",
-                    (scope, enabled, self._recipient, version, now + _DAY_S, now),
+                    "mode = excluded.mode, dream_running = 0, retry_at = 0, "
+                    "retry_count = 0, error = NULL",
+                    (scope, enabled, self._recipient, version, now + _DAY_S, now, requested_mode),
                 )
                 conn.execute(
-                    "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
-                    "user_hash = '', assistant_hash = '', extract_status = 'invalidated', "
-                    "dream_done = 1 WHERE scope = ? AND version <> ? AND extract_status "
-                    "IN ('pending', 'running', 'done')",
+                    "UPDATE memory_worker_turns SET user_text = '', user_hash = '', "
+                    "extract_status = 'invalidated', dream_done = 1 "
+                    "WHERE scope = ? AND version <> ?",
                     (scope, version),
                 )
-        self._wake.set()
+        self._notify()
         return self.status(scope)
 
-    # 记录项目运行开始时间并返回本次运行可用的授权版本
+    # 记录当前范围的运行开始时间并返回可用的授权版本
     def snapshot(self, scope: str) -> int | None:
         with self._store.connection() as conn:
             setting = self._setting(conn, scope)
@@ -264,8 +298,12 @@ class DreamingWorker:
         run_id: str,
         version: int,
         user_text: str,
-        assistant_text: str,
     ) -> bool:
+        if has_credential(user_text):
+            return False
+        user = _prefix(user_text, _TURN_BYTES)
+        if not user.strip():
+            return False
         with self._store.write() as conn:
             if not self._authorized(conn, scope, version):
                 return False
@@ -273,37 +311,35 @@ class DreamingWorker:
             conn.execute(
                 "UPDATE memory_worker_settings SET last_activity = ? WHERE scope = ?", (now, scope)
             )
-            if has_credential(user_text + "\n" + assistant_text):
-                return False
-            user = _prefix(user_text, _TURN_BYTES // 2)
-            assistant = _prefix(
-                assistant_text, _TURN_BYTES - (len(encode_payload(user).encode()) - 2),
-            )
-            if not (user.strip() or assistant.strip()):
-                return False
             inserted = conn.execute(
                 "INSERT INTO memory_worker_turns "
-                "(run_id, scope, version, session_id, created_at, user_text, assistant_text, "
-                "user_hash, assistant_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "(run_id, scope, version, session_id, created_at, user_text, user_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(run_id) DO NOTHING",
-                (
-                    run_id, scope, version, session_id, now, user, assistant,
-                    content_hash(user), content_hash(assistant),
-                ),
+                (run_id, scope, version, session_id, now, user, content_hash(user)),
             ).rowcount
         if inserted:
-            self._wake.set()
+            self._notify()
         return bool(inserted)
 
-    # 持续处理项目任务直至 daemon 关闭
+    # 在后台任务所属的事件循环通知队列变化。
+    def _notify(self) -> None:
+        if (loop := self._serve_loop) is not None:
+            loop.call_soon_threadsafe(self._wake.set)
+
+    # 持续处理已授权范围的任务直至 daemon 关闭
     async def serve(self) -> None:
-        while True:
-            self._wake.clear()
-            if not await self.process_once():
-                try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=1)
-                except TimeoutError:
-                    pass
+        self._serve_loop = asyncio.get_running_loop()
+        try:
+            while True:
+                self._wake.clear()
+                if not await self.process_once():
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), timeout=1)
+                    except TimeoutError:
+                        pass
+        finally:
+            self._serve_loop = None
 
     # 领取并处理至多一个任务，阶段运行期间只允许一个记忆任务
     async def process_once(self) -> bool:
@@ -312,7 +348,7 @@ class DreamingWorker:
         if pipeline is None or memory is None:
             return False
         async with self._lock:
-            job = self._claim()
+            job = await asyncio.to_thread(self._claim)
             if job is None:
                 return False
             started = time.monotonic()
@@ -322,15 +358,20 @@ class DreamingWorker:
                         job.scope, job.job_id, job.mode, _sources(job.turns),
                         check_authorized=partial(self._check_authorized, job.scope, job.version),
                     )
-                    self._commit(memory, job, drafts)
+                commit = asyncio.create_task(asyncio.to_thread(self._commit, memory, job, drafts))
+                try:
+                    await asyncio.shield(commit)
+                except asyncio.CancelledError:
+                    await commit
+                    raise
             except _AuthorizationExpired:
-                self._release(job)
+                await asyncio.to_thread(self._release, job)
             except asyncio.CancelledError:
-                self._release(job)
+                await asyncio.to_thread(self._release, job)
                 raise
             except Exception as exc:
                 error = type(exc).__name__
-                self._release(job, error=error)
+                await asyncio.to_thread(self._release, job, error=error)
                 log.warning("记忆任务失败 id=%s type=%s error=%s", job.job_id, job.mode, error)
             else:
                 log.info(
@@ -372,9 +413,11 @@ class DreamingWorker:
                 "ORDER BY next_dream_at, scope",
                 (self._recipient,),
             ).fetchall()
+            busy: list[str] = []
             for setting in scopes:
                 scope = setting["scope"]
                 if self._is_busy(scope):
+                    busy.append(scope)
                     conn.execute(
                         "UPDATE memory_worker_settings SET last_activity = ? WHERE scope = ?",
                         (now, scope),
@@ -388,25 +431,22 @@ class DreamingWorker:
                 ):
                     continue
                 turns = self._dream_turns(conn, scope, setting["version"])
-                if turns:
-                    conn.execute(
-                        "UPDATE memory_worker_settings SET dream_running = 1 WHERE scope = ?",
-                        (scope,),
-                    )
-                    return _Job(
-                        scope, setting["version"], "dream", turns,
-                        f"dream:{scope}:{turns[0].run_id}",
-                    )
                 conn.execute(
-                    "UPDATE memory_worker_settings SET next_dream_at = ? WHERE scope = ?",
-                    (now + _DAY_S, scope),
+                    "UPDATE memory_worker_settings SET dream_running = 1 WHERE scope = ?",
+                    (scope,),
                 )
+                return _Job(
+                    scope, setting["version"], "dream", turns,
+                    f"dream:{scope}:{turns[0].run_id if turns else 'expiry'}",
+                )
+            available = " AND t.scope NOT IN (" + ", ".join("?" for _ in busy) + ")" if busy else ""
             row = conn.execute(
                 "SELECT t.* FROM memory_worker_turns t JOIN memory_worker_settings s "
                 "ON t.scope = s.scope AND t.version = s.version "
                 "WHERE t.extract_status = 'pending' AND t.retry_at <= ? "
-                "AND s.enabled = 1 AND s.recipient = ? ORDER BY t.created_at, t.run_id LIMIT 1",
-                (now, self._recipient),
+                "AND s.enabled = 1 AND s.recipient = ?" + available
+                + " ORDER BY t.created_at, t.run_id LIMIT 1",
+                (now, self._recipient, *busy),
             ).fetchone()
             if row is None:
                 return None
@@ -438,14 +478,28 @@ class DreamingWorker:
             raise ValueError("首个待整理轮次超过 Dreaming 输入预算")
         return tuple(turns)
 
-    # 将待审建议和成功处理位置写入同一 SQLite 事务
+    # 将记忆、待审稿、变更记录和任务进度写入同一事务
     def _commit(
-        self, memory: MemoryManager, job: _Job, drafts: Sequence[SuggestionDraft],
+        self, memory: MemoryManager, job: _Job, drafts: PreparedSuggestions,
     ) -> None:
         with self._store.write() as conn:
             if not self._authorized(conn, job.scope, job.version):
                 raise _AuthorizationExpired
-            memory.stage_suggestions(job.scope, drafts, connection=conn)
+            setting = self._setting(conn, job.scope)
+            assert setting is not None
+            automatic = [
+                draft.model_copy(update={"automation_version": job.version})
+                for draft in drafts.automatic
+            ]
+            pending = [
+                draft.model_copy(update={"automation_version": job.version})
+                for draft in drafts.pending
+            ]
+            if setting["mode"] == "automatic":
+                memory.apply_automatic(job.scope, automatic, connection=conn)
+            else:
+                pending.extend(automatic)
+            memory.stage_suggestions(job.scope, pending, connection=conn)
             if job.mode == "extract":
                 conn.execute(
                     "UPDATE memory_worker_turns SET extract_status = 'done', retry_count = 0, "
@@ -453,6 +507,7 @@ class DreamingWorker:
                     (job.turns[0].run_id,),
                 )
             else:
+                memory.stage_expired(job.scope, connection=conn)
                 conn.executemany(
                     "UPDATE memory_worker_turns SET dream_done = 1 WHERE run_id = ?",
                     ((turn.run_id,) for turn in job.turns),
@@ -462,13 +517,7 @@ class DreamingWorker:
                     "retry_count = 0, retry_at = 0 WHERE scope = ?",
                     (time.time() + _DAY_S, job.scope),
                 )
-            conn.execute(
-                "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
-                "user_hash = '', assistant_hash = '' WHERE scope = ? AND version = ? "
-                "AND extract_status IN ('done', 'dead_letter') AND dream_done = 1 AND "
-                "(user_text <> '' OR assistant_text <> '')",
-                (job.scope, job.version),
-            )
+            self._clear_finished(conn, job)
             conn.execute(
                 "UPDATE memory_worker_settings SET error = NULL WHERE scope = ?", (job.scope,)
             )
@@ -480,23 +529,22 @@ class DreamingWorker:
                 return
             if job.mode == "extract":
                 run_id = job.turns[0].run_id
+                row = conn.execute(
+                    "SELECT retry_count FROM memory_worker_turns WHERE run_id = ? "
+                    "AND extract_status = 'running'",
+                    (run_id,),
+                ).fetchone()
+                if row is None:
+                    return
                 if error:
-                    row = conn.execute(
-                        "SELECT retry_count FROM memory_worker_turns WHERE run_id = ?", (run_id,),
-                    ).fetchone()
-                    retries = (int(row[0]) + 1) if row is not None else 1
+                    retries = int(row[0]) + 1
                     if retries >= _MAX_JOB_RETRIES:
                         conn.execute(
                             "UPDATE memory_worker_turns SET extract_status = 'dead_letter', "
                             "retry_count = ?, retry_at = 0 WHERE run_id = ?",
                             (retries, run_id),
                         )
-                        conn.execute(
-                            "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
-                            "user_hash = '', assistant_hash = '' WHERE run_id = ? "
-                            "AND dream_done = 1 AND (user_text <> '' OR assistant_text <> '')",
-                            (run_id,),
-                        )
+                        self._clear_finished(conn, job)
                     else:
                         retry_at = time.time() + _RETRY_S * (2 ** (retries - 1))
                         conn.execute(
@@ -511,12 +559,11 @@ class DreamingWorker:
                         (run_id,),
                     )
             else:
+                setting = self._setting(conn, job.scope)
+                if setting is None or not setting["dream_running"]:
+                    return
                 if error:
-                    row = conn.execute(
-                        "SELECT retry_count FROM memory_worker_settings WHERE scope = ?",
-                        (job.scope,),
-                    ).fetchone()
-                    retries = (int(row[0]) + 1) if row is not None else 1
+                    retries = int(setting["retry_count"]) + 1
                     if retries >= _MAX_JOB_RETRIES:
                         conn.executemany(
                             "UPDATE memory_worker_turns SET dream_done = 1 WHERE run_id = ?",
@@ -527,13 +574,7 @@ class DreamingWorker:
                             "retry_count = ?, retry_at = 0, next_dream_at = ? WHERE scope = ?",
                             (retries, time.time() + _DAY_S, job.scope),
                         )
-                        conn.execute(
-                            "UPDATE memory_worker_turns SET user_text = '', assistant_text = '', "
-                            "user_hash = '', assistant_hash = '' WHERE scope = ? AND version = ? "
-                            "AND extract_status IN ('done', 'dead_letter') AND dream_done = 1 "
-                            "AND (user_text <> '' OR assistant_text <> '')",
-                            (job.scope, job.version),
-                        )
+                        self._clear_finished(conn, job)
                     else:
                         retry_at = time.time() + _RETRY_S * min(16, 2 ** (retries - 1))
                         conn.execute(
@@ -553,13 +594,20 @@ class DreamingWorker:
                     (error, job.scope),
                 )
 
+    @staticmethod
+    # 清除已经完成提取与整理的输入副本。
+    def _clear_finished(conn: sqlite3.Connection, job: _Job) -> None:
+        conn.execute(
+            "UPDATE memory_worker_turns SET user_text = '', user_hash = '' "
+            "WHERE scope = ? AND version = ? AND extract_status IN ('done', 'dead_letter') "
+            "AND dream_done = 1 AND user_text <> ''",
+            (job.scope, job.version),
+        )
+
 
 # 从数据库读取任务领取时的来源快照
 def _turn(row: sqlite3.Row) -> _Turn:
-    return _Turn(
-        row["run_id"], row["session_id"], row["user_text"], row["assistant_text"],
-        row["user_hash"], row["assistant_hash"],
-    )
+    return _Turn(row["run_id"], row["session_id"], row["user_text"], row["user_hash"])
 
 
 # 为本次模型请求整理可引用的来源

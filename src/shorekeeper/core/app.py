@@ -46,10 +46,12 @@ from shorekeeper.core.bus.commands import (
     SessionCreateResult,
     SessionGetHistoryCommand,
     SessionGetHistoryResult,
+    SessionGetNotesCommand,
     SessionListCommand,
     SessionListResult,
     SessionReopenCommand,
     SessionReopenResult,
+    SessionSearchHistoryCommand,
     SessionSendMessageCommand,
     SessionSendMessageResult,
     WorkspaceListCommand,
@@ -59,13 +61,13 @@ from shorekeeper.core.bus.commands import (
 )
 from shorekeeper.core.bus.envelope import INVALID_PARAMS, EventPushEnvelope, HandlerError
 from shorekeeper.core.config import ShoreKeeperConfig, get_config
+from shorekeeper.core.dreaming.pipeline import DREAMING_MAX_OUTPUT_TOKENS
 from shorekeeper.core.dreaming.worker import DreamingWorker
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.knowledge_service import KnowledgeService
 from shorekeeper.core.llm.factory import create_llm_provider, has_llm_credentials, llm_recipient
 from shorekeeper.core.logging_setup import setup_logging
 from shorekeeper.core.mcp.server import McpServerManager
-from shorekeeper.core.memory.layers.transcripts import TranscriptMemory
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.permissions.manager import PermissionManager
 from shorekeeper.core.permissions.storage import load_policy_file
@@ -75,6 +77,7 @@ from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.runner import AgentRunner
 from shorekeeper.core.runs import events_file, new_run_id
 from shorekeeper.core.session import SessionManager, SessionStore
+from shorekeeper.core.session.transcripts import TranscriptMemory
 from shorekeeper.core.storage.sqlite_store import SQLiteStore
 from shorekeeper.core.trace.record import TraceRecord, classify_fault_layer
 from shorekeeper.core.trace.writer import TraceWriter
@@ -287,6 +290,29 @@ class CoreApp:
     # 检查项目是否空闲，供后台整理在调用模型前复核
     def _workspace_busy(self, workspace_id: str) -> bool:
         return self._sessions is not None and self._sessions.workspace_busy(workspace_id)
+
+    # 从指定本地会话读取笔记。
+    async def _session_notes_handler(self, params: dict[str, Any]) -> KnowledgeManageResult:
+        assert self._sessions is not None
+        cmd = SessionGetNotesCommand.model_validate(params)
+        notes = self._sessions.knowledge_notes(cmd.session_id)
+        return KnowledgeManageResult(items=[{"content": notes}])
+
+    # 查询会话授权范围内的历史并按原记录返回定位。
+    async def _session_search_history_handler(
+        self, params: dict[str, Any],
+    ) -> KnowledgeManageResult:
+        assert self._sessions is not None
+        assert self._knowledge is not None
+        cmd = SessionSearchHistoryCommand.model_validate(params)
+        session = self._sessions.describe(cmd.session_id)
+        try:
+            return await self._knowledge.search_history(
+                cmd.session_id, session.workspace_id, cmd.query,
+                session_ids=cmd.history_session_ids, offset=cmd.offset, limit=cmd.limit,
+            )
+        except (StoreError, ValueError) as exc:
+            raise HandlerError(INVALID_PARAMS, str(exc)) from exc
 
     # 将未归属会话绑定到用户选定的项目
     async def _session_bind_workspace_handler(
@@ -503,11 +529,13 @@ class CoreApp:
             memory_store, memory_root / "chroma", embedding_path, config=self._config.retrieval,
         )
         transcripts = TranscriptMemory(store, access_store)
-        memory_manager = MemoryManager(memory_store, retriever, transcripts)
+        memory_manager = MemoryManager(memory_store, retriever)
         rag = RAGPipeline(memory_store, retriever)
         recipient = llm_recipient(self._config.llm)
         memory_provider = (
-            create_llm_provider(self._config.llm, max_tokens=1024)
+            create_llm_provider(
+                self._config.llm, max_tokens=DREAMING_MAX_OUTPUT_TOKENS, disable_thinking=True,
+            )
             if llm_ready else None
         )
         memory_worker = DreamingWorker(
@@ -516,6 +544,8 @@ class CoreApp:
         )
         self._knowledge = KnowledgeService(
             memory_manager, rag, retriever, access_store, memory_worker, recipient,
+            transcripts=transcripts,
+            retrieval_services=self._config.retrieval.recipient_names(),
             evidence_max_hits=self._config.retrieval.evidence_max_hits,
             evidence_max_bytes=self._config.retrieval.evidence_max_bytes,
         )
@@ -563,6 +593,10 @@ class CoreApp:
         server.register("session.send_message", self._session_send_handler)
         server.register("session.cancel", self._session_cancel_handler)
         server.register("session.get_history", self._session_history_handler, private=True)
+        server.register("session.get_notes", self._session_notes_handler, private=True)
+        server.register(
+            "session.search_history", self._session_search_history_handler, private=True,
+        )
         server.register("session.close", self._session_close_handler)
         server.register("session.reopen", self._session_reopen_handler)
         server.register("permission.respond", self._permission_respond_handler)

@@ -1,9 +1,12 @@
+import os
 import re
 import sqlite3
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
+from uuid import uuid4
 
+from shorekeeper.core.memory.credentials import has_credential
 from shorekeeper.core.retrieval.base import (
     EvidenceHit,
     EvidenceRef,
@@ -62,45 +65,6 @@ CREATE INDEX IF NOT EXISTS representation_source ON memory_representation_source
 """
 
 _EXT_SCHEMA = """
-CREATE TABLE IF NOT EXISTS memory_profiles (
-    scope TEXT NOT NULL,
-    profile_key TEXT NOT NULL,
-    value_json TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(scope, profile_key)
-);
-CREATE TABLE IF NOT EXISTS memory_episodes (
-    id TEXT PRIMARY KEY,
-    scope TEXT NOT NULL,
-    session_id TEXT,
-    run_id TEXT,
-    status TEXT NOT NULL,
-    importance REAL NOT NULL,
-    access_count INTEGER NOT NULL DEFAULT 0,
-    last_accessed_at TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    payload TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS episode_scope ON memory_episodes(scope, status, created_at);
-CREATE TABLE IF NOT EXISTS memory_procedural_rules (
-    id TEXT PRIMARY KEY,
-    scope TEXT NOT NULL,
-    status TEXT NOT NULL,
-    priority REAL NOT NULL,
-    revision INTEGER NOT NULL,
-    updated_at TEXT NOT NULL,
-    payload TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS procedural_scope ON memory_procedural_rules(scope, status, priority);
-CREATE TABLE IF NOT EXISTS memory_meta (
-    memory_id TEXT PRIMARY KEY,
-    importance REAL NOT NULL DEFAULT 0.5,
-    access_count INTEGER NOT NULL DEFAULT 0,
-    last_accessed_at TEXT NOT NULL,
-    valid_until TEXT
-);
 CREATE TABLE IF NOT EXISTS memory_audit_log (
     audit_id TEXT PRIMARY KEY,
     scope TEXT NOT NULL,
@@ -112,12 +76,14 @@ CREATE TABLE IF NOT EXISTS memory_audit_log (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_scope ON memory_audit_log(scope, created_at);
-CREATE TABLE IF NOT EXISTS memory_stale_queue (
-    representation_id TEXT PRIMARY KEY,
-    scope TEXT NOT NULL,
-    queued_at TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS memory_suppressed_sources (
+    scope TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(scope, digest)
 );
-CREATE INDEX IF NOT EXISTS stale_queue_scope ON memory_stale_queue(scope, queued_at);
+CREATE TABLE IF NOT EXISTS legacy_memory_evidence (
+    source_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL, scope TEXT NOT NULL,
+    revision INTEGER NOT NULL, locator TEXT NOT NULL, digest TEXT NOT NULL,
+    title TEXT NOT NULL, body TEXT NOT NULL
+);
 """
 
 
@@ -147,6 +113,7 @@ def evidence_from_row(row: sqlite3.Row) -> EvidenceHit:
 
 # 移除旧证据和 FTS5 项并登记向量清理任务。
 def remove_evidence(db: sqlite3.Connection, source_id: str) -> None:
+    db.execute("DELETE FROM legacy_memory_evidence WHERE source_id = ?", (source_id,))
     db.execute(
         "INSERT OR IGNORE INTO vector_removals SELECT vector_id, scope "
         "FROM active_evidence WHERE source_id = ?", (source_id,),
@@ -183,15 +150,45 @@ class SQLiteStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
-                raise StoreError(f"不支持的知识库数据库版本 {version}")
-            if version == 0:
-                db.executescript(
-                    f"BEGIN IMMEDIATE;\n{_SCHEMA}\n{_EXT_SCHEMA}\nPRAGMA user_version = 1;\nCOMMIT;"
-                )
-            else:
-                db.executescript(f"BEGIN IMMEDIATE;\n{_EXT_SCHEMA}\nCOMMIT;")
+            if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+                self._migrate(db)
+
+    # 锁定权威数据库后备份并在同一个写事务中发布统一记忆。
+    def _migrate(self, db: sqlite3.Connection) -> None:
+        from shorekeeper.core.memory.migration import migrate_memory
+
+        db.autocommit = True
+        db.execute("BEGIN IMMEDIATE")
+        version = int(db.execute("PRAGMA user_version").fetchone()[0])
+        if version not in {0, 1, 2}:
+            raise StoreError(f"不支持的知识库数据库版本 {version}")
+        if version == 2:
+            db.execute("ROLLBACK")
+            return
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
+            self._backup(version)
+        db.executescript(_SCHEMA + _EXT_SCHEMA)
+        db.execute("ALTER TABLE memory_audit_log ADD COLUMN origin TEXT NOT NULL DEFAULT 'legacy'")
+        db.execute("ALTER TABLE memory_audit_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0")
+        migrate_memory(db)
+        db.execute("PRAGMA user_version = 2")
+        db.execute("COMMIT")
+
+    # 通过独立读连接生成迁移前的完整 SQLite 备份。
+    def _backup(self, version: int) -> None:
+        backup = self.path.with_name(f"{self.path.name}.v{version}.bak")
+        pending = backup.with_name(f"{backup.name}.{uuid4().hex}.pending")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        fd = os.open(pending, flags, 0o600)
+        os.close(fd)
+        try:
+            with self.connection() as source, closing(sqlite3.connect(pending)) as target:
+                source.backup(target)
+                if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise StoreError("记忆数据库备份校验失败")
+            pending.replace(backup)
+        finally:
+            pending.unlink(missing_ok=True)
 
     @contextmanager
     # 为每个调用提供独立连接，并在异常时回滚当前事务。
@@ -212,6 +209,7 @@ class SQLiteStore:
     # 对授权作用域和指定来源类型执行 FTS5 检索，优先精确组合匹配再回退宽泛词项。
     def keyword_search(
         self, scopes: Collection[str], source_kind: SourceKinds, query: str, limit: int,
+        *, category: str | None = None,
     ) -> list[EvidenceHit]:
         terms = list(dict.fromkeys(_keywords(query, query=True)))[:128]
         kinds = (source_kind,) if isinstance(source_kind, str) else source_kind
@@ -222,20 +220,27 @@ class SQLiteStore:
         sql = (
             "SELECT e.* FROM evidence_fts f JOIN active_evidence e ON f.rowid = e.rowid "
             f"WHERE evidence_fts MATCH ? AND e.source_kind IN ({kind_slots}) "
-            f"AND e.scope IN ({scope_slots}) ORDER BY bm25(evidence_fts), e.vector_id LIMIT ?"
+            f"AND e.scope IN ({scope_slots}) AND (? IS NULL OR EXISTS ("
+            "SELECT 1 FROM memories m WHERE m.id = e.source_id AND m.scope = e.scope "
+            "AND json_extract(m.payload, '$.category') = ?)) "
+            "ORDER BY bm25(evidence_fts), e.vector_id LIMIT ?"
         )
         rows: list[sqlite3.Row] = []
         seen_ids: set[str] = set()
         with self.connection() as db:
             if 2 <= len(terms) <= 8:
                 strict_match = " AND ".join(f'"{term}"' for term in terms)
-                for row in db.execute(sql, (strict_match, *kinds, *scopes, limit)).fetchall():
+                for row in db.execute(
+                    sql, (strict_match, *kinds, *scopes, category, category, limit),
+                ).fetchall():
                     if content_hash(row["body"]) == row["digest"]:
                         rows.append(row)
                         seen_ids.add(row["vector_id"])
             if len(rows) < limit:
                 broad_match = " OR ".join(f'"{term}"' for term in terms)
-                for row in db.execute(sql, (broad_match, *kinds, *scopes, limit)).fetchall():
+                for row in db.execute(
+                    sql, (broad_match, *kinds, *scopes, category, category, limit),
+                ).fetchall():
                     if (
                         row["vector_id"] not in seen_ids
                         and content_hash(row["body"]) == row["digest"]
@@ -245,6 +250,49 @@ class SQLiteStore:
                         if len(rows) >= limit:
                             break
         return [evidence_from_row(row) for row in rows[:limit]]
+
+    # 在本地读取近期活动记忆或标记为重要的偏好和规则。
+    def recent_memories(
+        self, scopes: Collection[str], limit: int, *, important_only: bool = False,
+    ) -> list[EvidenceHit]:
+        if not scopes:
+            return []
+        slots = ",".join("?" for _ in scopes)
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT e.* FROM active_evidence e JOIN memories m ON m.id = e.source_id "
+                f"WHERE e.source_kind = 'memory' AND e.scope IN ({slots}) AND "
+                "(? = 0 OR (json_extract(m.payload, '$.important') = 1 AND "
+                "json_extract(m.payload, '$.category') IN ('preference','rule'))) "
+                "ORDER BY m.updated_at DESC, m.id LIMIT ?",
+                (*scopes, important_only, limit),
+            ).fetchall()
+        return [
+            evidence_from_row(row) for row in rows if content_hash(row["body"]) == row["digest"]
+        ]
+
+    # 只有迁移后仍为当前修订时才读取旧类型来源。
+    def resolve_legacy_memory(
+        self, scopes: Collection[str], ref: EvidenceRef,
+    ) -> EvidenceHit | None:
+        if not scopes:
+            return None
+        slots = ",".join("?" for _ in scopes)
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT l.* FROM legacy_memory_evidence l JOIN active_evidence e ON "
+                "l.source_id = e.source_id AND l.revision = e.revision AND l.scope = e.scope "
+                "WHERE e.source_kind = 'memory' AND l.source_id = ? AND l.source_kind = ? "
+                f"AND l.revision = ? AND l.locator = ? AND l.digest = ? AND l.scope IN ({slots})",
+                (ref.source_id, ref.source_kind, ref.revision, ref.locator,
+                 ref.content_hash, *scopes),
+            ).fetchone()
+        if (
+            row is None or content_hash(row["body"]) != ref.content_hash
+            or any(has_credential(row[field]) for field in ("body", "title", "locator"))
+        ):
+            return None
+        return evidence_from_row(row).model_copy(update={"ref": ref})
 
     # 复核证据的范围、活动修订、定位和正文指纹。
     def resolve(self, scopes: Collection[str], ref: EvidenceRef) -> EvidenceHit | None:

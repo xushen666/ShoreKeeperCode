@@ -49,6 +49,7 @@ class _TextProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self.calls.append({
             "messages": messages,
@@ -232,6 +233,7 @@ async def test_batch_wait_concurrency_spawn_limit_and_truncation(tmp_path: Path)
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             self.active += 1
             self.max_active = max(self.max_active, self.active)
@@ -342,6 +344,7 @@ async def test_orchestrator_anti_nitpick_and_max_review_rounds(tmp_path: Path) -
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             return LlmResponse(
                 stop_reason="end_turn",
@@ -466,6 +469,7 @@ async def test_multi_agent_reduces_parent_context_bloat(tmp_path: Path) -> None:
             *,
             step: int = 0,
             system: str | None = None,
+            allow_tools: bool = True,
         ) -> LlmResponse:
             self._step += 1
             if self._step == 1:

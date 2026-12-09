@@ -5,7 +5,7 @@ import pytest
 
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.llm.types import LlmResponse, UsageStats
-from shorekeeper.core.trace.provider import TracingProvider
+from shorekeeper.core.trace.provider import TracingProvider, _trace_snapshot
 from shorekeeper.core.trace.record import TraceRecord
 from shorekeeper.core.trace.writer import TraceWriter
 
@@ -28,6 +28,26 @@ async def _make_writer(tmp_path: Path) -> TraceWriter:
     w = TraceWriter(tmp_path / "trace.jsonl")
     await w.start()
     return w
+
+
+# 功能：Trace 快照排除内部推理并保留正常消息和工具调用。
+# 设计：使用实际快照函数核对明文及加密推理块，同时确认模型续调所用的原消息保持完整。
+def test_trace_snapshot_excludes_reasoning_blocks() -> None:
+    public_blocks = [
+        {"type": "text", "text": "正在检查资料。"},
+        {"type": "tool_use", "id": "search-1", "name": "knowledge_search", "input": {}},
+    ]
+    internal_blocks = [
+        {"type": "thinking", "thinking": "受授权的原文", "signature": "signature"},
+        {"type": "redacted_thinking", "data": "encrypted"},
+    ]
+    messages: list[dict[str, object]] = [
+        {"role": "user", "content": "查看资料"},
+        {"role": "assistant", "content": [*internal_blocks, *public_blocks]},
+    ]
+
+    assert _trace_snapshot(messages) == [messages[0], {"role": "assistant", "content": public_blocks}]
+    assert messages[1]["content"] == [*internal_blocks, *public_blocks]
 
 
 # 功能：验证 chat() 调用前后各 emit 一条 CORE→LLM 和 LLM→CORE 记录

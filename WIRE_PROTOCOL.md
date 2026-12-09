@@ -644,6 +644,9 @@ Lists configured MCP servers, their connection state, and discovered tool counts
 | `expected_revision` | `integer | null` | no |
 | `content` | `string | null` | no |
 | `category` | `string | null` | no |
+| `memory_revision` | `integer | null` | no |
+| `record_status` | `string | null` | no |
+| `mode` | `string | null` | no |
 | `path` | `string | null` | no |
 | `query` | `string | null` | no |
 | `kind` | `string | null` | no |
@@ -720,7 +723,10 @@ Lists configured MCP servers, their connection state, and discovered tool counts
         "disable_representation",
         "delete_representation",
         "propose_theme",
-        "history"
+        "history",
+        "configure_automation",
+        "changes",
+        "undo_change"
       ],
       "title": "Action",
       "type": "string"
@@ -803,7 +809,9 @@ Lists configured MCP servers, their connection state, and discovered tool counts
             "preference",
             "fact",
             "decision",
-            "experience"
+            "experience",
+            "goal",
+            "rule"
           ],
           "type": "string"
         },
@@ -813,6 +821,51 @@ Lists configured MCP servers, their connection state, and discovered tool counts
       ],
       "default": null,
       "title": "Category"
+    },
+    "memory_revision": {
+      "anyOf": [
+        {
+          "const": 2,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Memory Revision"
+    },
+    "record_status": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "disabled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Record Status"
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "review",
+            "automatic"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mode"
     },
     "path": {
       "anyOf": [
@@ -958,6 +1011,10 @@ Lists configured MCP servers, their connection state, and discovered tool counts
 | `personal` | `boolean` | no |
 | `important` | `boolean` | no |
 | `automation` | `object | null` | no |
+| `memory_revision` | `integer | null` | no |
+| `personal_automation` | `object | null` | no |
+| `project_automation` | `object | null` | no |
+| `retrieval_services` | `array` | no |
 | `index_status` | `string | null` | no |
 
 ```json
@@ -1003,6 +1060,52 @@ Lists configured MCP servers, their connection state, and discovered tool counts
       ],
       "default": null,
       "title": "Automation"
+    },
+    "memory_revision": {
+      "anyOf": [
+        {
+          "const": 2,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Memory Revision"
+    },
+    "personal_automation": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Personal Automation"
+    },
+    "project_automation": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Project Automation"
+    },
+    "retrieval_services": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Retrieval Services",
+      "type": "array"
     },
     "index_status": {
       "anyOf": [
@@ -1797,6 +1900,103 @@ Binds an unassigned session to a workspace without changing its session ID.
 ```
 
 Returns stored messages in order and a snapshot of the session's current state.
+
+### SessionGetNotesCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `session_id` | `string` | yes |
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "session.get_notes",
+      "default": "session.get_notes",
+      "title": "Type",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "title": "SessionGetNotesCommand",
+  "type": "object"
+}
+```
+
+Returns the selected session's notes in `KnowledgeManageResult`.
+
+### SessionSearchHistoryCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `session_id` | `string` | yes |
+| `query` | `string` | yes |
+| `history_session_ids` | `array` | no |
+| `offset` | `integer` | no |
+| `limit` | `integer` | no |
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "session.search_history",
+      "default": "session.search_history",
+      "title": "Type",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "query": {
+      "maxLength": 1200,
+      "minLength": 1,
+      "title": "Query",
+      "type": "string"
+    },
+    "history_session_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "History Session Ids",
+      "type": "array"
+    },
+    "offset": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Offset",
+      "type": "integer"
+    },
+    "limit": {
+      "default": 10,
+      "maximum": 20,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "query"
+  ],
+  "title": "SessionSearchHistoryCommand",
+  "type": "object"
+}
+```
+
+Returns authorized history matches in `KnowledgeManageResult`.
 
 ### SessionCloseCommand
 

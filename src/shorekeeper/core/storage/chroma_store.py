@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from chromadb.api.types import Where
     from numpy.typing import NDArray
 
-_CHROMA_COLLECTION = "sk-e5-small-761b726-v2"
+DEFAULT_COLLECTION_NAME = "sk-e5-small-761b726-v3"
 type _Inclusion = dict[Literal["$in", "$nin"], list[str | int | float | bool]]
 
 
@@ -28,7 +28,7 @@ class ChromaStore:
         path: Path,
         on_missing: Callable[[], None],
         *,
-        collection_name: str = _CHROMA_COLLECTION,
+        collection_name: str = DEFAULT_COLLECTION_NAME,
     ) -> None:
         self._path = path
         self._on_missing = on_missing

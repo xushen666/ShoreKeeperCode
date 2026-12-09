@@ -39,6 +39,12 @@ flowchart LR
 
 侧栏按事件更新同一轮任务的显示。例子中可以收窄终端观察布局切换，已有会话和工具记录可继续从工作台入口访问。 [对话控件](../../src/shorekeeper/tui/widgets.py) · [侧栏实现](../../src/shorekeeper/tui/panels.py) · [工作台集成测试](../../tests/integration/test_s86_tui_workbench.py)
 
+## 会话入口与记忆管理
+
+`Ctrl+K` 打开 Memory、RAG 和 Dreaming。Memory 按范围、类别和状态浏览记忆，RAG 管理导入的资料，Dreaming 展示托管范围、待审核建议和已应用变更。「授权设置」中的会话读取开关分别控制个人和项目，Dreaming 页单独保存自动写入授权。 [记忆界面](../../src/shorekeeper/tui/knowledge.py) · [Dreaming](dreaming.md)
+
+`Ctrl+O` 选中会话后，使用「查找历史」或「会话笔记」查看原始会话内容。`/notes` 直接打开当前会话笔记。侧栏单独显示读取授权、后台状态、队列和待审数量。工作台定期请求当前可见范围的变更游标，提交新变更后显示提示，草稿和焦点仍留在原处。 [工作台实现](../../src/shorekeeper/tui/app.py) · [侧栏实现](../../src/shorekeeper/tui/panels.py)
+
 ## 审批、重连和回放
 
 需要审批时，`F4` 将焦点移到审批区。选择决定后，工作台把 `tool_use_id` 和决定发给 `permission.respond`。守护进程返回请求已过期时，工作台移除该请求并更新审批区。长任务中按 `Ctrl+X`，工作台向守护进程发送 `session.cancel`。 [工作台实现](../../src/shorekeeper/tui/app.py) · [工具与权限](tools-and-permissions.md)

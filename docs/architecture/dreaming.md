@@ -1,69 +1,65 @@
 ---
 title: "Dreaming 后台记忆整理"
-description: "从项目授权和轮次入队追踪候选提取、周期整理、人工审核与失效。"
+description: "从个人或项目授权追踪轮次入队、分级写入、周期整理和撤销。"
 ---
 
 # Dreaming 后台记忆整理
 
-「琥珀灯塔」项目已有一条确认过的记忆，发布探针代号为 `Gull-Cobalt-47`。几轮讨论之后，团队把探针代号改为 `Gull-Amber-19`。此时如何保存新决定，同时让用户核对它会替换什么？项目启用后台记忆后，Dreaming 可以从已完成轮次提取候选，结合已有笔记提出更新或整理建议。确认建议时，知识库才会应用相关改动。
+「琥珀灯塔」项目启用自动记忆后，你可以在对话里说「本项目已决定使用发布探针 Gull-Cobalt-47」。Dreaming 会在这轮结束后处理。它可以直接保存能从用户原文核实的低风险新增。以后更改探针代号时，更新建议会留在待审列表，供你核对新旧内容和来源。
 
 ## 从授权到入队
 
-在 TUI 打开已登记的项目会话，按 `Ctrl+K` 进入「授权设置」。在「项目后台记忆」区域核对模型接收端，勾选「允许发送已完成轮次的片段」，再点「保存后台授权」。项目后台记忆默认关闭，独立于同一界面保存的会话读取授权。服务端通过 `knowledge.manage` 的 `automation` 操作保存项目、接收端和版本。 [知识库界面](../../src/shorekeeper/tui/knowledge.py#L265) · [KnowledgeService](../../src/shorekeeper/core/knowledge_service.py#L211) · [DreamingWorker](../../src/shorekeeper/core/dreaming/worker.py#L210)
+按 `Ctrl+K` 打开 Dreaming，选择「个人范围」或「项目范围」。核对模型接收端，点击「启用自动记忆」，阅读发送范围后再点一次确认。两个范围默认关闭。旧的项目授权保留待审模式，重新确认后才会自动写入。聊天会话的读取范围在「授权设置」中单独保存。 [终端界面](../../src/shorekeeper/tui/knowledge.py) · [DreamingWorker](../../src/shorekeeper/core/dreaming/worker.py)
 
 ```mermaid
 flowchart TD
-    TUI["TUI 保存项目后台授权"] --> Settings["SQLite：项目、接收端、授权版本"]
-    Session["SessionManager：项目运行成功"] --> Queue["SQLite：轮次和有限来源片段"]
+    TUI["Dreaming 页确认接收端"] --> Settings["SQLite：范围、接收端、授权版本、模式"]
+    Session["SessionManager：成功轮次"] --> Queue["SQLite：限长用户原文"]
     Settings --> Queue
     Queue --> Worker["DreamingWorker：检查授权、领取任务"]
     Worker --> Extract["单轮提取"]
-    Worker --> Cycle["到期且项目空闲时周期整理"]
-    Extract --> Pipeline["DreamingPipeline：模型调用和来源核对"]
+    Worker --> Cycle["周期整理"]
+    Extract --> Pipeline["DreamingPipeline：候选与来源核对"]
     Cycle --> Pipeline
-    Notes["MemoryManager：已确认项目笔记"] --> Pipeline
-    Pipeline --> Pending["SQLite：待审核建议和处理进度"]
-    Pending --> Review["TUI 审核"]
-    Review -->|"确认"| Notes
+    Notes["MemoryManager：同范围的活动记忆"] --> Pipeline
+    Pipeline -->|"可核对的低风险新增"| Notes
+    Pipeline -->|"更新、合并、停用或需确认"| Pending["待审核建议"]
+    Pending -->|"用户确认"| Notes
+    Notes --> Changes["已应用变更"]
+    Changes -->|"核对修订后撤销"| Notes
 ```
 
-`SessionManager` 在运行开始时记录项目当前授权版本。只有已绑定项目、启动时有可用授权且成功结束的轮次会尝试入队。入队时再次核对授权，按 `run_id` 去重，仅保存限长的用户消息和最终答复，以及会话、运行标识和内容指纹。答复用到个人证据时，仅用户消息可入队。检测到凭证时跳过该轮。队列在本地知识库 SQLite 中保存，调度不依赖前端窗口保持开启。 [会话入队](../../src/shorekeeper/core/session/manager.py#L224) · [轮次入队](../../src/shorekeeper/core/dreaming/worker.py#L260)
+`SessionManager` 在运行开始时记录当时的会话归属和后台授权版本。绑定项目的轮次使用该项目范围，未绑定的轮次使用个人范围。成功结束后，后台队列按 `run_id` 去重，只保存最多 4 KiB 的本轮用户原文以及定位和内容指纹。入队前对完整用户消息检查凭证。助手回复、工具结果和历史消息不进入该队列。 [会话入队](../../src/shorekeeper/core/session/manager.py) · [队列实现](../../src/shorekeeper/core/dreaming/worker.py)
+
+队列和授权的写入在线程中完成，事务提交后通过守护进程的事件循环通知 Dreaming。守护进程启动时也会直接检查已保存的任务。
 
 ## 单轮提取与周期整理
 
 | 路径 | 输入和产物 |
 | --- | --- |
-| 单轮提取 | 后台领取一条已完成轮次，检索当前项目相关的活动笔记，交给模型提出新建或更新建议。模型可返回空列表。 |
-| 周期整理 | 距离上次设定到期点约 24 小时、项目至少空闲 60 秒且有待整理轮次时，后台领取一批资料。模型先提取带来源的观察，再检索已确认的项目笔记，最后提出新建、更新、停用、合并或主题建议。 |
+| 单轮提取 | 领取一条已完成轮次，结合该范围的相关活动记忆，生成新增或更新候选。 |
+| 周期整理 | 约每 24 小时检查一次，范围空闲至少 60 秒时处理。每批最多二十轮，只调用模型一次，可提议新增、更新、合并和停用。没有新轮次时，只在本地检查是否有过期记忆需要审核。 |
 
-周期整理最多选取二十条轮次，并按 UTF-8 序列化大小控制输入。模型每次调用前复核授权，只能使用已提供的来源标识，工具名单为空。后台检索限定当前项目的活动笔记。配置外部 Embedding 或 Rerank 后，这一步也可能向外部检索服务发送查询和正文，详见[检索配置和数据边界](rag.md#检索配置和数据边界)。 [任务领取](../../src/shorekeeper/core/dreaming/worker.py#L367) · [输入和调用](../../src/shorekeeper/core/dreaming/pipeline.py#L170)
+后台在 SQLite 中选取相关记忆，将原文和候选记忆放进有字节预算的模型请求。模型工具名单为空。Anthropic 格式和 DeepSeek 官方 Chat Completions 的后台请求关闭思考模式，将 2,048 个输出 token 留给结构化候选。每次发送前复核授权，整体输出结构、来源或目标修订无效时按失败处理。后台检索本身不调用外部 Embedding 或 Rerank。已经保存的条目仍可能在前台检索和重建索引时发送给这些服务。 [候选生成](../../src/shorekeeper/core/dreaming/pipeline.py) · [检索配置和数据边界](rag.md#检索配置和数据边界) · [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
 
 ## 审核、提交和失效
 
-`DreamingPipeline` 校验来源标识、候选结构和目标修订。只有助手推断支撑的候选会在理由里标为待核实。后台将候选和处理进度写入同一个 SQLite 事务，候选进入「待审核」。打开条目可查看来源、现有记忆和拟议正文，再确认或拒绝。审核应用目标变更前，再次核对相关记录和修订。如果依赖的笔记已经变更，旧的主题建议无法发布，现有依赖主题也会随笔记修订更新而撤下。 [候选校验](../../src/shorekeeper/core/dreaming/pipeline.py#L108) · [事务提交](../../src/shorekeeper/core/dreaming/worker.py#L442) · [审核事务](../../src/shorekeeper/core/memory/layers/notes.py#L221) · [主题失效](../../src/shorekeeper/core/memory/layers/representations.py#L84)
-
-切换模型接收端后，旧的后台授权停止适用，状态区会提示重新授权。保存变更后的授权时，版本提升，旧版本中待处理、运行中或已提取轮次的队列正文和指纹会被清除。单轮提取与周期整理均结束后，后台也会清理已处理的队列片段。会话原始记录、待审核建议和已确认记忆各自有独立的查看与管理入口。 [授权变更](../../src/shorekeeper/core/dreaming/worker.py#L182) · [队列清理](../../src/shorekeeper/core/dreaming/worker.py#L442) · [会话和记忆](memory.md)
-
-模型超时、索引异常或整批输出无效会在后台状态中留下错误类型。逐轮提取连续三次出错后转入 `dead_letter` 状态。周期任务连续三次出错后结束当前批次的整理并安排下一周期。守护进程重启时，先前未完成的运行状态会复位，依据当前授权继续领取。 [重启恢复](../../src/shorekeeper/core/dreaming/worker.py#L135) · [超时和错误处理](../../src/shorekeeper/core/dreaming/worker.py#L309) · [重试上限](../../src/shorekeeper/core/dreaming/worker.py#L477)
+- 个人与项目分别保存授权。低风险新增要求能够逐字核对用户原文且语义明确。重复正文跳过。改写后的结论、经验、规则、冲突、覆盖、合并和停用进入「待审核」。
+- 打开建议可以查看已有记录、来源和拟议内容。确认时复核目标修订，拒绝则保留原有记忆。自动应用的操作和已审核变更可在「已应用变更」查看。撤销前会检查目标是否仍在该次变更后的修订。
+- 提交在一个 SQLite 事务内更新记忆、建议、变更记录和队列进度。关闭后台授权或接收端变化后，未提交的旧结果失效，旧队列正文和指纹清除。已保存记忆和待审稿仍可管理。旧授权下生成的建议详情显示「先前的后台授权」，用户仍可按当前修订审核。单轮和周期处理完成后也会清理队列片段。
+- 后台报错会登记错误类型并退避重试。提取连续三次失败后不再重试该提取任务。周期任务连续三次失败后安排下一周期。守护进程重启会复位尚在运行的队列项。 [事务与重试](../../src/shorekeeper/core/dreaming/worker.py) · [审核与撤销](../../src/shorekeeper/core/memory/store.py)
 
 ## 复现一次记忆更新
 
-在 ShoreKeeperCode 安装仓库根目录运行 `uv run sk`。需要已[安装依赖并配置可用模型](../guide/README.md)。使用[会话与记忆示例](memory.md#复现记忆恢复)中登记的本地演示项目及「发布探针代号为 Gull-Cobalt-47」项目记忆。
+在仓库根目录运行 `uv run sk`。需要先安装依赖并配置可用模型。使用[会话与记忆示例](memory.md#复现记忆恢复)的合成项目和探针代号。
 
-1. 按本页步骤开启该项目的后台记忆，确认状态页显示后台授权已启用。回到会话发送「琥珀灯塔项目已确认，之后的发布探针改用 Gull-Amber-19，原代号 Gull-Cobalt-47 停用。请复述这个决定。」等待本轮成功结束。
-2. 按 `Ctrl+K` 打开项目范围的「待审核」。可刷新查看候选，或到「授权设置」查看待处理数和错误状态。候选出现时，打开它核对原句、修订目标和理由。内容符合本次决定时可确认，随后到「记忆」页确认活动正文。候选数量和生成时间由模型输出与队列进度决定。
-3. 观察周期整理时，可用真实模型集成测试让临时数据库中的任务到期。测试覆盖项目繁忙时推迟、空闲后处理、建议待审、确认生效和重启后的调度状态。
+1. 为项目开启自动记忆。在项目会话发送「本项目已决定使用发布探针 Gull-Cobalt-47。请复述。」后台识别为可核对的新增时，Memory 页可查看已保存条目。
+2. 发送「本项目已决定将发布探针改为 Gull-Amber-19，旧代号 Gull-Cobalt-47 停用。请复述。」从 Dreaming 的「待审核」打开建议，确认来源、目标及拟议正文。确认后到 Memory 查看结果。
+3. 从「已应用变更」选择要撤销的记录。若目标在应用后没有再修改，撤销会恢复相应记录状态。界面可能需要等待后台处理或刷新列表。
 
-在仓库根目录执行下列测试。需要先用 `uv sync` 安装依赖。预期三个用例通过，分别核对轮次去重、撤权清理和重启恢复，无需访问模型服务。
-
-```bash
-uv run pytest tests/unit/test_memory_worker.py::test_completed_run_is_persisted_once tests/unit/test_memory_worker.py::test_consent_versions_expire_and_clear_queued_input tests/unit/test_memory_worker.py::test_interrupted_tasks_resume_after_restart -q
-```
-
-同一目录下可运行真实模型用例。该用例需要在环境变量中配置 `ANTHROPIC_API_KEY`，并让 `SK_EMBEDDING_MODEL` 指向有效的本地 Embedding 模型。条件满足时，预期完成一轮提取和两步周期整理，待审核建议保留来源，只有确认后才写入活动记忆。
+在仓库根目录、完成 `uv sync` 后运行下列测试。单元测试覆盖授权、重启、字节预算和本地过期处理。真实模型用例使用合成资料。Anthropic 兼容用例通过 `ANTHROPIC_API_KEY` 验证周期整理、个人自动写入和撤销，DeepSeek Chat Completions 用例通过 `DEEPSEEK_API_KEY` 验证周期整理。
 
 ```bash
-uv run pytest tests/integration/test_s8_memory_worker.py::test_real_model_extracts_and_dreams -q
+uv run pytest tests/unit/test_memory_worker.py -q
+uv run pytest tests/integration/test_s8_memory_worker.py -q
 ```
-
-[队列单元测试](../../tests/unit/test_memory_worker.py) · [真实模型用例](../../tests/integration/test_s8_memory_worker.py#L36) · [S8.5 后台整理设计](../stages/s8.5.md#十一dreaming-重构)

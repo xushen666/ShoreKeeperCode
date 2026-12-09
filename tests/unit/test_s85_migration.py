@@ -10,11 +10,11 @@ import pytest
 
 from shorekeeper.core.access import AccessStore, SessionAccess
 from shorekeeper.core.dreaming.worker import DreamingWorker
-from shorekeeper.core.memory.base import SuggestionDraft
+from shorekeeper.core.memory.base import EpisodeRecord, ProceduralRule, SuggestionDraft
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.rag.pipeline import DocumentStore
-from shorekeeper.core.retrieval.base import StoreError
-from shorekeeper.core.storage.sqlite_store import SQLiteStore
+from shorekeeper.core.retrieval.base import EvidenceRef, StoreError
+from shorekeeper.core.storage.sqlite_store import SQLiteStore, add_evidence
 
 _SCOPE = "legacy-project"
 _RECIPIENT = "http://127.0.0.1:11434/v1/ · 本地模型"
@@ -135,7 +135,7 @@ def test_s8_database_preserves_records_across_repeated_migration(legacy_database
     note, = manager.list_memories(_SCOPE, active_only=True)
     assert (note.memory_id, note.revision, note.important) == ("memory-old", 3, True)
     assert note.sources[0].content_hash == _hash(_NOTE_TEXT)
-    injected, = manager.build_injected_context(access).hits
+    injected, = manager.preload(access, "")
     assert injected.ref.source_id == note.memory_id
 
     document, = DocumentStore(database).list_documents(_SCOPE)
@@ -150,7 +150,7 @@ def test_s8_database_preserves_records_across_repeated_migration(legacy_database
     assert (worker_status.version, worker_status.pending, worker_status.next_dream_at) == (8, 1, 25)
     assert not worker_status.running
     with database.connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
         turn, = db.execute("SELECT user_text, user_hash, extract_status FROM memory_worker_turns")
         assert tuple(turn) == (_NOTE_TEXT, _hash(_NOTE_TEXT), "pending")
 
@@ -165,6 +165,49 @@ def test_s8_database_preserves_records_across_repeated_migration(legacy_database
     assert manager.list_suggestions(_SCOPE) == []
     assert manager.list_representations(_SCOPE) == []
     assert manager.list_memories(_SCOPE, active_only=True) == [note]
+
+
+@pytest.mark.parametrize(("column", "value"), [
+    ("scope", "another-project"),
+    ("revision", 2),
+    ("digest", "unexpected-digest"),
+    ("body", "A different note"),
+])
+# 功能：禁止将与原始记忆不一致的活动索引迁入新数据库。
+# 设计：用真实 v0 数据库修改范围、修订或正文，检查回滚并核对迁移前备份。
+def test_s8_rejects_inconsistent_memory_evidence(
+    legacy_database: Path, column: str, value: str | int,
+) -> None:
+    with closing(sqlite3.connect(legacy_database)) as db, db:
+        db.execute(
+            f"UPDATE active_evidence SET {column} = ? WHERE source_id = 'memory-old'", (value,),
+        )
+    with pytest.raises(StoreError, match="旧笔记与活动索引不匹配"):
+        SQLiteStore(legacy_database)
+    for path in (legacy_database, legacy_database.with_name("data.db.v0.bak")):
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("PRAGMA user_version").fetchone() == (0,)
+            assert db.execute("SELECT scope FROM memories").fetchone() == (_SCOPE,)
+            assert db.execute(
+                f"SELECT {column} FROM active_evidence WHERE source_id = 'memory-old'",
+            ).fetchone() == (value,)
+
+
+# 功能：缺失可重建索引的旧活动记忆在升级后仍可搜索。
+# 设计：从真实 v0 库移除旧索引行，再验证迁移恢复活动记忆并登记待写入向量。
+def test_s8_rebuilds_missing_memory_evidence(legacy_database: Path) -> None:
+    with closing(sqlite3.connect(legacy_database)) as db, db:
+        db.execute(
+            "DELETE FROM evidence_fts WHERE rowid IN "
+            "(SELECT rowid FROM active_evidence WHERE source_id = 'memory-old')"
+        )
+        db.execute("DELETE FROM active_evidence WHERE source_id = 'memory-old'")
+    database = SQLiteStore(legacy_database)
+    hit, = database.keyword_search((_SCOPE,), "memory", "SQLite", 1)
+    assert hit.text == _NOTE_TEXT
+    assert hit.ref.source_id == "memory-old"
+    assert hit.ref.revision == 3
+    assert database.index_status(_SCOPE, "memory").pending == 1
 
 
 # 功能：验证 SQLite 迁移失败时撤销新表，保留旧数据并允许修复后重试。
@@ -186,6 +229,97 @@ def test_s8_schema_conflict_rolls_back_migration(legacy_database: Path) -> None:
 
     database = SQLiteStore(legacy_database)
     with database.connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
         assert db.execute("SELECT legacy FROM preserved_legacy_sources").fetchone()[0] == "keep"
     assert MemoryManager.for_store(database).get_memory(_SCOPE, "memory-old").revision == 3
+
+
+@pytest.mark.parametrize("sensitive_index", [False, True], ids=["clean", "sensitive-index"])
+# 功能：验证旧画像、经历和规则统一迁移，引用只保留可读的旧索引内容。
+# 设计：写入 v1 SQLite，分别迁移正常索引和仅在索引中含合成凭证标记的记录。
+def test_v1_classified_records_keep_scope_and_legacy_references(
+    legacy_database: Path, sensitive_index: bool,
+) -> None:
+    body = (
+        "password: synthetic-test-marker" if sensitive_index
+        else "适用场景: 更新存储\n操作规则: 用 SQLite 事务"
+    )
+    ref = EvidenceRef(
+        source_kind="procedural", source_id="rule-old", revision=2,
+        locator="操作规则", content_hash=_hash(body),
+    )
+    with closing(sqlite3.connect(legacy_database)) as db, db:
+        db.executescript("""
+            CREATE TABLE memory_profiles (
+                scope TEXT NOT NULL, profile_key TEXT NOT NULL, value_json TEXT NOT NULL,
+                revision INTEGER NOT NULL, updated_at TEXT NOT NULL,
+                PRIMARY KEY(scope, profile_key)
+            );
+            CREATE TABLE memory_episodes (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, session_id TEXT, run_id TEXT,
+                status TEXT NOT NULL, importance REAL NOT NULL, access_count INTEGER NOT NULL,
+                last_accessed_at TEXT NOT NULL, created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE TABLE memory_procedural_rules (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, status TEXT NOT NULL,
+                priority REAL NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;
+        """)
+        db.execute(
+            "INSERT INTO memory_profiles VALUES (?, 'default', ?, 4, ?)",
+            ("personal", json.dumps({"language": "简体中文"}), _UPDATED),
+        )
+        episode = EpisodeRecord(
+            episode_id="episode-old", scope=_SCOPE, summary="改用 SQLite",
+            session_id="session-old", run_id="run-old", last_accessed_at=_UPDATED,
+            created_at=_UPDATED, updated_at=_UPDATED,
+        )
+        db.execute(
+            "INSERT INTO memory_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (episode.episode_id, episode.scope, episode.session_id, episode.run_id, episode.status,
+             episode.importance, episode.access_count, episode.last_accessed_at,
+             episode.created_at, episode.updated_at, episode.model_dump_json()),
+        )
+        rule = ProceduralRule(
+            rule_id="rule-old", scope=_SCOPE, title="存储更新约定",
+            trigger_condition="更新存储", instruction="用 SQLite 事务", revision=2,
+            updated_at=_UPDATED, source_episodes=[episode.episode_id],
+        )
+        db.execute(
+            "INSERT INTO memory_procedural_rules VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (rule.rule_id, rule.scope, rule.status, rule.priority, rule.revision,
+             rule.updated_at, rule.model_dump_json()),
+        )
+        add_evidence(db, _SCOPE, "procedural", rule.rule_id, rule.revision, "操作规则", rule.title, body)
+
+    manager = MemoryManager.for_store(SQLiteStore(legacy_database))
+    profile, = manager.list_memories("personal", category="preference")
+    assert profile.revision == 4 and "简体中文" in profile.text
+    assert MemoryManager.for_store(SQLiteStore(legacy_database)).list_memories("personal") == [profile]
+    experience, = manager.list_memories(_SCOPE, category="experience")
+    assert experience.memory_id == episode.episode_id
+    unified, = manager.list_memories(_SCOPE, category="rule")
+    assert unified.memory_id == rule.rule_id and unified.revision == rule.revision
+    assert rule.title in unified.text and unified.sources[0].run_id == "run-old"
+    evidence = manager.resolve(SessionAccess((_SCOPE,)), ref)
+    if sensitive_index:
+        assert evidence is None
+        with SQLiteStore(legacy_database).write() as db:
+            assert db.execute("SELECT count(*) FROM legacy_memory_evidence").fetchone()[0] == 0
+            db.execute(
+                "INSERT INTO legacy_memory_evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref.source_id, ref.source_kind, _SCOPE, ref.revision, ref.locator,
+                 ref.content_hash, rule.title, body),
+            )
+        assert manager.resolve(SessionAccess((_SCOPE,)), ref) is None
+    else:
+        assert evidence is not None and evidence.text == body
+    assert manager.resolve(SessionAccess(("other",)), ref) is None
+    manager.save_memory(_SCOPE, "修改后的规则", "rule", memory_id=unified.memory_id, expected_revision=2)
+    assert manager.resolve(SessionAccess((_SCOPE,)), ref) is None
+    with closing(sqlite3.connect(legacy_database.with_name("data.db.v1.bak"))) as backup:
+        assert backup.execute("PRAGMA user_version").fetchone() == (1,)
+        assert backup.execute("SELECT id FROM memory_procedural_rules").fetchone() == ("rule-old",)

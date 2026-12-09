@@ -93,6 +93,36 @@ def test_priority_chain_full(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert cfg.port == 8000
 
 
+# 功能：验证主 Agent 的步数上限由用户显式设置
+# 设计：加载临时 TOML 文件，覆盖缺省、旧配置及环境变量覆盖三种情况
+@pytest.mark.parametrize(
+    ("toml_content", "env_value", "expected"),
+    [
+        ("[agent]\n", None, None),
+        ("[agent]\nmax_steps = 20\n", None, 20),
+        ("[agent]\nmax_steps = 20\n", "3", 3),
+    ],
+)
+def test_agent_max_steps_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    toml_content: str,
+    env_value: str | None,
+    expected: int | None,
+) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(toml_content, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("SK_CONFIG", str(config_path))
+    monkeypatch.delenv("SK_MAX_STEPS", raising=False)
+    if env_value is not None:
+        monkeypatch.setenv("SK_MAX_STEPS", env_value)
+
+    assert get_config().agent.max_steps == expected
+
+
 # 功能：验证配置对象的字符串表示不会把密钥字段与 MCP 环境变量打印为明文
 # 设计：构造包含 embedding/rerank API key 与 MCP env 的 ShoreKeeperConfig，断言 repr(cfg) 中不包含这些敏感值
 def test_config_repr_hides_secrets() -> None:

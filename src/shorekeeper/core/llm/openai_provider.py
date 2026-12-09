@@ -185,6 +185,7 @@ class OpenAICompatibleProvider:
         *,
         private: bool = False,
         max_tokens: int = 8192,
+        disable_thinking: bool = False,
         api_key: str = "",
         base_url: str = "",
         timeout_s: float = 90.0,
@@ -232,6 +233,9 @@ class OpenAICompatibleProvider:
         self._model = model
         self._private = private
         self._max_tokens = max_tokens
+        self._disable_deepseek_thinking = (
+            disable_thinking and urlsplit(openai_endpoint(base_url)).hostname == "api.deepseek.com"
+        )
 
     # 返回当前 Provider 使用的模型名称
     @property
@@ -267,6 +271,7 @@ class OpenAICompatibleProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         import openai
 
@@ -282,8 +287,12 @@ class OpenAICompatibleProvider:
             token_limit_key: self._max_tokens,
             "messages": convert_messages_to_openai(messages, system),
         }
+        if self._disable_deepseek_thinking:
+            request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         if tool_schemas:
             request_kwargs["tools"] = convert_tools_to_openai(tool_schemas)
+            if not allow_tools:
+                request_kwargs["tool_choice"] = "none"
 
         text_parts: list[str] = []
         reasoning_parts: list[str] = []

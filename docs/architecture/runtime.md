@@ -54,7 +54,7 @@ sequenceDiagram
 
 模型返回工具请求时，`AgentLoop` 先把模型的消息记入当前上下文。`invoke_tool()` 查找工具，验证输入参数并判断权限，允许时才调用工具。成功的文件内容和可返回的失败结果都会作为 `tool_result` 追加到后续模型输入。保留工具调用的 ID，模型就能知道每条结果对应哪次请求。 [工具调用](../../src/shorekeeper/core/tools/invocation.py) · [上下文模型](../../src/shorekeeper/core/context.py) · [工具与权限](tools-and-permissions.md)
 
-模型结束回答时，有关知识证据会按条件进入引用核验。一次运行还可能因模型错误、达到步数上限、超时或取消而结束。工具受拒绝时，运行循环收到失败结果，模型可以改变后续操作或说明为何无法完成。启用了 Trace 时，可以用运行标识定位相应事件及故障。 [AgentLoop](../../src/shorekeeper/core/loop.py) · [检索与引用](rag.md) · [运行记录与 Trace](observability.md)
+模型结束回答时，有关知识证据会按条件进入引用核验。一次运行还可能因模型错误、达到步数上限、超时或取消而结束。工具受拒绝时，运行循环收到失败结果，模型可以改变后续操作或说明为何无法完成。连续四个调用都失败、没有结果或重复得到近期同一调用的结果时，模型只能用已有证据作一次阶段答复，运行以 `no_progress` 结束。新的工具结果会清除无进展计数，长任务可以继续。启用了 Trace 时，可以用运行标识定位相应事件及故障。 [AgentLoop](../../src/shorekeeper/core/loop.py) · [工具守卫](../../src/shorekeeper/core/tools/guard.py) · [检索与引用](rag.md) · [运行记录与 Trace](observability.md)
 
 ## 任务清单怎样参与复杂任务
 

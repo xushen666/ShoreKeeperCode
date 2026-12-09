@@ -8,7 +8,8 @@ from dotenv import load_dotenv
 
 from shorekeeper.core.bus.events import RunFinishedEvent, RunStartedEvent
 from shorekeeper.core.events.writer import EventWriter
-from shorekeeper.core.memory.store import MemoryStore
+from shorekeeper.core.memory.base import MemoryRepresentation, NoteRef
+from shorekeeper.core.retrieval.base import EvidenceRef, content_hash
 from shorekeeper.core.session.model import Session
 from shorekeeper.core.session.store import SessionStore
 from shorekeeper.core.storage.sqlite_store import SQLiteStore
@@ -26,9 +27,57 @@ async def _register(client: SocketClient, directory: Path) -> str:
     return str(result["workspace"]["workspace_id"])
 
 
-# 功能：主题经人工审核后可独立浏览和追溯，修改笔记会撤下旧主题引用。
-# 设计：通过真实 daemon 提交项目笔记和主题，并从 SQLite 读出持久引用供 IPC 回读。
-async def test_knowledge_ipc_reviews_topic_and_resolves_note_sources(
+# 功能：项目会话可独立保存两种读取授权，新版能力须由守护进程声明。
+# 设计：真实 IPC 分别提交四种组合，再关闭个人读取并检查服务端保存的状态。
+async def test_project_session_can_choose_both_memory_read_scopes(
+    tmp_path: Path, free_port: int,
+) -> None:
+    async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
+        workspace_id = await _register(client, tmp_path / "project")
+        session = await client.send_command("session.create", {"workspace_id": workspace_id})
+        session_id = session["session_id"]
+        status = await client.send_command("knowledge.manage", {
+            "action": "status", "session_id": session_id,
+        })
+        assert status["memory_revision"] == 2
+        for project, personal in [(True, True), (False, True), (False, False), (True, False)]:
+            await client.send_command("knowledge.manage", {
+                "action": "authorize", "session_id": session_id,
+                "project": project, "personal": personal, "recipient": status["recipient"],
+            })
+            saved = await client.send_command("knowledge.manage", {
+                "action": "status", "session_id": session_id,
+            })
+            assert (saved["project"], saved["personal"]) == (project, personal)
+
+
+# 功能：未绑定会话可读自己的笔记并创建个人待审记忆。
+# 设计：将笔记保存到实际 Session 目录，经真实 IPC 读取、选择原文并核对建议来源。
+async def test_personal_session_notes_can_be_proposed_for_review(
+    tmp_path: Path, free_port: int,
+) -> None:
+    async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
+        session = await client.send_command("session.create", {})
+        session_id = session["session_id"]
+        text = "我长期偏好使用简体中文回复"
+        (tmp_path / ".shorekeeper" / "sessions" / session_id / "notes.md").write_text(
+            text, encoding="utf-8",
+        )
+        response = await client.send_command("session.get_notes", {"session_id": session_id})
+        assert response["items"] == [{"content": text}]
+        await client.send_command("knowledge.manage", {
+            "action": "propose_note", "scope": "personal", "session_id": session_id,
+            "memory_revision": 2, "query": text, "content": text, "category": "preference",
+        })
+        pending = await client.send_command("knowledge.manage", {
+            "action": "pending", "scope": "personal", "memory_revision": 2,
+        })
+        assert pending["items"][0]["sources"][0]["session_id"] == session_id
+
+
+# 功能：历史主题可追溯，改动原始记忆后旧引用失效。
+# 设计：在 SQLite 放入一条历史主题，核对真实 IPC 的归档读取与禁止新建行为。
+async def test_knowledge_ipc_resolves_archived_topic_sources(
     tmp_path: Path, free_port: int,
 ) -> None:
     async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
@@ -37,28 +86,39 @@ async def test_knowledge_ipc_reviews_topic_and_resolves_note_sources(
             "action": "save", "workspace_id": project, "content": "SQLite 保存项目状态",
         })
         note = saved["items"][0]
-        submitted = await client.send_command("knowledge.manage", {
-            "action": "propose_theme", "workspace_id": project, "query": "项目存储",
-            "content": "SQLite 负责持久化项目状态", "items": [{"id": note["id"]}],
-        })
-        candidate_id = submitted["items"][0]["id"]
-        pending = await client.send_command("knowledge.manage", {
-            "action": "themes", "workspace_id": project,
-        })
-        assert [item["id"] for item in pending["items"]] == [candidate_id]
-        empty = await client.send_command("knowledge.manage", {
-            "action": "representations", "workspace_id": project,
-        })
-        assert empty["items"] == []
-
-        reviewed = await client.send_command("knowledge.manage", {
-            "action": "review", "workspace_id": project, "id": candidate_id, "enabled": True,
-        })
-        topic = reviewed["items"][0]
-        assert topic["id"] != note["id"]
+        source = NoteRef(
+            memory_id=note["id"], revision=note["revision"],
+            content_hash=content_hash(note["content"]),
+        )
+        topic = MemoryRepresentation(
+            representation_id="legacy-topic", scope=project, title="项目存储",
+            content="SQLite 负责持久化项目状态", source_notes=[source], revision=1,
+            updated_at=note["updated_at"],
+        )
         db = SQLiteStore(tmp_path / ".shorekeeper" / "memory" / "data.db")
-        hit, = db.keyword_search((project,), ("representation",), "SQLite", 1)
-        ref = hit.ref.model_dump(mode="json")
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO memory_representations VALUES (?, ?, 'active', ?)",
+                (topic.representation_id, project, topic.model_dump_json()),
+            )
+            conn.execute(
+                "INSERT INTO memory_representation_sources VALUES (?, ?, ?, ?)",
+                (topic.representation_id, source.memory_id, source.revision, source.content_hash),
+            )
+        with pytest.raises(IpcError, match="主题发布已停用"):
+            await client.send_command("knowledge.manage", {
+                "action": "propose_theme", "workspace_id": project, "query": topic.title,
+                "content": topic.content, "items": [{"id": note["id"]}],
+            })
+        archived = await client.send_command("knowledge.manage", {
+            "action": "memories", "workspace_id": project,
+            "memory_revision": 2, "record_status": "disabled",
+        })
+        assert [row["id"] for row in archived["items"]] == [topic.representation_id]
+        ref = EvidenceRef(
+            source_kind="representation", source_id=topic.representation_id, revision=1,
+            locator="派生主题摘要", content_hash=content_hash(topic.content),
+        ).model_dump(mode="json")
         result = await client.send_command("knowledge.manage", {
             "action": "source", "workspace_id": project, "ref": ref,
         })
@@ -75,7 +135,9 @@ async def test_knowledge_ipc_reviews_topic_and_resolves_note_sources(
         listed = await client.send_command("knowledge.manage", {
             "action": "representations", "workspace_id": project,
         })
-        assert [(row["id"], row["status"]) for row in listed["items"]] == [(topic["id"], "stale")]
+        assert [(row["id"], row["status"]) for row in listed["items"]] == [
+            (topic.representation_id, "stale"),
+        ]
 
 
 # 将一轮已完成的测试对话保存到实际会话存储和事件记录。
@@ -157,7 +219,7 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
             "category": "decision",
         })
         record = result["items"][0]
-        store = MemoryStore(tmp_path / ".shorekeeper" / "memory" / "data.db")
+        store = SQLiteStore(tmp_path / ".shorekeeper" / "memory" / "data.db")
         ref = store.keyword_search((first,), "memory", "orion", 1)[0].ref.model_dump(mode="json")
         with pytest.raises(IpcError, match="不属于"):
             await client.send_command("knowledge.manage", {
@@ -196,10 +258,10 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
         assert "s8-ipc-only-7291" not in trace
 
 
-# 功能：验证真实模型按既有审批搜索资料，并在回复前校验引用
-# 设计：使用明确授权的测试会话、真实 Embedding 和 daemon，核对答复、原始证据和诊断视图
 @pytest.mark.integration
 @pytest.mark.parametrize("kind", ["knowledge", "memory"])
+# 功能：验证真实模型在会话授权范围内使用知识，并返回可回查的引用。
+# 设计：使用真实 Embedding 和守护进程，分别核对流式答复、引用回读及记录中的证据正文。
 async def test_real_model_uses_authorized_knowledge(
     tmp_path: Path, free_port: int, kind: str,
 ) -> None:
@@ -235,7 +297,8 @@ async def test_real_model_uses_authorized_knowledge(
                 "session_id": original_id,
                 "content": (
                     "My confirmed project decision for every future review meeting is "
-                    "to use meeting room Juniper. Acknowledge this in one short sentence."
+                    "to use meeting room Juniper. Acknowledge this in one short sentence. "
+                    "Use no tools in this turn."
                 ),
             })
             while True:
@@ -284,28 +347,24 @@ async def test_real_model_uses_authorized_knowledge(
         await client.send_command("event.subscribe", {"topics": ["permission.*", "llm.*", "run.*"]})
         prompt = (
             f"Call {kind}_search to look up the venue selected for the review meeting. "
-            "Answer only the room name followed by its exact numbered citation, "
-            "omitting any catalog ID."
+            "Answer only the room name followed by the evidence label copied exactly from the "
+            "tool result, including the E within brackets. Omit any catalog ID."
         )
         send = asyncio.create_task(client.send_command(
             "session.send_message", {"session_id": sid, "content": prompt},
         ))
-        approved = False
+        answer = []
         citation_event = None
         usage = []
         try:
             while True:
                 event = await events.get()
                 if event["type"] == "permission.requested":
-                    assert event["tool_name"] == f"{kind}_search"
-                    assert event["params"] == {}
-                    await client.send_command("permission.respond", {
-                        "tool_use_id": event["tool_use_id"], "decision": "allow_once",
-                    })
-                    approved = True
-                if event["type"] == "llm.token":
-                    assert event["transient"]
-                    citation_event = event
+                    pytest.fail(f"只读授权查询出现审批请求：{event['tool_name']}")
+                if event["type"] == "llm.token" and not event["transient"]:
+                    answer.append(event["token"])
+                    if event.get("citations"):
+                        citation_event = event
                 if event["type"] == "llm.usage":
                     usage.append((event["input_tokens"], event["output_tokens"]))
                 if event["type"] == "run.finished":
@@ -317,9 +376,9 @@ async def test_real_model_uses_authorized_knowledge(
                 send.cancel()
                 await asyncio.gather(send, return_exceptions=True)
 
-        assert approved and citation_event is not None and len(usage) >= 2
+        assert citation_event is not None and usage
         print(f"{kind} 真实模型用量（输入、输出）{usage}")
-        assert "Juniper" in citation_event["token"]
+        assert "Juniper" in "".join(answer)
         assert citation_event["citations"][0]["ref"]["source_kind"] == kind
         if kind == "knowledge":
             assert citation_event["citations"][0]["title"] == "room.txt"
@@ -333,7 +392,8 @@ async def test_real_model_uses_authorized_knowledge(
         store = SessionStore(tmp_path / ".shorekeeper" / "sessions")
         history = store.session_dir(sid) / "thread.jsonl"
         event_log = store.runs_dir(sid) / run_id / "events.jsonl"
-        await asyncio.sleep(0.15)
-        assert marker not in history.read_text(encoding="utf-8")
-        assert marker not in event_log.read_text(encoding="utf-8")
-        assert marker not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert marker not in history.read_text(encoding="utf-8")
+    assert marker not in event_log.read_text(encoding="utf-8")
+    trace = (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert prompt in trace
+    assert marker not in trace

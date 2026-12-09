@@ -15,7 +15,16 @@ from textual.widgets import Static
 
 from shorekeeper.core.bus.commands import McpServerSummary, SessionListItem
 from shorekeeper.tui.ledger import SYM, fit
-from shorekeeper.tui.theme import S_ADD, S_DIM, S_ERROR, S_LABEL, S_MEMORY, S_MOTION, S_STRUCT
+from shorekeeper.tui.theme import (
+    S_ADD,
+    S_DIM,
+    S_ERROR,
+    S_LABEL,
+    S_MEMORY,
+    S_MOTION,
+    S_STRUCT,
+    S_WARN,
+)
 
 _TASK_SYM = {
     "pending": "○",
@@ -200,7 +209,7 @@ class MemoryProgressPanel(Panel):
         self._auth_project = False
         self._auth_personal = False
         self._auth_important = False
-        self._pending_count: int | None = None
+        self._automation: tuple[dict[str, Any] | None, dict[str, Any] | None] = (None, None)
 
     # 重置当前运行的步骤与用量
     def reset_run(self) -> None:
@@ -227,7 +236,12 @@ class MemoryProgressPanel(Panel):
 
     # 更新运行终态和总步数
     def finish_run(self, status: str, steps: int) -> None:
-        self._run_state = {"success": "已完成", "failed": "失败"}.get(status, "已结束")
+        self._run_state = {
+            "success": "已完成",
+            "failed": "失败",
+            "exceeded_max_steps": "已达到步数上限",
+            "no_progress": "工具暂无新结果",
+        }.get(status, "已结束")
         self._step = steps
         self.refresh_view()
 
@@ -242,19 +256,20 @@ class MemoryProgressPanel(Panel):
         self._usage = (input_tokens, output_tokens, context_pct, cost_usd)
         self.refresh_view()
 
-    # 更新当前会话的 S8.5 记忆授权与待审计数
+    # 更新会话读取授权及两个范围的后台记忆状态。
     def set_memory_status(
         self,
         *,
         project: bool,
         personal: bool,
         important: bool,
-        pending: int | None = None,
+        project_automation: dict[str, Any] | None = None,
+        personal_automation: dict[str, Any] | None = None,
     ) -> None:
         self._auth_project = project
         self._auth_personal = personal
         self._auth_important = important
-        self._pending_count = pending
+        self._automation = (project_automation, personal_automation)
         self.refresh_view()
 
     # 重新渲染进度与记忆授权摘要
@@ -266,6 +281,8 @@ class MemoryProgressPanel(Panel):
                 state_style = S_MOTION
             elif self._run_state == "失败":
                 state_style = S_ERROR
+            elif self._run_state in ("已达到步数上限", "工具暂无新结果"):
+                state_style = S_WARN
             else:
                 state_style = S_ADD
             line.append(f"{self._run_state} ", style=state_style)
@@ -292,10 +309,19 @@ class MemoryProgressPanel(Panel):
         ]
         mem_line = Text()
         mem_line.append(f"{SYM['memory']} ", style=S_MEMORY)
-        mem_line.append("授权: " + ("/".join(scopes) if scopes else "未开启"), style=S_DIM)
+        mem_line.append("读取授权 " + ("/".join(scopes) if scopes else "未开启"), style=S_DIM)
         rows.append(mem_line)
-        if self._pending_count is not None:
-            rows.append(Text(f"  待审建议: {self._pending_count}", style=S_DIM))
+        for label, state in zip(("项目", "个人"), self._automation, strict=True):
+            if state is None:
+                continue
+            phase = "开启" if state.get("enabled") else "关闭"
+            if state.get("running"):
+                phase = "运行"
+            rows.append(Text(
+                f"{label}{phase}  队列{state.get('queued', 0)} "
+                f"待审{state.get('pending_review_count', 0)}",
+                style=S_DIM,
+            ))
         self.body.update(Group(*rows))
 
 

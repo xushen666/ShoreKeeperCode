@@ -36,6 +36,7 @@ class _SingleBashProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self._step += 1
         if self._step == 1:
@@ -59,6 +60,7 @@ class _TwoBashProvider:
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse:
         self._step += 1
         if self._step == 1:

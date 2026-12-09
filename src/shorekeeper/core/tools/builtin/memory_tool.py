@@ -9,7 +9,7 @@ from shorekeeper.core.tools.builtin.evidence_search import EvidenceSearchTool
 
 
 class MemorySearchTool(EvidenceSearchTool):
-    # 注册允许查询已审核语义与主题记忆的工具。
+    # 注册统一长期记忆的检索工具。
     def __init__(self, run: EvidenceRun) -> None:
         super().__init__(run, "memory")
 
@@ -56,8 +56,7 @@ class MemoryRememberTool(BaseTool):
     name = "memory_remember"
     description = (
         "Propose or save a durable long-term memory after passing the 4-item write gate "
-        "(durable, reusable, confirmed, no credentials). Procedural entries are stored as "
-        "confirmed memory notes under the procedural category."
+        "(durable, reusable, confirmed, no credentials). Rules require review."
     )
     input_schema = MemoryRememberParams.model_json_schema()
 

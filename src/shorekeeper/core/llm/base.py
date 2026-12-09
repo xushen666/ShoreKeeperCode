@@ -17,4 +17,5 @@ class LLMProvider(Protocol):
         *,
         step: int = 0,
         system: str | None = None,
+        allow_tools: bool = True,
     ) -> LlmResponse: ...

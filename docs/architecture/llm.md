@@ -18,6 +18,8 @@ description: "沿一次只读任务理解模型协议选择、流式响应、工
 
 模型适配器在构造客户端或发送请求时加载对应的 SDK。查询模型接收端、检查凭证和启动没有模型凭证的守护进程时，均无需加载 SDK。
 
+DeepSeek Chat Completions 的工具请求使用 `reasoning_content` 回传已有推理。同轮工具续调使用模型返回的原字段。没有注入检索证据的轮次会保留模型实际返回的推理，供恢复会话时回传。收到检索证据后的推理只留在当轮，Trace 排除所有内部推理。上下文压缩摘要使用公开消息与工具结果，压缩后从摘要继续。 [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/) · [运行记录与 Trace](observability.md)
+
 `SK_LLM_DEFAULT_MODEL` 是发送给服务的模型名。自定义服务可通过 `SK_LLM_BASE_URL` 指定地址，凭证通过环境变量提供。OpenAI 兼容适配器允许环回地址上的服务省略外部凭证。端点和模型名共同形成知识授权里显示的模型接收端。更换接收端后，在知识库检查当前会话授权。配置读取发生在守护进程启动时。 [用户指南](../guide/README.md) · [环境变量示例](../../.env.example) · [接收端](../../src/shorekeeper/core/llm/factory.py#L85) · [记忆授权](memory.md#写入授权和撤回)
 
 ## 一次响应怎样进入下一步
@@ -55,7 +57,8 @@ sequenceDiagram
 | 模型连接、超时、限速或服务端错误，且本次尚未推送文本 | 两种适配器对列入重试范围的异常最多尝试三次，前两次失败后分别等待 1 秒和 2 秒。 |
 | 已推送文本后出现流式错误 | 异常交回循环，避免终端重复显示同一段内容。运行记录可用于核对失败在哪一步。 |
 | 输出上限截断工具参数 | 适配器提供结束状态，循环将未完成的工具调用记录为失败结果，提示模型缩小下一步范围。 |
-| 超过请求超时、整轮超时或最大步骤数 | `llm.timeout_s` 控制模型客户端超时，默认 90 秒。`agent.run_timeout_s` 控制整轮循环，默认 0 表示不启用。`agent.max_steps` 默认 20 步。 |
+| 达到请求超时或整轮超时 | `llm.timeout_s` 控制模型客户端超时，默认 90 秒。`agent.run_timeout_s` 控制整轮循环，默认 0 表示不启用。 |
+| 达到显式步数上限 | 主 Agent 的 `agent.max_steps` 默认为空。设置正整数后，最后一步用于整理已有结果并报告达到上限。一步预算允许一次普通模型调用。子 Agent 继续按角色或缺省值限制步数。 |
 
 Anthropic 的输入上下文用量包含缓存读取和创建用量。OpenAI 兼容服务未返回用量时，适配器估算输入和输出 token。费用按模型价格表估算，当前循环没有依据累计费用强制中止的条件。带工具的长任务达到默认 `0.75` 上下文比例时，可触发自动压缩。 [模型重试](../../src/shorekeeper/core/llm/provider.py#L165) · [运行上限](../../src/shorekeeper/core/runner.py#L389) · [价格与估算](../../src/shorekeeper/core/compact/budget.py#L41) · [压缩条件](../../src/shorekeeper/core/loop.py#L212)
 

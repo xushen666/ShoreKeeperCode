@@ -5,6 +5,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -14,7 +15,6 @@ _DEFAULT_LOG_LEVEL = "INFO"
 _DEFAULT_LOG_FILE = "~/.shorekeeper/logs/core.log"
 _DEFAULT_LOG_FORMAT = "text"
 _DEFAULT_CONFIG_PATH = "~/.shorekeeper/config.toml"
-_DEFAULT_MAX_STEPS = 20
 _DEFAULT_MODEL = "claude-sonnet-4-6"
 _DEFAULT_TRACE_FILE = "~/.shorekeeper/traces/daemon.jsonl"
 _ALLOWED_PROVIDERS = frozenset({"auto", "anthropic", "openai_compatible"})
@@ -29,7 +29,7 @@ class LoggingConfig:
 
 @dataclass
 class AgentConfig:
-    max_steps: int = _DEFAULT_MAX_STEPS
+    max_steps: int | None = None
     run_timeout_s: float = 0.0  # 单次 run 总超时秒数（0 表示不限）
 
 
@@ -74,6 +74,16 @@ class RetrievalConfig:
     timeout_s: float = 30.0
     evidence_max_hits: int = 15
     evidence_max_bytes: int = 24_576
+
+    # 提供授权界面可显示的外部检索域名，排除密码、查询参数和路径。
+    def recipient_names(self) -> tuple[str, ...]:
+        return tuple(
+            f"{label} · {host}"
+            for label, url in (
+                ("Embedding", self.embedding_api_url), ("Rerank", self.rerank_api_url),
+            )
+            if url.strip() and (host := urlsplit(url.strip()).hostname)
+        )
 
 
 @dataclass

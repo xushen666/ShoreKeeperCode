@@ -473,7 +473,7 @@ class WorkspacePickerScreen(ModalScreen[str | None]):
         self.dismiss(event.option_id)
 
 
-class SessionPickerScreen(ModalScreen[str | None]):
+class SessionPickerScreen(ModalScreen[str | tuple[str, str] | None]):
     BINDINGS = [Binding("escape", "cancel", "关闭")]
     DEFAULT_CSS = """
     SessionPickerScreen { align: center middle; }
@@ -488,6 +488,8 @@ class SessionPickerScreen(ModalScreen[str | None]):
     }
     #picker-title { height: 1; text-style: bold; color: #E6F1FA; margin-bottom: 1; }
     #session-list { height: 1fr; }
+    #session-actions { height: auto; }
+    #session-actions Button { min-width: 13; margin-right: 1; }
     #session-status { height: auto; color: #6F87A6; margin-top: 1; }
     """
 
@@ -510,6 +512,9 @@ class SessionPickerScreen(ModalScreen[str | None]):
         with Vertical(id="picker-dialog"):
             yield Static(f"会话列表 · {self._scope_label}", id="picker-title", markup=False)
             yield OptionList(id="session-list")
+            with Horizontal(id="session-actions"):
+                yield Button("查找历史", id="session-search-history", disabled=True)
+                yield Button("会话笔记", id="session-view-notes", disabled=True)
             yield Static(hint, id="session-status", markup=False)
 
     # 填充新建会话与历史会话条目
@@ -534,6 +539,21 @@ class SessionPickerScreen(ModalScreen[str | None]):
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
         self.dismiss(event.option_id)
+
+    # 仅历史会话提供查找和笔记操作。
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        for selector in ("#session-search-history", "#session-view-notes"):
+            self.query_one(selector, Button).disabled = event.option_id == "new"
+
+    # 将选中会话交给工作台打开相应工具。
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        listing = self.query_one("#session-list", OptionList)
+        if listing.highlighted is None:
+            return
+        session_id = listing.get_option_at_index(listing.highlighted).id
+        if self.is_active and session_id and session_id != "new":
+            action = "history" if event.button.id == "session-search-history" else "notes"
+            self.dismiss((action, session_id))
 
 
 class ShoreKeeperTuiApp(App[None]):
@@ -593,6 +613,9 @@ class ShoreKeeperTuiApp(App[None]):
         self._model = ""
         self._run_start: float | None = None
         self._flash_msg: str | None = None
+        self._memory_status_wake = asyncio.Event()
+        self._memory_status_context: tuple[SocketClient, str | None, str | None] | None = None
+        self._memory_change_cursors: dict[str, Any] = {}
 
         self._workspace: WorkspaceInfo | None = None
         self._workspaces: list[WorkspaceInfo] = []
@@ -671,6 +694,7 @@ class ShoreKeeperTuiApp(App[None]):
         prompt.disabled = True
         self._refresh_chrome()
         self.run_worker(self._socket_loop(), exclusive=True, name="socket")
+        self.run_worker(self._poll_memory_summary(), name="memory_summary")
         self.set_interval(1.0, self._tick)
 
     # 按左中右三栏为边框和标题赋予语义色
@@ -719,7 +743,8 @@ class ShoreKeeperTuiApp(App[None]):
         state_text = f"运行中 {elapsed}s" if elapsed is not None else self._state_label()
         session_part = f" · {self._session_id[:8]}" if self._session_id else ""
         pct_part = f" · ctx {self._last_context_pct * 100:.0f}%"
-        compact.update(f"ShoreKeeper · {workspace_name} · {state_text}{session_part}{pct_part}")
+        summary = f"ShoreKeeper · {workspace_name} · {state_text}{session_part}{pct_part}"
+        compact.update(self._flash_msg or summary)
         self._refresh_hints()
 
     # 返回当前状态的中文标签
@@ -800,7 +825,7 @@ class ShoreKeeperTuiApp(App[None]):
             ("mcp", "查看已连接的 MCP 服务"),
             ("help", "列出所有可用命令"),
         ]
-        if self._workspace is not None and self._session_id is not None:
+        if self._session_id is not None:
             items.insert(5, ("notes", "查看当前会话笔记"))
         workspace_root = Path(self._workspace.root) if self._workspace is not None else None
         try:
@@ -1061,7 +1086,7 @@ class ShoreKeeperTuiApp(App[None]):
             self._refresh_file_items()
             self._slash_items = self._build_slash_items()
             await self._refresh_sessions()
-            await self._refresh_memory_summary()
+            self._memory_status_wake.set()
             self._refresh_chat()
             self._flash(f"已归入 {target.name}")
             return
@@ -1071,7 +1096,7 @@ class ShoreKeeperTuiApp(App[None]):
         await self._refresh_sessions()
         self._refresh_file_items()
         self._slash_items = self._build_slash_items()
-        await self._refresh_memory_summary()
+        self._memory_status_wake.set()
         self._refresh_chat()
 
     # 新项目登记成功后自动切入或绑定该项目
@@ -1094,8 +1119,13 @@ class ShoreKeeperTuiApp(App[None]):
         error = await self._refresh_sessions()
         scope_label = self._workspace.name if self._workspace is not None else "未归属会话"
         # 接收会话弹层选择并在后台打开对应会话
-        def on_session(choice: str | None) -> None:
-            self.run_worker(self._handle_session_choice(choice), name="session_choice")
+        def on_session(choice: str | tuple[str, str] | None) -> None:
+            if isinstance(choice, tuple):
+                action, session_id = choice
+                view: Literal["history", "notes"] = "history" if action == "history" else "notes"
+                self._show_knowledge(initial_view=view, session_id=session_id)
+            else:
+                self.run_worker(self._handle_session_choice(choice), name="session_choice")
 
         self.push_screen(
             SessionPickerScreen(self._session_rows, scope_label=scope_label, error=error),
@@ -1175,18 +1205,19 @@ class ShoreKeeperTuiApp(App[None]):
         self,
         citation: dict[str, Any] | None = None,
         *,
-        initial_view: Literal["memories", "notes"] = "memories",
+        initial_view: Literal["memories", "notes", "history"] = "memories",
+        session_id: str | None = None,
     ) -> None:
         if self._client is not None and self.screen is self.screen_stack[0]:
             # 关闭知识库后刷新侧栏记忆授权摘要
             def on_closed(_: None) -> None:
-                self.run_worker(self._refresh_memory_summary(), name="memory_summary")
+                self._memory_status_wake.set()
 
             self.push_screen(
                 KnowledgeScreen(
                     self._client,
                     self._workspace,
-                    self._session_id,
+                    session_id if session_id is not None else self._session_id,
                     citation=citation,
                     initial_view=initial_view,
                 ),
@@ -1331,7 +1362,7 @@ class ShoreKeeperTuiApp(App[None]):
             ):
                 continue
             self._route_event(event)
-        await self._refresh_memory_summary()
+        self._memory_status_wake.set()
         self._refresh_chat()
 
     # 渲染持久化历史中的用户提问与助手回复
@@ -1421,13 +1452,13 @@ class ShoreKeeperTuiApp(App[None]):
             self._show_knowledge()
             return
         if cmd == "/notes":
-            if self._workspace is not None and self._session_id is not None:
+            if self._session_id is not None:
                 self._show_knowledge(initial_view="notes")
             else:
                 self._append_event(
                     SYM["ask"],
                     Text(
-                        "请先选择项目并打开会话，或按 Ctrl+B 归入项目后查看笔记。",
+                        "请先打开要查看笔记的会话。",
                         style=S_DIM,
                     ),
                 )
@@ -1719,32 +1750,65 @@ class ShoreKeeperTuiApp(App[None]):
             return
         self.p_mcp.load(result.servers)
 
-    # 拉取当前会话的记忆授权与待审建议摘要
+    # 每次只发一个状态请求，切换工作区或关闭管理弹窗时立即刷新。
+    async def _poll_memory_summary(self) -> None:
+        while True:
+            self._memory_status_wake.clear()
+            await self._refresh_memory_summary()
+            try:
+                await asyncio.wait_for(self._memory_status_wake.wait(), timeout=3)
+            except TimeoutError:
+                pass
+
+    # 更新当前会话可见范围的状态，比较已应用变更的游标。
     async def _refresh_memory_summary(self) -> None:
         client = self._client
-        if client is None:
+        if client is None or self._state == "replay":
+            self._memory_status_context = None
+            self._memory_change_cursors.clear()
+            self.p_memory.set_memory_status(project=False, personal=False, important=False)
             return
+        session_id = self._session_id
+        workspace = self._workspace
+        workspace_id = workspace.workspace_id if workspace is not None else None
+        context = (client, workspace_id, session_id)
         params: dict[str, Any] = {"action": "status"}
-        if self._session_id is not None:
-            params["session_id"] = self._session_id
-        if self._workspace is not None:
-            params["workspace_id"] = self._workspace.workspace_id
+        if session_id is not None:
+            params["session_id"] = session_id
+        if workspace_id is not None:
+            params["workspace_id"] = workspace_id
         try:
             status = KnowledgeManageResult.model_validate(
                 await client.send_command("knowledge.manage", params)
             )
         except (IpcError, OSError, ValueError):
             return
-        pending = None
-        if isinstance(status.automation, dict):
-            raw = status.automation.get("pending")
-            if isinstance(raw, int):
-                pending = raw
+        if (
+            client is not self._client
+            or workspace != self._workspace
+            or session_id != self._session_id
+        ):
+            return
+        automations = (("个人", status.personal_automation), ("项目", status.project_automation))
+        cursors = {
+            label: state.get("latest_change")
+            for label, state in automations
+            if state is not None
+        }
+        changed = [
+            label for label, cursor in cursors.items()
+            if cursor is not None and cursor != self._memory_change_cursors.get(label)
+        ]
+        if changed and context == self._memory_status_context:
+            self._flash(f"{'、'.join(changed)}记忆已更新 · Ctrl+K → Dreaming")
+        self._memory_status_context = context
+        self._memory_change_cursors = cursors
         self.p_memory.set_memory_status(
             project=status.project,
             personal=status.personal,
             important=status.important,
-            pending=pending,
+            project_automation=status.project_automation,
+            personal_automation=status.personal_automation,
         )
 
     # 维持 SocketClient 连接、订阅事件、断线重连与状态恢复
@@ -1808,7 +1872,7 @@ class ShoreKeeperTuiApp(App[None]):
                                 await self._open_session(client, resume_id)
                             except (IpcError, OSError, ValueError):
                                 pass
-                    await self._refresh_memory_summary()
+                    self._memory_status_wake.set()
                     self._refresh_chat()
                 else:
                     self._replay_run_id = None
@@ -1821,6 +1885,7 @@ class ShoreKeeperTuiApp(App[None]):
                 log.warning("ipc loop ended: %s", exc)
             finally:
                 self._client = None
+                self._memory_status_wake.set()
                 self._receiving_replay = False
                 self._run_sessions.clear()
                 if not loop_task.done():
@@ -1830,8 +1895,15 @@ class ShoreKeeperTuiApp(App[None]):
                 with suppress(ConnectionError):
                     await client.close()
 
+            if not self.is_running:
+                return
+            prompt = self.screen_stack[0].query_one("#prompt", ChatTextArea)
+            prompt.disabled = True
+            prompt.read_only = True
             while len(self.screen_stack) > 1:
                 await self.pop_screen()
+            if not self.is_running:
+                return
             if self._session_id is not None:
                 self._resume_session_id = self._session_id
             await self._reset_to_home()
@@ -2068,7 +2140,13 @@ class ShoreKeeperTuiApp(App[None]):
                 status = str(event.get("status") or "")
                 steps = int(event.get("steps") or 0)
                 reason = str(event.get("reason") or "")
-                self.p_memory.finish_run(status, steps)
+                incomplete_label = None
+                if status == "failed":
+                    incomplete_label = {
+                        "exceeded_max_steps": "已达到步数上限",
+                        "no_progress": "工具调用没有产生新结果",
+                    }.get(reason)
+                self.p_memory.finish_run(reason if incomplete_label else status, steps)
                 elapsed_text = (
                     f" · {time.monotonic() - self._run_start:.1f}s"
                     if self._run_start is not None
@@ -2081,6 +2159,15 @@ class ShoreKeeperTuiApp(App[None]):
                         Text(f"completed · {steps} 步{elapsed_text}", style=S_ADD),
                         gutter_style=S_ADD,
                         classes="run-ok",
+                    )
+                elif incomplete_label:
+                    self._append_event(
+                        SYM["idle"],
+                        Text(
+                            f"{incomplete_label}，本轮未完成 · {steps} 步{elapsed_text}",
+                            style=S_WARN,
+                        ),
+                        gutter_style=S_WARN,
                     )
                 else:
                     detail = f" ({reason})" if reason else ""

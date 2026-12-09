@@ -43,6 +43,12 @@ sequenceDiagram
 
 要回放一次运行，订阅请求还可传入 `replay_from_run`。`CoreApp` 从对应的 `events.jsonl` 读取匹配 `topics` 的行，逐条发送历史事件，再登记实时订阅。订阅响应中的 `replayed_count` 记录本次发送的历史事件数。回放依赖已经保存的运行记录。 [订阅与回放](../../src/shorekeeper/core/app.py) · [广播范围](../../src/shorekeeper/core/transport/ipc_broadcaster.py) · [运行记录与 Trace](observability.md)
 
+## 会话与记忆管理
+
+`session.get_history` 保留原有会话恢复入口，`session.search_history` 与 `session.get_notes` 为会话选择界面提供关键词查找和笔记读取。后台按请求中的会话核对实际项目和历史范围。旧的 `knowledge.manage` 历史及笔记操作仍可调用。 [会话命令](../../src/shorekeeper/core/bus/commands.py) · [会话来源](../../src/shorekeeper/core/session/transcripts.py)
+
+`knowledge.manage` 的 `status` 响应通过 `memory_revision=2` 告知新版记忆能力。个人和项目的会话读取授权独立保存，后台自动记忆另用 `configure_automation`。新版界面从状态结果读取两个范围的队列、待审数量及变更游标，通过 `changes` 查看变更，并用 `undo_change` 请求撤销。兼容客户端继续使用原有命令和字段。旧主题可查询归档与来源，创建和发布入口已退役。 [协议模型](../../WIRE_PROTOCOL.md) · [知识管理实现](../../src/shorekeeper/core/knowledge_service.py)
+
 ## 审批期间断连或取消
 
 `session.send_message` 的响应会等这一轮完成。服务器继续读取同一连接的其他请求，因此可以在这段时间处理 `permission.respond`。审批请求以 `tool_use_id` 关联。审批过期或已经被处理时，返回的 `status` 为 `expired`。 [审批响应](../../src/shorekeeper/core/app.py) · [工具与权限](tools-and-permissions.md)
