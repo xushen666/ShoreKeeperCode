@@ -18,16 +18,26 @@ import pytest
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
+from shorekeeper.core.access import AccessStore
 from shorekeeper.core.bus.events import ToolCallStartedEvent
+from shorekeeper.core.compact.compactor import Compactor
 from shorekeeper.core.config import ShoreKeeperConfig, get_config
 from shorekeeper.core.context import ExecutionContext
 from shorekeeper.core.events.bus import EventBus
+from shorekeeper.core.evidence import EvidenceRun
 from shorekeeper.core.llm.factory import create_llm_provider, has_llm_credentials
+from shorekeeper.core.llm.openai_provider import OpenAICompatibleProvider
 from shorekeeper.core.loop import AgentLoop
+from shorekeeper.core.memory.manager import MemoryManager
+from shorekeeper.core.retrieval.hybrid import HybridRetriever
 from shorekeeper.core.runner import AgentRunner
+from shorekeeper.core.session.store import SessionStore
+from shorekeeper.core.storage.sqlite_store import SQLiteStore
 from shorekeeper.core.tools.builtin.read_file import ReadFileTool
 from shorekeeper.core.tools.guard import CallLoopGuard, ToolRuntimeGuard
 from shorekeeper.core.tools.registry import ToolRegistry
+from shorekeeper.core.trace.provider import TracingProvider
+from shorekeeper.core.trace.writer import TraceWriter
 
 # Load project .env so ANTHROPIC_API_KEY is available without going through get_config()
 load_dotenv(Path(__file__).parent.parent.parent / ".env", override=False)
@@ -177,3 +187,86 @@ async def test_run_e2e_finishes_without_progress(tmp_path: Path) -> None:
     assert context.step == 2
     assert context.reason == "no_progress"
     assert context.result.strip()
+
+
+# 功能：验证真实 DeepSeek 工具续调、会话恢复、压缩和受保护证据的留存边界。
+# 设计：用同一临时会话验证普通推理可回传，压缩后使用新授权证据时仅公开答复可保存。
+async def test_deepseek_thinking_resumes_and_compacts(sample_file: Path, tmp_path: Path) -> None:
+    if not (key := os.environ.get("DEEPSEEK_API_KEY")):
+        pytest.skip("需要 DEEPSEEK_API_KEY 才能调用官方 DeepSeek 服务")
+    endpoint = "https://api.deepseek.com"
+    model = "deepseek-flash"
+    recipient = f"{endpoint} · {model}"
+    raw = OpenAICompatibleProvider(model, api_key=key, base_url=endpoint, max_tokens=2048)
+    trace_path = tmp_path / "trace.jsonl"
+    trace = TraceWriter(trace_path)
+    await trace.start()
+    provider = TracingProvider(raw, trace)
+    bus = EventBus()
+    registry = ToolRegistry()
+    registry.register(ReadFileTool(tmp_path))
+    db = SQLiteStore(tmp_path / "memory.db")
+    access = AccessStore(db)
+    retriever = HybridRetriever(db, tmp_path / "index")
+    session_id = "deepseek-test"
+    sessions_dir = tmp_path / "sessions"
+    calls: list[ToolCallStartedEvent] = []
+
+    # 记录实际的 read_file 调用。
+    async def record(event: BaseModel) -> None:
+        if isinstance(event, ToolCallStartedEvent):
+            calls.append(event)
+
+    # 用磁盘中的当前历史和授权启动一个实际模型轮次。
+    async def turn(store: SessionStore, goal: str, run_id: str) -> ExecutionContext:
+        previous = store.read_messages(session_id)
+        grant = access.read(session_id, None, recipient)
+        evidence = EvidenceRun(db, retriever, access, session_id, None, recipient, grant, query=goal)
+        context = ExecutionContext(
+            run_id, goal, 4,
+            prefill_messages=[*previous, {"role": "user", "content": goal}],
+        )
+        await AgentLoop(provider, registry, bus, evidence=evidence).run(context)
+        assert context.status == "success", context.reason
+        store.append_messages(session_id, context.messages[len(previous):], run_id)
+        return context
+
+    bus.subscribe(record)
+    marker = "private-catalog-520701"
+    try:
+        async with asyncio.timeout(100):
+            store = SessionStore(sessions_dir)
+            first = await turn(store, "Calculate 43 times 67 plus 12 mentally. Reply with the "
+                               "number. Do not call any tools.", "deepseek-first")
+            assert "2893" in first.result
+            reopened = SessionStore(sessions_dir)
+            assert any(block["type"] == "thinking"
+                       for block in reopened.read_messages(session_id)[-1]["content"])
+            second = await turn(
+                reopened, f"Use read_file to read {sample_file.name}, then give me its magic number.",
+                "deepseek-tools",
+            )
+            assert "7391" in second.result
+            assert [call.params["path"] for call in calls] == [sample_file.name]
+            compactor = Compactor(bus, reopened.session_dir(session_id), session_id)
+            assert await compactor.compact(second, provider) is not None
+            reopened.write_compaction_checkpoint(
+                session_id, second.messages, source_message_count=len(reopened.read_history(session_id)),
+            )
+            memory = MemoryManager.for_store(db)
+            memory.save_memory("personal", f"The comet permit is issued in October. {marker}", "fact")
+            access.configure(session_id, None, recipient, project=False, personal=True, important=False)
+            third = await turn(
+                SessionStore(sessions_dir),
+                "Which month is the comet permit issued? Give the month and copy the exact "
+                "evidence label including E in brackets. Do not call tools.",
+                "deepseek-after-compaction",
+            )
+            assert "October" in third.result and "[E1]" in third.result
+            assert all(block["type"] != "thinking" for block in third.messages[-1]["content"])
+    finally:
+        await raw.close()
+        await trace.stop()
+    history_path = sessions_dir / session_id / "thread.jsonl"
+    assert marker not in history_path.read_text(encoding="utf-8")
+    assert marker not in trace_path.read_text(encoding="utf-8")

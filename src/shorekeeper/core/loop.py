@@ -233,7 +233,10 @@ class AgentLoop:
                     except EvidenceError as exc:
                         context.mark_failed(str(exc))
                         break
-                    context.add_assistant_message([{"type": "text", "text": answer}])
+                    retained_thinking = [] if received_evidence else response.thinking_blocks
+                    context.add_assistant_message([
+                        *retained_thinking, {"type": "text", "text": answer},
+                    ])
                     suffix = answer[len(raw_answer):] if answer.startswith(raw_answer) else answer
                     if suffix or citations:
                         await self._bus.publish(LlmTokenEvent(

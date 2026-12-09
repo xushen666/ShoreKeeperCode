@@ -98,3 +98,13 @@ uv run python scripts/run_evals.py --mode deterministic
 | `python -X utf8 -m pytest tests/integration/test_s8_knowledge_ipc.py -v` | 集成分支完整批次中本文件 7 项通过。真实模型分别返回资料和长期记忆引用。通过引用可查看原文，会话、事件与完整 Trace 中均未出现测试用的检索原文。 |
 | `python -X utf8 -m pytest tests/unit/test_tracing_provider.py -q` | 5 项通过。核对 Trace 快照保留普通消息，排除明文和加密推理块，模型续调使用的原消息保持完整。 |
 | `python -X utf8 -m shorekeeper.tui --static-art` | 在隔离目录的 Windows 终端启动并连接真实守护进程。按 `Ctrl+K` 打开 Memory，切到 RAG、Dreaming，查看自动记忆入口，再按 `Esc` 返回和 `Ctrl+Q` 退出。守护进程正常停止。 |
+
+## 九、DeepSeek Chat Completions 专项验收
+
+用真实 DeepSeek 服务检查带工具的推理回传、会话重开、压缩检查点和授权证据的留存边界。使用临时会话和合成资料，凭证通过 `DEEPSEEK_API_KEY` 提供。 [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+在 PR #9 的现有 Worktree 根目录使用 Windows Python 3.12.10，运行 `python -X utf8 -m pytest tests/integration/test_run_e2e.py::test_deepseek_thinking_resumes_and_compacts -q`。官方 `deepseek-flash` 用例通过。首次无证据的最终答复保留 `reasoning_content` 供重开回传，文件工具续调正常，写入压缩检查点后能够继续对话并引用授权记忆。授权记忆原文未写入历史或 Trace，含证据的内部推理没有写入会话历史。
+
+独立协议探查中，`deepseek-flash` 在同轮工具续调和下一轮缺少推理字段时也返回 HTTP 200。本项目按文档回传已有且可留存的推理。旧记录与受保护轮次可能没有该字段，这些记录在上述真实场景可以继续使用。未调用其他 DeepSeek 模型。 [工具调用的推理字段](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)
+
+按 Issue #8 的需求表核对统一长期记忆、作用域与来源、Dreaming 分级写入及撤销、独立 RAG、三页 TUI 和历史库迁移。原有专项和上一轮完整回归记录见上文，本轮只复验独立审查触及的运行和隐私路径。 [需求表](REQUIREMENTS.md) · [Issue #8](https://github.com/xushen666/ShoreKeeperCode/issues/8)
