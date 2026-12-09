@@ -108,3 +108,14 @@ uv run python scripts/run_evals.py --mode deterministic
 独立协议探查中，`deepseek-flash` 在同轮工具续调和下一轮缺少推理字段时也返回 HTTP 200。本项目按文档回传已有且可留存的推理。旧记录与受保护轮次可能没有该字段，这些记录在上述真实场景可以继续使用。未调用其他 DeepSeek 模型。 [工具调用的推理字段](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)
 
 按 Issue #8 的需求表核对统一长期记忆、作用域与来源、Dreaming 分级写入及撤销、独立 RAG、三页 TUI 和历史库迁移。原有专项和上一轮完整回归记录见上文，本轮只复验独立审查触及的运行和隐私路径。 [需求表](REQUIREMENTS.md) · [Issue #8](https://github.com/xushen666/ShoreKeeperCode/issues/8)
+
+## 十、最终集成验收
+
+PR #9 的 `c1d1d4d` 合入 `main` 的 `9bf64a1` 后保留 SDK 延迟加载和 DeepSeek 推理回传。Windows CPython 3.12.10 本机验收使用了同一目录树的集成提交 `1ddc0be`、锁定依赖、固定版本本地 ONNX 模型和独立测试目录。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| `python -X utf8 -m pytest tests/unit -q --tb=short -p no:cacheprovider` | 418 项通过，零跳过。 |
+| Ruff、mypy、IPC 协议检查、actionlint | 通过。 |
+
+真实模型集成、固定评测和 GitHub 最终验收结果见 [S16 阶段记录](../s16.md)。
