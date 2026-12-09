@@ -9,7 +9,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-import openai
 
 from shorekeeper.core.bus.events import LlmModelSelectedEvent, LlmTokenEvent, LlmUsageEvent
 from shorekeeper.core.compact.budget import (
@@ -208,6 +207,8 @@ class OpenAICompatibleProvider:
                     resolved_key = "local"
                 else:
                     raise SystemExit("OPENAI_API_KEY or SK_LLM_API_KEY not set")
+            import openai
+
             if private:
                 validated_base = openai_endpoint(resolved_base)
                 self._client: Any = openai.AsyncOpenAI(
@@ -243,13 +244,15 @@ class OpenAICompatibleProvider:
 
     # 发起带 stream_options 兼容回退的流式 Chat Completions 请求
     async def _create_stream(self, request_kwargs: dict[str, Any]) -> Any:
+        from openai import BadRequestError
+
         try:
             return await self._client.chat.completions.create(
                 **request_kwargs,
                 stream=True,
                 stream_options={"include_usage": True},
             )
-        except openai.BadRequestError as exc:
+        except BadRequestError as exc:
             if "stream_options" not in str(exc):
                 raise
             return await self._client.chat.completions.create(**request_kwargs, stream=True)
@@ -266,6 +269,8 @@ class OpenAICompatibleProvider:
         system: str | None = None,
         allow_tools: bool = True,
     ) -> LlmResponse:
+        import openai
+
         await bus.publish(
             LlmModelSelectedEvent(run_id=run_id, model=self._model, strategy="static", ts=_now())
         )

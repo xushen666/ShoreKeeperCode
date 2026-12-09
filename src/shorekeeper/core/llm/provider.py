@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-import anthropic
 import httpx
 
 from shorekeeper.core.bus.events import LlmModelSelectedEvent, LlmTokenEvent, LlmUsageEvent
@@ -90,6 +89,8 @@ class AnthropicProvider:
                 or os.environ.get("ANTHROPIC_BASE_URL")
                 or ""
             ).strip()
+            import anthropic
+
             if private:
                 self._client: Any = anthropic.AsyncAnthropic(
                     api_key=resolved_key,
@@ -134,6 +135,8 @@ class AnthropicProvider:
         system: str | None = None,
         allow_tools: bool = True,
     ) -> LlmResponse:
+        import anthropic
+
         await bus.publish(
             LlmModelSelectedEvent(run_id=run_id, model=self._model, strategy="static", ts=_now())
         )

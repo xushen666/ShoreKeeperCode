@@ -17,9 +17,9 @@ def _record(direction: str = "CORE", kind: str = "event") -> TraceRecord:
     )
 
 
-# 功能：验证 emit 后 stop 能将 record 写入文件
-# 设计：用临时目录避免污染；await stop() 保证 drain 完成后再读文件
 @pytest.mark.asyncio
+# 功能：验证停止 TraceWriter 后能读取已提交的记录。
+# 设计：使用临时目录，等队列写入完成后按 UTF-8 解析记录。
 async def test_emit_writes_record_to_file(tmp_path: Path) -> None:
     path = tmp_path / "trace.jsonl"
     writer = TraceWriter(path)
@@ -28,16 +28,16 @@ async def test_emit_writes_record_to_file(tmp_path: Path) -> None:
     writer.emit(_record())
     await writer.stop()
 
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     parsed = json.loads(lines[0])
     assert parsed["direction"] == "CORE"
     assert parsed["kind"] == "event"
 
 
-# 功能：验证多条 record 按 emit 顺序写入文件
-# 设计：emit 三条方向各异的 record，断言顺序与方向均保持一致
 @pytest.mark.asyncio
+# 功能：验证多条记录按提交顺序写入文件。
+# 设计：提交三条方向各异的记录，按 UTF-8 读取并核对带箭头的字段。
 async def test_emit_multiple_records_in_order(tmp_path: Path) -> None:
     path = tmp_path / "trace.jsonl"
     writer = TraceWriter(path)
@@ -48,16 +48,16 @@ async def test_emit_multiple_records_in_order(tmp_path: Path) -> None:
     writer.emit(_record("LLM→CORE", "api_response"))
     await writer.stop()
 
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 3
     assert json.loads(lines[0])["direction"] == "CLIENT→CORE"
     assert json.loads(lines[1])["direction"] == "CORE"
     assert json.loads(lines[2])["direction"] == "LLM→CORE"
 
 
-# 功能：验证 emit 是同步非阻塞的（不需要 await）
-# 设计：在 start() 之前调用 emit 会放入队列而不抛异常，start 后正常 drain
 @pytest.mark.asyncio
+# 功能：验证 emit 可以同步提交多条记录。
+# 设计：连续提交十条记录，停止后核对 UTF-8 文件的行数。
 async def test_emit_is_nonblocking(tmp_path: Path) -> None:
     path = tmp_path / "trace.jsonl"
     writer = TraceWriter(path)
@@ -68,12 +68,12 @@ async def test_emit_is_nonblocking(tmp_path: Path) -> None:
         writer.emit(_record())
     await writer.stop()
 
-    assert len(path.read_text().splitlines()) == 10
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 10
 
 
-# 功能：验证 TraceWriter 自动创建不存在的父目录
-# 设计：指定一个深层嵌套路径，start() 后 emit 能正常写入
 @pytest.mark.asyncio
+# 功能：验证 TraceWriter 自动创建不存在的父目录。
+# 设计：使用未创建的嵌套目录，停止后核对文件与记录。
 async def test_start_creates_parent_dirs(tmp_path: Path) -> None:
     path = tmp_path / "a" / "b" / "c" / "trace.jsonl"
     writer = TraceWriter(path)
@@ -82,12 +82,12 @@ async def test_start_creates_parent_dirs(tmp_path: Path) -> None:
     await writer.stop()
 
     assert path.exists()
-    assert len(path.read_text().splitlines()) == 1
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 1
 
 
-# 功能：验证 stop 后再次 start 可以追加写入（文件已存在时）
-# 设计：两次 start/stop 循环，断言文件行数累加而非覆盖
 @pytest.mark.asyncio
+# 功能：验证重开 TraceWriter 时能追加记录。
+# 设计：对同一文件创建两次写入实例，核对最后保留两行。
 async def test_append_mode_on_restart(tmp_path: Path) -> None:
     path = tmp_path / "trace.jsonl"
 
@@ -101,4 +101,4 @@ async def test_append_mode_on_restart(tmp_path: Path) -> None:
     writer2.emit(_record())
     await writer2.stop()
 
-    assert len(path.read_text().splitlines()) == 2
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 2

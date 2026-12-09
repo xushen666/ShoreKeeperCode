@@ -10,7 +10,11 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import psutil
 import pytest
+
+from shorekeeper.cli.commands.core import _graceful_shutdown
+from shorekeeper.core.config import ShoreKeeperConfig
 
 
 @pytest.fixture
@@ -19,6 +23,18 @@ def free_port() -> int:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     return port  # socket released; daemon can bind to this port
+
+
+# 回收本次测试启动的进程树，包括 Windows 虚拟环境启动器创建的子进程。
+def stop_owned_process_tree(process: psutil.Process) -> None:
+    members = [*reversed(process.children(recursive=True)), process]
+    for member in members:
+        try:
+            member.kill()
+        except psutil.NoSuchProcess:
+            pass
+    _, remaining = psutil.wait_procs(members, timeout=2)
+    assert not remaining, f"未回收测试守护进程：{[member.pid for member in remaining]}"
 
 
 # 启动使用独立用户目录的真实 daemon，让重启测试可复用同一目录
@@ -45,6 +61,7 @@ async def daemon_process(
 
     proc = subprocess.Popen([sys.executable, "-m", "shorekeeper.core"], cwd=home, env=env)
 
+    ready = False
     try:
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
@@ -56,18 +73,22 @@ async def daemon_process(
             else:
                 writer.close()
                 await writer.wait_closed()
+                ready = True
                 break
         else:
             pytest.fail("daemon 未在 20 秒内启动")
         yield proc
     finally:
         if proc.poll() is None:
-            proc.terminate()
             try:
-                await asyncio.to_thread(proc.wait, timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                await asyncio.to_thread(proc.wait)
+                if ready:
+                    config = ShoreKeeperConfig(host="127.0.0.1", port=port)
+                    assert await _graceful_shutdown(config), "测试守护进程未响应退出请求"
+                    assert await asyncio.to_thread(proc.wait, timeout=2) == 0
+            finally:
+                if proc.poll() is None:
+                    await asyncio.to_thread(stop_owned_process_tree, psutil.Process(proc.pid))
+                    await asyncio.to_thread(proc.wait, timeout=2)
 
 
 @pytest.fixture

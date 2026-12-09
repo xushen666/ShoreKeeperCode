@@ -26,7 +26,6 @@ async def _connected(port: int, *, timeout: float = 10) -> AsyncIterator[SocketC
 
 # 功能：验证项目登记、按项目查询会话及重启恢复 ID
 # 设计：使用两个真实项目目录和两次 daemon 进程，核对旧会话与原项目的边界
-@pytest.mark.integration
 async def test_workspaces_keep_separate_sessions_after_restart(
     tmp_path: Path, free_port: int,
 ) -> None:
@@ -81,7 +80,6 @@ async def test_workspaces_keep_separate_sessions_after_restart(
 
 # 功能：验证项目 API 拒绝不存在的目录和未知项目 ID
 # 设计：通过真实 IPC 检查参数错误，确认非法操作未产生会话或项目
-@pytest.mark.integration
 async def test_invalid_workspace_inputs_are_rejected(tmp_path: Path, free_port: int) -> None:
     async with daemon_process(tmp_path, free_port), _connected(free_port) as client:
         with pytest.raises(IpcError) as invalid_dir:

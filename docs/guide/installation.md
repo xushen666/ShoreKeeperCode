@@ -7,6 +7,8 @@ description: "配置模型、启动守护进程，并在明确的目录中执行
 
 目标是让 Agent 读取当前项目的两个文件，并说清命令入口。准备 Python 3.12 或 3.13、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和一个可用的模型服务。
 
+常规 CI 在 Linux 和 Windows 上分别检查 Python 3.12 与 3.13，并在 macOS 上检查 Python 3.12。实际运行结果见 [CI 记录](https://github.com/xushen666/ShoreKeeperCode/actions/workflows/ci.yml) 与 [S16 验收](../stages/s16.md)。Windows 上运行 Shell 工具测试前，需要让 Git for Windows 的 Bash 可从 `PATH` 访问。
+
 ## 克隆和配置
 
 在你存放项目的目录运行前两条命令。进入克隆的仓库后，运行依赖同步和配置向导。
