@@ -206,28 +206,29 @@ async def test_dreaming_stages_expired_memory_without_a_model_call(tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    ("source_text", "candidate", "category", "start", "automatic"),
+    ("source_text", "candidate", "category", "automatic"),
     [
-        ("我长期偏好使用简体中文。请复述。", "我长期偏好使用简体中文。", "preference", 0, True),
-        ("我长期偏好使用简体中文。请复述。", "我长期偏好使用简体中文", "preference", 0, True),
-        ("他说我长期偏好使用简体中文。", "我长期偏好使用简体中文。", "preference", 2, False),
-        ("我长期偏好使用简体中文。请复述。", "我长期偏好使用简体中文。请复述。", "preference", 0, False),
-        ("我长期偏好使用简体中文。", "我长期偏好使用中文。", "preference", 0, False),
-        ("我长期偏好使用简体中文吗？", "我长期偏好使用简体中文吗？", "preference", 0, False),
-        ("我长期偏好使用简体中文？", "我长期偏好使用简体中文", "preference", 0, False),
-        ("本项目已决定可能使用 SQLite。", "本项目已决定可能使用 SQLite。", "decision", 0, False),
-        ("本项目已决定使用 SQLite。", "本项目已决定使用 SQLite。", "rule", 0, False),
+        ("我长期偏好使用简体中文。请复述。", "我长期偏好使用简体中文。", "preference", True),
+        ("我长期偏好使用简体中文。请复述。", "我长期偏好使用简体中文", "preference", True),
+        ("这是长期设置。我长期偏好使用简体中文。", "我长期偏好使用简体中文。", "preference", True),
+        ("我长期偏好使用中文。我长期偏好使用中文。", "我长期偏好使用中文。", "preference", False),
+        ("他说我长期偏好使用简体中文。", "我长期偏好使用简体中文。", "preference", False),
+        ("我长期偏好使用简体中文。请复述。", "我长期偏好使用简体中文。请复述。", "preference", False),
+        ("我长期偏好使用简体中文。", "我长期偏好使用中文。", "preference", False),
+        ("我长期偏好使用简体中文吗？", "我长期偏好使用简体中文吗？", "preference", False),
+        ("我长期偏好使用简体中文？", "我长期偏好使用简体中文", "preference", False),
+        ("本项目已决定可能使用 SQLite。", "本项目已决定可能使用 SQLite。", "decision", False),
+        ("本项目已决定使用 SQLite。", "本项目已决定使用 SQLite。", "rule", False),
     ],
 )
 # 功能：验证只有精确匹配用户原文的明确陈述可以提交自动写入。
-# 设计：检查完整陈述、带命令的混合段落、改写、暂定陈述和未支持的类别。
+# 设计：模型不提供位置，检查唯一原文片段、重复位置、转述、改写及类别。
 def test_automatic_candidate_requires_verifiable_statement(
-    source_text: str, candidate: str, category: str, start: int, automatic: bool,
+    source_text: str, candidate: str, category: str, automatic: bool,
 ) -> None:
     proposal = {
         "operation": "create", "text": candidate, "category": category, "reason": "核对来源",
-        "source_ids": ["run:user"], "targets": [], "source_start": start,
-        "source_end": start + len(candidate),
+        "source_ids": ["run:user"], "targets": [],
     }
     sources = {"run:user": MemorySource(text=source_text, locator="用户消息")}
     result = _parse_suggestions(json.dumps([proposal]), "extract", sources, {})

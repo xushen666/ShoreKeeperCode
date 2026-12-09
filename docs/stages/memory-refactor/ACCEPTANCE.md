@@ -119,3 +119,7 @@ PR #9 的 `c1d1d4d` 合入 `main` 的 `9bf64a1` 后保留 SDK 延迟加载和 De
 | Ruff、mypy、IPC 协议检查、actionlint | 通过。 |
 
 首次完整集成测试有 60 项通过、2 项失败，固定评测为 28/28。对失败场景的定向复验保留原有断言，验证真实会话答复、历史、事件和 Trace，以及 Anthropic 格式的周期整理。DeepSeek 官方 Chat Completions 的周期整理也单独通过。合成旧索引测试确认 v1 迁移不会复制敏感引用，已有 v2 引用回读同样受到检查。完整复验和 GitHub 状态见 [S16 阶段记录](../s16.md)。
+
+提交 `22330c8` 的本机复验通过 419 项单元测试和 28 项固定评测。完整集成测试 62 项通过、1 项失败，全部实际执行。GitHub 五组跨平台 CI 和使用真实模型的五组 Agent Review 均成功。 [跨平台 CI](https://github.com/xushen666/ShoreKeeperCode/actions/runs/48265529777) · [Agent Review](https://github.com/xushen666/ShoreKeeperCode/actions/runs/48265523534)
+
+失败用例为 `test_real_model_automatically_saves_exact_preference`。在个人自动模式中，候选正文与用户原文一致，待审队列有一条建议，活动记录为空。失败库未保存当次模型给出的字符区间。修复后由程序定位单一来源中的唯一原文片段，再按原有句界和写入条件复核。该用例继续作为 Issue #8 的合并条件。

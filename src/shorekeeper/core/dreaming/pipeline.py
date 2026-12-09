@@ -41,8 +41,7 @@ _PROPOSAL_SCHEMA = (
     'targets 为 [{"memory_id":"已有记忆 ID","revision":1}] 或 []。'
     'create 不含目标，update 和 disable 各有一个目标，merge 至少有两个目标。'
     'disable 的 text 为空字符串。新增明确陈述时优先把用户原文中的完整句子复制到 text，'
-    '不要改写。逐字复制时同时返回 source_start 和 source_end，表示单个 user 来源中从零开始'
-    '按字符计数的起点与含义为不包含该位置的终点；无法确定位置时省略两字段。'
+    '不要改写。'
 )
 _EXTRACT_SYSTEM = (
     _RULES + _PROPOSAL_SCHEMA
@@ -96,8 +95,6 @@ class _Proposal(BaseModel):
     category: MemoryCategory
     reason: str = Field(min_length=1, max_length=300)
     targets: list[MemoryTarget] = Field(max_length=_RESULT_LIMIT)
-    source_start: int | None = Field(default=None, ge=0)
-    source_end: int | None = Field(default=None, ge=1)
 
 
 @dataclass
@@ -138,22 +135,20 @@ def _strip_json_fence(raw: str) -> str:
     return stripped
 
 
-# 核对新增稿的正文、句子边界及明确表述。
+# 在用户原文中定位唯一匹配，复核句子边界和陈述是否明确。
 def _can_publish(item: _Proposal, sources: dict[str, MemorySource]) -> bool:
-    start, end = item.source_start, item.source_end
     pattern = _STATEMENT_STARTS.get(item.category)
-    if (
-        item.operation != "create" or start is None or end is None
-        or pattern is None or len(item.source_ids) != 1
-    ):
+    if item.operation != "create" or pattern is None or len(item.source_ids) != 1:
         return False
     source_id = item.source_ids[0]
     source = sources[source_id]
     if not source_id.endswith(":user") or source.locator != "用户消息":
         return False
     text = item.text
-    if end > len(source.text) or end <= start or source.text[start:end] != text:
+    start = source.text.find(text)
+    if not text or start < 0 or source.text.find(text, start + 1) != -1:
         return False
+    end = start + len(text)
     before = source.text[:start]
     after = source.text[end:].lstrip()
     if after.startswith(("?", "？")):
