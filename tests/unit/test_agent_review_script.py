@@ -5,7 +5,24 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts.review_agent_patch import _BATCH_BYTES, _review_batches
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "review_agent_patch.py"
+
+
+# 运行 Git 并返回未经换行或文本转换的输出。
+def _git(repo: Path, *args: str) -> bytes:
+    return subprocess.run(
+        [
+            "git", "-c", "user.name=Review Test", "-c", "user.email=review@example.invalid",
+            "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false",
+            "-c", f"core.hooksPath={repo / 'no-hooks'}", *args,
+        ],
+        cwd=repo,
+        capture_output=True,
+        timeout=30,
+        check=True,
+    ).stdout
 
 
 # 用独立目录及环境变量运行真实审查入口。
@@ -48,12 +65,51 @@ def test_review_requires_credentials_for_selected_provider(tmp_path: Path) -> No
     assert placeholder not in completed.stdout + completed.stderr
 
 
-# 功能：超过读取上限的差异明确失败。
-# 设计：提供超限一字节的普通文件和合成凭证，确认读取前拒绝，且输出不包含凭证。
-def test_review_rejects_oversized_patch(tmp_path: Path) -> None:
-    (tmp_path / "review.diff").write_bytes(b"x" * (512 * 1024 + 1))
+# 功能：较大的 Git 差异按完整文件分组，重组后字节完全一致。
+# 设计：生成真实大差异，覆盖需要转义的路径、重命名、二进制、权限变更、删除和超出常规大小的文件。
+def test_review_batches_preserve_git_diff(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "original name.txt").write_bytes(b"rename this file\n")
+    (tmp_path / "deleted.txt").write_bytes(b"diff --git a/inside-file b/inside-file\n")
+    (tmp_path / "binary.dat").write_bytes(b"\x00before\n")
+    (tmp_path / "mode.sh").write_bytes(b"echo unchanged\n")
+    (tmp_path / "带空格 name.txt").write_bytes(b"old\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "Initial files")
+    (tmp_path / "original name.txt").rename(tmp_path / "new name.txt")
+    (tmp_path / "deleted.txt").unlink()
+    (tmp_path / "binary.dat").write_bytes(b"\x00after\n")
+    (tmp_path / "带空格 name.txt").write_bytes(b"new \xff\n")
+    for index in range(4):
+        (tmp_path / f"file-{index}.txt").write_bytes(b"x" * 240 * 500 + b"\n")
+    (tmp_path / "large.txt").write_bytes((b"y" * 99 + b"\n") * 1500)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "update-index", "--chmod=+x", "mode.sh")
+    content = _git(tmp_path, "diff", "--cached", "--binary", "--find-renames", "HEAD", "--")
+
+    batches = _review_batches(content)
+    assert len(content) > 512 * 1024
+    assert len(batches) > 1
+    assert b"".join(batches) == content
+    assert all(batch.startswith(b"diff --git ") for batch in batches)
+    assert all(batch.count(b"\ndiff --git ") == 0 for batch in batches if len(batch) > _BATCH_BYTES)
+    assert b"@@ -1 +1 @@" in content
+    assert b"rename from original name.txt" in content
+    assert b"GIT binary patch" in content
+    assert b"new mode 100755" in content
+    assert b"deleted file mode" in content
+
+
+# 功能：单文件差异超过读取上限时，中止整次审查。
+# 设计：生成真实超限差异并提供合成凭证，确认在模型调用前退出且输出不包含凭证。
+def test_review_rejects_oversized_file(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "large.txt").write_bytes((b"x" * 79 + b"\n") * 6700)
+    _git(tmp_path, "add", ".")
+    (tmp_path / "review.diff").write_bytes(_git(tmp_path, "diff", "--cached", "--"))
     placeholder = "review-test-placeholder"
     completed = _review(tmp_path, OPENAI_API_KEY=placeholder)
     assert completed.returncode == 1
-    assert "差异文件超过 512 KiB" in completed.stderr
+    assert "单个文件的差异超过 512 KiB" in completed.stderr
+    assert "large.txt" in completed.stderr
     assert placeholder not in completed.stdout + completed.stderr

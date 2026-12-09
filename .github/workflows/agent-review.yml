@@ -24,7 +24,7 @@ jobs:
        vars.SK_ENABLE_PR_REVIEW == 'true' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       HAS_REVIEW_CREDENTIALS: ${{ secrets.SK_LLM_API_KEY != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.OPENAI_API_KEY != '' }}
     steps:
@@ -48,7 +48,7 @@ jobs:
 
       - name: Install dependencies
         if: env.HAS_REVIEW_CREDENTIALS == 'true'
-        run: uv sync --no-dev
+        run: uv sync --no-dev --group review
 
       - name: Prepare review input
         if: env.HAS_REVIEW_CREDENTIALS == 'true'
