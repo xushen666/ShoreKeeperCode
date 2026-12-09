@@ -4,50 +4,82 @@ on:
   workflow_dispatch:
     inputs:
       goal:
-        description: "Review task for ShoreKeeperCode"
-        required: true
-        default: "Review the latest changes for correctness, security, and missing tests."
-  pull_request:
+        description: "Optional focus for the latest default-branch commit"
+        required: false
+        default: ""
+  pull_request_target:
+    branches: [main]
     types: [opened, synchronize]
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
   review:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (vars.SK_ENABLE_PR_REVIEW == 'true' &&
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref_type == 'branch' &&
+       github.ref_name == github.event.repository.default_branch) ||
+      (github.event_name == 'pull_request_target' &&
+       vars.SK_ENABLE_PR_REVIEW == 'true' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HAS_REVIEW_CREDENTIALS: ${{ secrets.SK_LLM_API_KEY != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.OPENAI_API_KEY != '' }}
     steps:
-      - name: Checkout repository
+      - name: Report review skipped
+        if: env.HAS_REVIEW_CREDENTIALS != 'true'
+        run: echo "没有设置模型凭证，跳过自动审查。"
+
+      - name: Checkout trusted review code
+        if: env.HAS_REVIEW_CREDENTIALS == 'true'
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Set up uv and Python 3.12
+        if: env.HAS_REVIEW_CREDENTIALS == 'true'
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync --no-dev
+        if: env.HAS_REVIEW_CREDENTIALS == 'true'
+        run: uv sync --no-dev --group review
 
-      - name: Validate agent configuration & CLI
+      - name: Prepare review input
+        if: env.HAS_REVIEW_CREDENTIALS == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
         run: |
-          uv run sk init --local --non-interactive --provider "${{ vars.SK_LLM_PROVIDER || 'openai_compatible' }}" --model "${{ vars.SK_LLM_DEFAULT_MODEL || 'gpt-4o-mini' }}"
-          uv run sk --version
+          input_dir="$RUNNER_TEMP/shorekeeper-review/input"
+          mkdir -p "$input_dir" "$RUNNER_TEMP/shorekeeper-review/home"
+          if [[ -n "$PR_HEAD" ]]; then
+            gh api -H 'Accept: application/vnd.github.diff' \
+              "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD" > "$input_dir/review.diff"
+          else
+            git diff --no-ext-diff --no-textconv HEAD^ HEAD -- > "$input_dir/review.diff"
+          fi
 
       - name: Run read-only agent review
-        if: secrets.SK_LLM_API_KEY != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.OPENAI_API_KEY != ''
+        if: env.HAS_REVIEW_CREDENTIALS == 'true'
+        working-directory: ${{ runner.temp }}/shorekeeper-review/input
         env:
+          HOME: ${{ runner.temp }}/shorekeeper-review/home
+          SK_CONFIG: ${{ runner.temp }}/shorekeeper-review/home/config.toml
+          SK_LLM_PROVIDER: ${{ vars.SK_LLM_PROVIDER || 'auto' }}
+          SK_LLM_DEFAULT_MODEL: ${{ vars.SK_LLM_DEFAULT_MODEL }}
+          SK_LLM_BASE_URL: ${{ vars.SK_LLM_BASE_URL }}
           SK_LLM_API_KEY: ${{ secrets.SK_LLM_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           SK_RUN_TIMEOUT_S: "120"
-        run: |
-          GOAL="${{ inputs.goal || 'Inspect git diff HEAD~1..HEAD and summarize risks, edge cases, and test gaps in read-only mode.' }}"
-          uv run sk run --approval-mode read-only --goal "$GOAL"
-          uv run sk stop || true
+          SK_TRACE_ENABLED: "0"
+          REVIEW_FOCUS: ${{ inputs.goal }}
+        run: uv run --project "$GITHUB_WORKSPACE" --no-sync python "$GITHUB_WORKSPACE/scripts/review_agent_patch.py" review.diff --focus="$REVIEW_FOCUS"
