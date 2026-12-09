@@ -97,6 +97,7 @@ def create_llm_provider(
     model: str | None = None,
     max_tokens: int = 8192,
     private: bool = False,
+    disable_thinking: bool = False,
 ) -> AnthropicProvider | OpenAICompatibleProvider:
     target_model = model or llm_cfg.default_model
     kind = resolve_provider_kind(llm_cfg, target_model)
@@ -105,6 +106,7 @@ def create_llm_provider(
             target_model,
             private=private,
             max_tokens=max_tokens,
+            disable_thinking=disable_thinking,
             api_key=llm_cfg.api_key,
             base_url=llm_cfg.base_url,
             timeout_s=llm_cfg.timeout_s,
@@ -113,6 +115,7 @@ def create_llm_provider(
         target_model,
         private=private,
         max_tokens=max_tokens,
+        disable_thinking=disable_thinking,
         api_key=llm_cfg.api_key,
         base_url=llm_cfg.base_url,
         timeout_s=llm_cfg.timeout_s,

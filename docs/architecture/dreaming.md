@@ -40,7 +40,7 @@ flowchart TD
 | 单轮提取 | 领取一条已完成轮次，结合该范围的相关活动记忆，生成新增或更新候选。 |
 | 周期整理 | 约每 24 小时检查一次，范围空闲至少 60 秒时处理。每批最多二十轮，只调用模型一次，可提议新增、更新、合并和停用。没有新轮次时，只在本地检查是否有过期记忆需要审核。 |
 
-后台在 SQLite 中选取相关记忆，将原文和候选记忆放进有字节预算的模型请求。模型工具名单为空。每次发送前复核授权，整体输出结构、来源或目标修订无效时按失败处理。后台检索本身不调用外部 Embedding 或 Rerank；已经保存的条目仍可能在前台检索和重建索引时发送给这些服务。 [候选生成](../../src/shorekeeper/core/dreaming/pipeline.py) · [检索配置和数据边界](rag.md#检索配置和数据边界)
+后台在 SQLite 中选取相关记忆，将原文和候选记忆放进有字节预算的模型请求。模型工具名单为空。Anthropic 格式和 DeepSeek 官方 Chat Completions 的后台请求关闭思考模式，将 2,048 个输出 token 留给结构化候选。每次发送前复核授权，整体输出结构、来源或目标修订无效时按失败处理。后台检索本身不调用外部 Embedding 或 Rerank。已经保存的条目仍可能在前台检索和重建索引时发送给这些服务。 [候选生成](../../src/shorekeeper/core/dreaming/pipeline.py) · [检索配置和数据边界](rag.md#检索配置和数据边界) · [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
 
 ## 审核、提交和失效
 
@@ -57,7 +57,7 @@ flowchart TD
 2. 发送「本项目已决定将发布探针改为 Gull-Amber-19，旧代号 Gull-Cobalt-47 停用。请复述。」从 Dreaming 的「待审核」打开建议，确认来源、目标及拟议正文。确认后到 Memory 查看结果。
 3. 从「已应用变更」选择要撤销的记录。若目标在应用后没有再修改，撤销会恢复相应记录状态。界面可能需要等待后台处理或刷新列表。
 
-在仓库根目录、完成 `uv sync` 后运行下列测试。单元测试覆盖授权、重启、字节预算和本地过期处理。真实模型用例需要通过环境变量配置 `ANTHROPIC_API_KEY`，使用合成资料验证周期整理，以及个人记忆自动写入和撤销。
+在仓库根目录、完成 `uv sync` 后运行下列测试。单元测试覆盖授权、重启、字节预算和本地过期处理。真实模型用例使用合成资料。Anthropic 兼容用例通过 `ANTHROPIC_API_KEY` 验证周期整理、个人自动写入和撤销，DeepSeek Chat Completions 用例通过 `DEEPSEEK_API_KEY` 验证周期整理。
 
 ```bash
 uv run pytest tests/unit/test_memory_worker.py -q

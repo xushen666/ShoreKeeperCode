@@ -52,7 +52,7 @@ async def test_tui_workbench_layout_and_history(tmp_path: Path, free_port: int) 
             assert "ShoreKeeper" in app.title
             assert app.query_one(ShoreKeeperBranding).display
             prompt = app.query_one(ChatTextArea)
-            assert not prompt.disabled
+            await _wait_for(pilot, lambda: not prompt.disabled)
             assert app.query_one("#side").display and app.query_one("#aside").display
 
             await _select(pilot, app, history.id)

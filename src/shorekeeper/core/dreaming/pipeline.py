@@ -47,6 +47,8 @@ _PROPOSAL_SCHEMA = (
 _EXTRACT_SYSTEM = (
     _RULES + _PROPOSAL_SCHEMA
     + "逐轮提取候选。operation 只能为 create 或 update。遇到冲突用 update 并说明差异。"
+    "用户明确陈述适用于未来的决定或长期偏好时，应生成对应候选，即使用户没有要求记住。"
+    "仅在没有符合条件的来源时返回空数组。"
 )
 _DREAM_SYSTEM = (
     _RULES + _PROPOSAL_SCHEMA

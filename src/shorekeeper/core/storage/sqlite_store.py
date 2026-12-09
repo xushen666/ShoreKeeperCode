@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from shorekeeper.core.memory.credentials import has_credential
 from shorekeeper.core.retrieval.base import (
     EvidenceHit,
     EvidenceRef,
@@ -286,7 +287,10 @@ class SQLiteStore:
                 (ref.source_id, ref.source_kind, ref.revision, ref.locator,
                  ref.content_hash, *scopes),
             ).fetchone()
-        if row is None or content_hash(row["body"]) != ref.content_hash:
+        if (
+            row is None or content_hash(row["body"]) != ref.content_hash
+            or any(has_credential(row[field]) for field in ("body", "title", "locator"))
+        ):
             return None
         return evidence_from_row(row).model_copy(update={"ref": ref})
 

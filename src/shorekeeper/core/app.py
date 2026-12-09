@@ -533,7 +533,9 @@ class CoreApp:
         rag = RAGPipeline(memory_store, retriever)
         recipient = llm_recipient(self._config.llm)
         memory_provider = (
-            create_llm_provider(self._config.llm, max_tokens=DREAMING_MAX_OUTPUT_TOKENS)
+            create_llm_provider(
+                self._config.llm, max_tokens=DREAMING_MAX_OUTPUT_TOKENS, disable_thinking=True,
+            )
             if llm_ready else None
         )
         memory_worker = DreamingWorker(

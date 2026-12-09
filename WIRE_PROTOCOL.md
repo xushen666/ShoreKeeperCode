@@ -1898,6 +1898,9 @@ Binds an unassigned session to a workspace without changing its session ID.
   "type": "object"
 }
 ```
+
+Returns stored messages in order and a snapshot of the session's current state.
+
 ### SessionGetNotesCommand
 
 | Field | Type | Required |
@@ -1927,6 +1930,9 @@ Binds an unassigned session to a workspace without changing its session ID.
   "type": "object"
 }
 ```
+
+Returns the selected session's notes in `KnowledgeManageResult`.
+
 ### SessionSearchHistoryCommand
 
 | Field | Type | Required |
@@ -1990,7 +1996,7 @@ Binds an unassigned session to a workspace without changing its session ID.
 }
 ```
 
-Returns stored messages in order and a snapshot of the session's current state.
+Returns authorized history matches in `KnowledgeManageResult`.
 
 ### SessionCloseCommand
 

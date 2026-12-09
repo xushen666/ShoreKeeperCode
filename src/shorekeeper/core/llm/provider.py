@@ -70,6 +70,7 @@ class AnthropicProvider:
         *,
         private: bool = False,
         max_tokens: int = 8192,
+        disable_thinking: bool = False,
         api_key: str = "",
         base_url: str = "",
         timeout_s: float = 90.0,
@@ -113,6 +114,7 @@ class AnthropicProvider:
         self._model = model
         self._private = private
         self._max_tokens = max_tokens
+        self._disable_thinking = disable_thinking
 
     # 返回当前 Provider 使用的模型名称
     @property
@@ -161,6 +163,8 @@ class AnthropicProvider:
             "system": system_blocks,
             "messages": messages,
         }
+        if self._disable_thinking:
+            kwargs["thinking"] = {"type": "disabled"}
         if tools:
             kwargs["tools"] = tools
             if not allow_tools:

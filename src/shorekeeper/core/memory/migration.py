@@ -61,7 +61,9 @@ def _migrate_record(
     if record.status == "active":
         add_evidence(db, record.scope, "memory", record.memory_id, record.revision,
                      "记忆正文", record.category, record.text)
-        if previous is not None:
+        if previous is not None and not any(
+            has_credential(previous[field]) for field in ("body", "title", "locator")
+        ):
             db.execute(
                 "INSERT INTO legacy_memory_evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (previous["source_id"], previous["source_kind"], previous["scope"],

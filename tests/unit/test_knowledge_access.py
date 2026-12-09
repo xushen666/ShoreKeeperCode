@@ -27,7 +27,7 @@ def test_access_is_bound_to_session_workspace_and_recipient(tmp_path: Path) -> N
     assert replacement.revision > grant.revision
 
 
-# 功能：验证预加载只存在于本轮请求，答复引用必须来自有效记录
+# 功能：验证预加载标明应用来源且只存在于本轮请求，答复引用必须来自有效记录
 # 设计：用两个真实 SQLite 连接取得授权和记忆，删除活动修订后再次构造模型请求
 def test_preloaded_evidence_is_transient_and_rechecked(tmp_path: Path) -> None:
     path = tmp_path / "data.db"
@@ -40,7 +40,9 @@ def test_preloaded_evidence_is_transient_and_rechecked(tmp_path: Path) -> None:
         "session-a", "project-a", "endpoint", grant,
     )
     history = [{"role": "user", "content": "会议室是哪里？"}]
-    assert record.text in str(run.request(history))
+    payload = run.request(history)[0]["content"][-1]["text"]
+    assert payload.startswith("[Application-provided memory evidence]\n")
+    assert record.text in payload
     assert record.text not in str(history)
     assert run.finish("在紫藤 [1]")[1][0].ref["source_id"] == record.memory_id
     with pytest.raises(EvidenceError, match="无法核验"):

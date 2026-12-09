@@ -118,4 +118,4 @@ PR #9 的 `c1d1d4d` 合入 `main` 的 `9bf64a1` 后保留 SDK 延迟加载和 De
 | `python -X utf8 -m pytest tests/unit -q --tb=short -p no:cacheprovider` | 418 项通过，零跳过。 |
 | Ruff、mypy、IPC 协议检查、actionlint | 通过。 |
 
-真实模型集成、固定评测和 GitHub 最终验收结果见 [S16 阶段记录](../s16.md)。
+首次完整集成测试有 60 项通过、2 项失败，固定评测为 28/28。对失败场景的定向复验保留原有断言，验证真实会话答复、历史、事件和 Trace，以及 Anthropic 格式的周期整理。DeepSeek 官方 Chat Completions 的周期整理也单独通过。合成旧索引测试确认 v1 迁移不会复制敏感引用，已有 v2 引用回读同样受到检查。完整复验和 GitHub 状态见 [S16 阶段记录](../s16.md)。

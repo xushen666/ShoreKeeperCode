@@ -11,6 +11,7 @@ import pytest_asyncio
 from shorekeeper.core.config import get_config
 from shorekeeper.core.dreaming.pipeline import DREAMING_MAX_OUTPUT_TOKENS
 from shorekeeper.core.dreaming.worker import DreamingWorker
+from shorekeeper.core.llm.openai_provider import OpenAICompatibleProvider, openai_recipient
 from shorekeeper.core.llm.provider import AnthropicProvider, anthropic_recipient
 from shorekeeper.core.memory.manager import MemoryManager
 from shorekeeper.core.storage.sqlite_store import SQLiteStore
@@ -18,13 +19,30 @@ from shorekeeper.core.storage.sqlite_store import SQLiteStore
 
 # 使用当前配置打开真实模型客户端，并在测试后关闭连接
 @pytest_asyncio.fixture
-async def memory_provider() -> AsyncIterator[tuple[AnthropicProvider, str]]:
+async def memory_provider(
+    request: pytest.FixtureRequest,
+) -> AsyncIterator[tuple[AnthropicProvider | OpenAICompatibleProvider, str]]:
     config = get_config()
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        pytest.skip("需要通过环境变量配置 ANTHROPIC_API_KEY")
-    model = config.llm.default_model
-    recipient = anthropic_recipient(model)
-    provider = AnthropicProvider(model, private=True, max_tokens=DREAMING_MAX_OUTPUT_TOKENS)
+    provider: AnthropicProvider | OpenAICompatibleProvider
+    if getattr(request, "param", "anthropic") == "deepseek":
+        key = os.environ.get("DEEPSEEK_API_KEY")
+        if not key:
+            pytest.skip("需要通过环境变量配置 DEEPSEEK_API_KEY")
+        model = "deepseek-flash"
+        base_url = "https://api.deepseek.com"
+        recipient = openai_recipient(model, base_url)
+        provider = OpenAICompatibleProvider(
+            model, private=True, max_tokens=DREAMING_MAX_OUTPUT_TOKENS, disable_thinking=True,
+            api_key=key, base_url=base_url,
+        )
+    else:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            pytest.skip("需要通过环境变量配置 ANTHROPIC_API_KEY")
+        model = config.llm.default_model
+        recipient = anthropic_recipient(model)
+        provider = AnthropicProvider(
+            model, private=True, max_tokens=DREAMING_MAX_OUTPUT_TOKENS, disable_thinking=True,
+        )
     try:
         yield provider, recipient
     finally:
@@ -32,10 +50,12 @@ async def memory_provider() -> AsyncIterator[tuple[AnthropicProvider, str]]:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("memory_provider", ["anthropic", "deepseek"], indirect=True)
 # 功能：验证真实模型提取候选，并在到期且项目空闲后整理新经历。
-# 设计：仅发送合成演示数据，以 SQLite 模拟经过一天，核对审核前后和重启后的持久状态。
+# 设计：使用 Anthropic 和 DeepSeek Chat Completions，以 SQLite 模拟到期并核对审核和重启后的状态。
 async def test_real_model_extracts_and_dreams(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, memory_provider: tuple[AnthropicProvider, str],
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    memory_provider: tuple[AnthropicProvider | OpenAICompatibleProvider, str],
 ) -> None:
     provider, recipient = memory_provider
     store = SQLiteStore(tmp_path / "data.db")
@@ -99,7 +119,7 @@ async def test_real_model_extracts_and_dreams(
 # 功能：验证个人自动记忆能用真实模型直接保存和撤销一条明确偏好。
 # 设计：发送单句合成原文，核对未进入待审、其他范围为空、审计记录可撤销。
 async def test_real_model_automatically_saves_exact_preference(
-    tmp_path: Path, memory_provider: tuple[AnthropicProvider, str],
+    tmp_path: Path, memory_provider: tuple[AnthropicProvider | OpenAICompatibleProvider, str],
 ) -> None:
     provider, recipient = memory_provider
     store = SQLiteStore(tmp_path / "data.db")

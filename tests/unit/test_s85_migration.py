@@ -234,10 +234,16 @@ def test_s8_schema_conflict_rolls_back_migration(legacy_database: Path) -> None:
     assert MemoryManager.for_store(database).get_memory(_SCOPE, "memory-old").revision == 3
 
 
-# 功能：验证旧画像、经历和规则升级后共享同一个活动记忆列表。
-# 设计：写入 v1 的实际 SQLite 格式，升级两次并核对备份、记录范围和已有规则引用。
-def test_v1_classified_records_keep_scope_and_legacy_references(legacy_database: Path) -> None:
-    body = "适用场景: 更新存储\n操作规则: 用 SQLite 事务"
+@pytest.mark.parametrize("sensitive_index", [False, True], ids=["clean", "sensitive-index"])
+# 功能：验证旧画像、经历和规则统一迁移，引用只保留可读的旧索引内容。
+# 设计：写入 v1 SQLite，分别迁移正常索引和仅在索引中含合成凭证标记的记录。
+def test_v1_classified_records_keep_scope_and_legacy_references(
+    legacy_database: Path, sensitive_index: bool,
+) -> None:
+    body = (
+        "password: synthetic-test-marker" if sensitive_index
+        else "适用场景: 更新存储\n操作规则: 用 SQLite 事务"
+    )
     ref = EvidenceRef(
         source_kind="procedural", source_id="rule-old", revision=2,
         locator="操作规则", content_hash=_hash(body),
@@ -299,7 +305,18 @@ def test_v1_classified_records_keep_scope_and_legacy_references(legacy_database:
     assert unified.memory_id == rule.rule_id and unified.revision == rule.revision
     assert rule.title in unified.text and unified.sources[0].run_id == "run-old"
     evidence = manager.resolve(SessionAccess((_SCOPE,)), ref)
-    assert evidence is not None and evidence.text == body
+    if sensitive_index:
+        assert evidence is None
+        with SQLiteStore(legacy_database).write() as db:
+            assert db.execute("SELECT count(*) FROM legacy_memory_evidence").fetchone()[0] == 0
+            db.execute(
+                "INSERT INTO legacy_memory_evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref.source_id, ref.source_kind, _SCOPE, ref.revision, ref.locator,
+                 ref.content_hash, rule.title, body),
+            )
+        assert manager.resolve(SessionAccess((_SCOPE,)), ref) is None
+    else:
+        assert evidence is not None and evidence.text == body
     assert manager.resolve(SessionAccess(("other",)), ref) is None
     manager.save_memory(_SCOPE, "修改后的规则", "rule", memory_id=unified.memory_id, expected_revision=2)
     assert manager.resolve(SessionAccess((_SCOPE,)), ref) is None
