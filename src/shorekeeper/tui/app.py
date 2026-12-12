@@ -616,6 +616,7 @@ class ShoreKeeperTuiApp(App[None]):
         self._sending: set[str] = set()
         self._stopped: set[str] = set()
         self._active_run = ""
+        self._active_message = ""
         self._configured = True
         self._cost_known = True
 
@@ -1496,6 +1497,7 @@ class ShoreKeeperTuiApp(App[None]):
         self._last_context_pct = None
         self._cost_known = True
         self._active_run = ""
+        self._active_message = ""
         self._session_cost_usd = 0.0
         self._scope_label = ""
         self._current_llm = None
@@ -2337,7 +2339,8 @@ class ShoreKeeperTuiApp(App[None]):
             self._memory_status_wake.set()
             self._busy = True
             self._run_start = time.monotonic()
-            self._echo_user(str(event.get("content") or ""))
+            self._active_message = str(event.get("content") or "")
+            self._echo_user(self._active_message)
             if run_id and is_main_run:
                 self.p_memory.start_run(run_id)
             self._refresh_chat()
@@ -2368,7 +2371,7 @@ class ShoreKeeperTuiApp(App[None]):
             header = Text()
             header.append("run  ", style=S_DIM)
             header.append(run_id, style=S_LABEL)
-            if goal and (not is_main_run or run_id != self._active_run):
+            if goal and (run_id != self._active_run or goal != self._active_message):
                 header.append(f"  {_preview(goal, 84)}", style=S_DIM)
             self._append_event(SYM["idle"], header, classes="run-header")
 

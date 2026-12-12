@@ -180,17 +180,18 @@ async def test_knowledge_ipc_reads_explicit_historical_session(tmp_path: Path, f
             session.id, "after-binding", "SQLite 归属后问题",
         )
         status = await client.send_command("knowledge.manage", {"action": "status", "session_id": sid})
-        assert status["project"] and status["personal"]
+        assert status["project"] and not status["personal"]
         await client.send_command("knowledge.manage", {
             "action": "authorize", "session_id": sid, "project": False,
             "personal": False, "important": False, "recipient": status["recipient"],
         })
         with pytest.raises(IpcError, match="授权"):
             await client.send_command("knowledge.manage", request)
-        await client.send_command("knowledge.manage", {
+        granted = await client.send_command("knowledge.manage", {
             "action": "authorize", "session_id": sid, "project": True,
             "personal": True, "recipient": status["recipient"],
         })
+        assert granted["project"] and granted["personal"]
         restored = await client.send_command("knowledge.manage", request)
         assert len(restored["items"]) == 1
 
@@ -204,7 +205,7 @@ async def test_knowledge_ipc_isolates_scopes_and_revisions(tmp_path: Path, free_
         session = await client.send_command("session.create", {"workspace_id": first})
         sid = session["session_id"]
         status = await client.send_command("knowledge.manage", {"action": "status", "session_id": sid})
-        assert status["project"] and status["personal"]
+        assert status["project"] and not status["personal"]
         assert not status["automation"]["enabled"]
         with pytest.raises(IpcError, match="接收端"):
             await client.send_command("knowledge.manage", {
