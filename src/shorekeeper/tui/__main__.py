@@ -59,6 +59,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             logging.getLogger(__name__).warning("auto-start sk-core failed: %s", exc)
     app = ShoreKeeperTuiApp(
         config.host, config.port, replay_run_id=args.replay, static_art=args.static_art,
+        startup_root=Path.cwd() if not args.replay else None,
     )
     app.run()
 

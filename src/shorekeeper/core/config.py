@@ -40,6 +40,8 @@ class LlmConfig:
     api_key: str = field(default="", repr=False)
     base_url: str = ""
     timeout_s: float = 90.0
+    context_window: int | None = None
+    pricing: str = "auto"
 
 
 @dataclass
@@ -221,6 +223,16 @@ def _apply_toml(config: ShoreKeeperConfig, data: dict[str, Any]) -> None:
         if not isinstance(llm, dict):
             raise SystemExit("Config error: [llm] must be a table")
         allowed_llm = {"provider", "default_model", "api_key", "base_url", "timeout_s"}
+        allowed_llm.update({"context_window", "pricing"})
+        if "context_window" in llm:
+            size = llm["context_window"]
+            if type(size) is not int or size <= 0:
+                raise SystemExit("Config error: llm.context_window must be a positive integer")
+            config.llm.context_window = size
+        if "pricing" in llm:
+            if llm["pricing"] not in ("auto", "local", "unknown", "estimate"):
+                raise SystemExit("Config error: invalid llm.pricing")
+            config.llm.pricing = llm["pricing"]
         unknown_llm: set[str] = set(llm.keys()) - allowed_llm
         if unknown_llm:
             raise SystemExit(f"Unknown [llm] keys: {', '.join(sorted(unknown_llm))}")

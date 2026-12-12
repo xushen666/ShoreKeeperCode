@@ -205,7 +205,7 @@ class MemoryProgressPanel(Panel):
         self._run_id: str | None = None
         self._run_state = "待机"
         self._step: int | None = None
-        self._usage: tuple[int, int, float, float] | None = None
+        self._usage: tuple[int, int, float | None, float | None] | None = None
         self._auth_project = False
         self._auth_personal = False
         self._auth_important = False
@@ -239,6 +239,7 @@ class MemoryProgressPanel(Panel):
         self._run_state = {
             "success": "已完成",
             "failed": "失败",
+            "cancelled": "已停止",
             "exceeded_max_steps": "已达到步数上限",
             "no_progress": "工具暂无新结果",
         }.get(status, "已结束")
@@ -250,11 +251,17 @@ class MemoryProgressPanel(Panel):
         self,
         input_tokens: int,
         output_tokens: int,
-        context_pct: float,
-        cost_usd: float = 0.0,
+        context_pct: float | None,
+        cost_usd: float | None = 0.0,
     ) -> None:
         self._usage = (input_tokens, output_tokens, context_pct, cost_usd)
         self.refresh_view()
+
+    # 压缩后等下一次实际用量上报再显示占用比例。
+    def invalidate_context(self) -> None:
+        if self._usage:
+            inp, out, _, cost = self._usage
+            self.set_usage(inp, out, None, cost)
 
     # 更新会话读取授权及两个范围的后台记忆状态。
     def set_memory_status(
@@ -293,7 +300,9 @@ class MemoryProgressPanel(Panel):
             if self._usage is not None:
                 inp, out, pct, cost_usd = self._usage
                 rows.append(Text(f"in {inp} · out {out}", style=S_DIM))
-                rows.append(Text(f"上下文 {pct:.0%} · ${cost_usd:.4f}", style=S_LABEL))
+                ratio = f"{pct:.0%}" if pct is not None else "待统计"
+                cost = f"约${cost_usd:.4f}" if cost_usd is not None else "费用未知"
+                rows.append(Text(f"上下文 {ratio} · {cost}", style=S_LABEL))
         else:
             rows.append(Text("(等待运行)", style=S_DIM))
 
@@ -503,7 +512,7 @@ class ChangesPanel(Panel):
         for path, count in self.files.items():
             line = Text()
             line.append("M ", style=S_ADD)
-            suffix = f"+{count}"
+            suffix = f"写入{count}行"
             room = max(width - len(suffix) - 4, 6)
             shown = path if len(path) <= room else "…" + path[-(room - 1) :]
             line.append(shown.ljust(room), style=S_LABEL)
@@ -607,6 +616,11 @@ def approval_preview(
     limit: int = 200,
 ) -> tuple[Text, str]:
     text = Text()
+    if tool_name == "write_file" and "diff" in params:
+        for line in str(params["diff"]).splitlines():
+            style = {"+": S_ADD, "-": S_ERROR, "@": S_MOTION}.get(line[:1], S_LABEL)
+            text.append(line + "\n", style=style)
+        return text, "文件差异"
     if tool_name == "write_file" and "content" in params:
         lines = str(params.get("content", "")).splitlines()
         for line in lines[:limit]:
@@ -699,7 +713,7 @@ class ApprovalPane(Vertical):
     def active_tool_use_id(self) -> str | None:
         return self._tool_use_id
 
-    # 展示当前待审批请求的完整预览与四项决策
+    # 只展示后台支持的授权范围，默认选中拒绝。
     def open_request(
         self,
         tool_use_id: str,
@@ -708,11 +722,33 @@ class ApprovalPane(Vertical):
         param_preview: str = "",
         *,
         queued_count: int = 1,
+        grant_scope: str = "legacy",
     ) -> None:
         self._tool_use_id = tool_use_id
-        self._cursor = 2
+        self._CHOICES = type(self)._CHOICES
+        self._KEY_MAP = type(self)._KEY_MAP
+        if grant_scope == "once":
+            self._CHOICES = (self._CHOICES[0], self._CHOICES[2])
+            self._KEY_MAP = {
+                "1": "allow_once", "y": "allow_once", "3": "deny_once", "n": "deny_once",
+            }
+        elif grant_scope in ("command", "edit"):
+            scoped, title = (
+                ("session_command", "会话内同命令") if grant_scope == "command"
+                else ("session_edit", "会话自动编辑")
+            )
+            self._CHOICES = (
+                self._CHOICES[0], (scoped, title, "2/a"), self._CHOICES[2],
+            )
+            self._KEY_MAP = {
+                "1": "allow_once", "y": "allow_once", "2": scoped, "a": scoped,
+                "3": "deny_once", "n": "deny_once",
+            }
+        self._cursor = min(2, len(self._CHOICES) - 1)
         self._submitted = False
         preview, metric = approval_preview(tool_name, params, param_preview)
+        if tool_name == "bash":
+            metric = "本机执行 · 无系统沙箱"
         target = next(
             (fit(str(params[k]), 42) for k in ("path", "command", "query", "name") if k in params),
             fit(param_preview, 42),

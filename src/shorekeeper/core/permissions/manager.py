@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from shorekeeper.core.bus.events import PermissionRequestedEvent
 from shorekeeper.core.permissions.policy import (
@@ -23,6 +23,7 @@ from shorekeeper.core.permissions.policy import (
     evaluate as evaluate_policy,
 )
 from shorekeeper.core.permissions.storage import load_policy_file, save_policy_file
+from shorekeeper.core.workbench import Edit, current_turn
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class PermissionManager:
         self._session_always: dict[tuple[str, str], str] = {}
         # session_id → "default" | "deny" | "read_only"
         self._session_modes: dict[str, str] = {}
+        self._commands: set[tuple[str, str]] = set()
         # tool_name → "allow" | "deny"（持久化，从 policy_file 加载）
         self._policy_file = policy_file
         self._persistent_always: dict[str, str] = (
@@ -89,6 +91,10 @@ class PermissionManager:
     # 清除指定会话的临时无头审批模式
     def clear_session_approval_mode(self, session_id: str) -> None:
         self._session_modes.pop(session_id, None)
+
+    # 绑定项目后，相同命令的工作目录发生改变，必须重新确认。
+    def clear_command_grants(self, session_id: str) -> None:
+        self._commands = {key for key in self._commands if key[0] != session_id}
 
     # 对工具名 + 参数执行多层静态评估，不挂起
     def evaluate(self, tool_name: str, params: dict[str, Any]) -> PermissionDecision:
@@ -114,6 +120,7 @@ class PermissionManager:
         private: bool = False,
         hide_parameters: bool = False,
         force_ask: bool = False,
+        edit: Edit | None = None,
     ) -> tuple[bool, str]:
         command = str(params.get("command", "")) if tool_name == "bash" else ""
         policy = self._policies.get(tool_name)
@@ -124,14 +131,8 @@ class PermissionManager:
             logger.debug("permission: hard deny hit tool=%s", tool_name)
             return False, "auto_deny"
 
-        mode = self._session_modes.get(session_id, "default")
-        if mode == "read_only":
-            if force_ask or tool_name not in _READ_ONLY_SAFE_TOOLS or (
-                policy is not None and policy.default == PermissionDecision.DENY
-            ):
-                logger.debug("permission: read_only mode blocked tool=%s", tool_name)
-                return False, "auto_deny"
-            return True, "auto_allow"
+        turn = current_turn.get()
+        mode = turn.mode if turn else self._session_modes.get(session_id, "default")
 
         # Tier 1: 已显式记录 always_deny 时优先级高于 outside_cwd / force_ask，避免重复弹窗
         session_key = (session_id, tool_name)
@@ -145,6 +146,27 @@ class PermissionManager:
         # Tier 2: OUTSIDE_CWD_HEURISTICS / path boundary / force_ask（不可被 allow 缓存绕过）
         outside_cwd = matches_outside_cwd_params(tool_name, params)
         requires_prompt = outside_cwd or force_ask
+        if policy and policy.default == PermissionDecision.DENY:
+            return False, "auto_deny"
+        if mode == "read_only":
+            if requires_prompt or tool_name not in _READ_ONLY_SAFE_TOOLS:
+                return False, "auto_deny"
+            return True, "auto_allow"
+        grant_scope: Literal["legacy", "once", "command", "edit"] = "legacy"
+        if turn and tool_name in ("bash", "write_file"):
+            grant_scope = "once"
+            if not requires_prompt and not hide_parameters:
+                if command:
+                    grant_scope = "command"
+                elif edit:
+                    grant_scope = "edit"
+                if command and (session_id, command) in self._commands:
+                    return True, "auto_allow"
+                if edit and mode == "edit" and not any(
+                    part.startswith(".") for part in Path(edit.name).parts
+                ):
+                    return True, "auto_allow"
+            requires_prompt = True
 
         if not requires_prompt:
             # Tier 3: session always 缓存
@@ -189,11 +211,14 @@ class PermissionManager:
             run_id=run_id,
             tool_use_id=tool_use_id,
             tool_name=tool_name,
-            params={} if hide_parameters else params,
+            params={} if hide_parameters else (
+                {"path": edit.name, "diff": edit.diff()} if edit else params
+            ),
             param_preview="" if hide_parameters else param_preview(tool_name, params),
             session_id=session_id,
             ts=_now(),
-            transient=private and not hide_parameters,
+            transient=edit is not None or (private and not hide_parameters),
+            grant_scope=grant_scope,
         )
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         pending = _PendingRequest(future=future, event=event)
@@ -211,6 +236,12 @@ class PermissionManager:
                 self._pending.pop(tool_use_id)
             future.cancel()
 
+        if raw == "session_command" and grant_scope == "command":
+            self._commands.add((session_id, command))
+            return True, raw
+        if raw == "session_edit" and turn and grant_scope == "edit":
+            turn.mode = "edit"
+            return True, raw
         allowed = self._apply_response(raw, session_id, tool_name, scoped_prompt=requires_prompt)
         return allowed, raw
 

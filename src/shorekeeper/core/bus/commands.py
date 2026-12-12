@@ -15,6 +15,9 @@ class PingCommand(BaseModel):
 
 
 class PongResult(BaseModel):
+    model: str = ""
+    model_configured: bool = False
+    workbench_version: int = 0
     server_version: str
     uptime_ms: int
     received_at: str  # ISO 8601
@@ -123,12 +126,27 @@ class SessionBindWorkspaceResult(BaseModel):
 
 class SessionSendMessageCommand(BaseModel):
     type: Literal["session.send_message"] = "session.send_message"
+    approval_mode: Literal["default", "read_only", "edit"] = "default"
     session_id: str
     content: str
 
 
 class SessionSendMessageResult(BaseModel):
     run_id: str
+
+
+class SessionControlCommand(BaseModel):
+    type: Literal["session.control"] = "session.control"
+    action: Literal["steer", "changes", "undo"]
+    session_id: str
+    run_id: str = ""
+    content: str = Field(default="", max_length=32000)
+    path: str | None = None
+
+
+class SessionControlResult(BaseModel):
+    run_id: str
+    changes: dict[str, str] = Field(default_factory=dict)
 
 
 class SessionGetHistoryCommand(BaseModel):
@@ -297,6 +315,7 @@ Command = Annotated[
     | SessionListCommand
     | SessionBindWorkspaceCommand
     | SessionSendMessageCommand
+    | SessionControlCommand
     | SessionCancelCommand
     | SessionGetHistoryCommand
     | SessionGetNotesCommand

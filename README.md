@@ -10,7 +10,7 @@
 
 [![工作台中登记项目、导入资料并查看来源](docs/design/prototypes/s14/assets/runtime-still.png)](docs/design/prototypes/s14/assets/runtime.gif)
 
-点击图像查看工作台实录。实录从登记仓库开始，接着创建会话、导入 README 并查看资料。
+点击图像查看旧版工作台的资料导入实录。当前版本启动时会自动选择所在目录。
 
 ## 快速开始
 
@@ -21,23 +21,12 @@ git clone https://github.com/xushen666/ShoreKeeperCode.git
 cd ShoreKeeperCode
 uv sync
 uv run sk init
-```
-
-在同一目录发起一次只读任务。`sk run` 会复用已运行的守护进程，相对路径由守护进程解析。本例需要从当前目录启动的守护进程。本机已有从其他目录启动的守护进程时，可以使用下方的工作台步骤明确选中项目，或按安装指南为本次运行单独指定监听端口。
-
-```bash
-uv run sk run "只读取 README.md 和 pyproject.toml，说明项目的命令入口和对应文件" --approval-mode read-only
-```
-
-成功时，终端会显示运行标识和 Agent 的回答。你可以核对回答列出的 `sk`、`sk-core`、`sk-tui` 入口是否与 `pyproject.toml` 一致。只读模式限制写入和 Shell 操作。配置文件位置、模型服务示例和守护进程检查见 [安装与配置](docs/guide/installation.md)。
-
-### 在工作台继续
-
-```bash
 uv run sk
 ```
 
-按 `Ctrl+P` 登记并选择仓库，在项目下打开或创建会话。已有未归属会话可按 `Ctrl+B` 绑定项目。输入任务后，在对话区查看工具记录。需要执行写入时，先阅读审批项里的路径和参数，再按当前任务决定是否允许。
+工作台显示当前目录，默认打开新对话。直接输入「帮我检查这个项目，修复发现的问题并运行相关测试」。首次写入前可以查看文件差异，运行命令时可以核对完整命令。点击「变更」查看或撤销本轮文件写入。下次打开时，点「继续最近」回到上次的对话，或点「项目」切换目录。
+
+安装完成后，在源码根目录运行 `uv run python main.py` 也会进入同一个工作台。DeepSeek 配置示例见 [安装与配置](docs/guide/installation.md)，权限和快捷键见 [工作台与命令](docs/guide/workbench.md)。
 
 ## 从一个任务展开
 

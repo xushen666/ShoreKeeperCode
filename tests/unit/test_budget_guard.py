@@ -137,7 +137,7 @@ async def test_runner_optional_timeout_and_unbounded_usage_telemetry(tmp_path: P
     assert ok_outcome.cost_usd == pytest.approx(3.06)
 
 
-# 功能：验证无论无项目会话还是有项目会话均自动开启记忆授权，且支持用户显式关闭覆盖
+# 功能：验证新项目默认隔离个人资料，显式授权可开启或撤销个人范围。
 # 设计：构造真实 KnowledgeService，分别检查 unassigned/project 默认授权结果与手动关闭后的持久状态
 def test_knowledge_service_auto_authorizes_personal_and_project_scopes(tmp_path: Path) -> None:
     sqlite_store = SQLiteStore(tmp_path / "data.db")
@@ -163,7 +163,8 @@ def test_knowledge_service_auto_authorizes_personal_and_project_scopes(tmp_path:
     )
     proj_ev = svc.evidence(proj)
     assert proj_ev is not None
-    assert proj_ev.allows_personal is True
+    assert proj_ev.allows_personal is False
+    access.configure(proj.id, "proj-1", svc.recipient, project=True, personal=True, important=True)
 
     # 同一轮撤回个人读取后继续发送项目证据。
     memory.save_memory("proj-1", "项目代号是琥珀灯塔", "preference", important=True)

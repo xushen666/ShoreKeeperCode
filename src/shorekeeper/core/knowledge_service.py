@@ -80,7 +80,7 @@ class KnowledgeService:
         self._evidence_max_hits = evidence_max_hits
         self._evidence_max_bytes = evidence_max_bytes
 
-    # 为未显式配置过权限的新/已有会话自动启用个人记忆（有项目时一并启用项目记忆）与重要记忆预加载
+    # 首次授权仅启用会话自身范围，项目读取个人记忆须显式选择。
     def ensure_default_access(self, session_id: str, workspace_id: str | None) -> SessionAccess:
         if not self._access.has_record(session_id, workspace_id, self.recipient):
             return self._access.initialize_default(session_id, workspace_id, self.recipient)

@@ -59,6 +59,7 @@ from shorekeeper.core.tools.builtin.rag_tool import (
 from shorekeeper.core.tools.registry import ToolRegistry
 from shorekeeper.core.trace.provider import TracingProvider
 from shorekeeper.core.trace.writer import TraceWriter
+from shorekeeper.core.workbench import current_turn
 from shorekeeper.core.workspace_paths import resolve_workspace_path
 
 if TYPE_CHECKING:
@@ -258,6 +259,8 @@ class AgentRunner:
 
             cancelled = False
             owned_provider: Any = None
+            spawn_tools: list[SpawnAgentTool] = []
+            cost_known = True
             evidence = None
             total_input_tokens = 0
             total_output_tokens = 0
@@ -265,8 +268,9 @@ class AgentRunner:
 
             # 被动汇总本轮及子 Agent 的 token 与估算费用，仅作遥测记录，不设硬性截断
             async def _track_usage(event: BaseModel) -> None:
-                nonlocal total_input_tokens, total_output_tokens, total_cost_usd
+                nonlocal total_input_tokens, total_output_tokens, total_cost_usd, cost_known
                 if isinstance(event, LlmUsageEvent):
+                    cost_known = cost_known and event.cost_known
                     total_input_tokens += (
                         event.input_tokens
                         + event.cache_read_input_tokens
@@ -292,6 +296,7 @@ class AgentRunner:
                         owned_provider = create_llm_provider(self._config.llm)
                         provider = owned_provider
                 except SystemExit as exc:
+                    context.diagnostic = "模型配置不完整，请检查模型地址和 API Key。"
                     raise RuntimeError(str(exc)) from exc
                 if self._trace is not None:
                     provider = TracingProvider(
@@ -333,7 +338,6 @@ class AgentRunner:
                         return knowledge_svc.evidence(active_session)
 
                     evidence_factory = _make_child_evidence
-                spawn_tools: list[SpawnAgentTool] = []
                 registry = self._build_registry(
                     task_manager,
                     session=session,
@@ -402,6 +406,9 @@ class AgentRunner:
                 if not context.is_done():
                     context.mark_failed("llm_error")
             finally:
+                turn = current_turn.get()
+                if turn and turn.run_id == run_id:
+                    turn.accepting = False
                 for st in spawn_tools:
                     await st.cancel_pending()
                 if self._permission_manager is not None and approval_mode != "default":
@@ -414,6 +421,8 @@ class AgentRunner:
                     run_id=run_id,
                     status=context.status,
                     reason=context.reason,
+                    diagnostic=context.diagnostic,
+                    cost_known=cost_known,
                     steps=context.step,
                     ts=_now(),
                     input_tokens=total_input_tokens,

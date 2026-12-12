@@ -31,7 +31,9 @@ _WORD_RE = re.compile(r"[\w\u4e00-\u9fff]+")
 
 # 依据异常类型或错误类别判断是否属于无需重试的确定性错误。
 def is_deterministic_error(error_type: str | None, exc: BaseException | None = None) -> bool:
-    if isinstance(exc, (FileNotFoundError, IsADirectoryError, PermissionError, ValueError)):
+    if isinstance(exc, (
+        FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError, ValueError,
+    )):
         return True
     return bool(error_type and error_type in DETERMINISTIC_ERRORS)
 

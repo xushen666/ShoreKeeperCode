@@ -44,9 +44,12 @@ class AccessStore:
     ) -> SessionAccess:
         with self._db.write() as db:
             db.execute(
-                "INSERT INTO session_access VALUES (?, ?, ?, ?, 1, 1, 1) "
+                "INSERT INTO session_access VALUES (?, ?, ?, ?, ?, 1, 1) "
                 "ON CONFLICT(session_id) DO NOTHING",
-                (session_id, workspace_id, recipient, workspace_id is not None),
+                (
+                    session_id, workspace_id, recipient,
+                    workspace_id is not None, workspace_id is None,
+                ),
             )
         return self.read(session_id, workspace_id, recipient)
 

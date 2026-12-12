@@ -110,6 +110,10 @@ def create_llm_provider(
             api_key=llm_cfg.api_key,
             base_url=llm_cfg.base_url,
             timeout_s=llm_cfg.timeout_s,
+            context_window=(
+                llm_cfg.context_window if target_model == llm_cfg.default_model else None
+            ),
+            pricing=llm_cfg.pricing,
         )
     return AnthropicProvider(
         target_model,

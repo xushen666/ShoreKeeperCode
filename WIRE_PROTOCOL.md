@@ -58,6 +58,9 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 
 | Field | Type | Required |
 |---|---|---|
+| `model` | `string` | no |
+| `model_configured` | `boolean` | no |
+| `workbench_version` | `integer` | no |
 | `server_version` | `string` | yes |
 | `uptime_ms` | `integer` | yes |
 | `received_at` | `string` | yes |
@@ -65,6 +68,21 @@ JSON-RPC 2.0 requests select the command with `method`. Its command model valida
 ```json
 {
   "properties": {
+    "model": {
+      "default": "",
+      "title": "Model",
+      "type": "string"
+    },
+    "model_configured": {
+      "default": false,
+      "title": "Model Configured",
+      "type": "boolean"
+    },
+    "workbench_version": {
+      "default": 0,
+      "title": "Workbench Version",
+      "type": "integer"
+    },
     "server_version": {
       "title": "Server Version",
       "type": "string"
@@ -1437,6 +1455,7 @@ Binds an unassigned session to a workspace without changing its session ID.
 | Field | Type | Required |
 |---|---|---|
 | `type` | `string` | no |
+| `approval_mode` | `string` | no |
 | `session_id` | `string` | yes |
 | `content` | `string` | yes |
 
@@ -1447,6 +1466,16 @@ Binds an unassigned session to a workspace without changing its session ID.
       "const": "session.send_message",
       "default": "session.send_message",
       "title": "Type",
+      "type": "string"
+    },
+    "approval_mode": {
+      "default": "default",
+      "enum": [
+        "default",
+        "read_only",
+        "edit"
+      ],
+      "title": "Approval Mode",
       "type": "string"
     },
     "session_id": {
@@ -1512,6 +1541,102 @@ Binds an unassigned session to a workspace without changing its session ID.
   "result": {
     "run_id": "20260516-100000-abc123"
   }
+}
+```
+
+### SessionControlCommand
+
+| Field | Type | Required |
+|---|---|---|
+| `type` | `string` | no |
+| `action` | `string` | yes |
+| `session_id` | `string` | yes |
+| `run_id` | `string` | no |
+| `content` | `string` | no |
+| `path` | `string | null` | no |
+
+```json
+{
+  "properties": {
+    "type": {
+      "const": "session.control",
+      "default": "session.control",
+      "title": "Type",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "steer",
+        "changes",
+        "undo"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "run_id": {
+      "default": "",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "content": {
+      "default": "",
+      "maxLength": 32000,
+      "title": "Content",
+      "type": "string"
+    },
+    "path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Path"
+    }
+  },
+  "required": [
+    "action",
+    "session_id"
+  ],
+  "title": "SessionControlCommand",
+  "type": "object"
+}
+```
+
+### SessionControlResult
+
+| Field | Type | Required |
+|---|---|---|
+| `run_id` | `string` | yes |
+| `changes` | `object` | no |
+
+```json
+{
+  "properties": {
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "changes": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Changes",
+      "type": "object"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "title": "SessionControlResult",
+  "type": "object"
 }
 ```
 
@@ -1781,6 +1906,17 @@ Binds an unassigned session to a workspace without changing its session ID.
           "default": false,
           "title": "Transient",
           "type": "boolean"
+        },
+        "grant_scope": {
+          "default": "legacy",
+          "enum": [
+            "legacy",
+            "once",
+            "command",
+            "edit"
+          ],
+          "title": "Grant Scope",
+          "type": "string"
         }
       },
       "required": [
@@ -2269,6 +2405,8 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `run_id` | `string` | yes |
 | `status` | `string` | yes |
 | `reason` | `string | null` | no |
+| `diagnostic` | `string` | no |
+| `cost_known` | `boolean` | no |
 | `steps` | `integer` | yes |
 | `ts` | `string` | yes |
 | `input_tokens` | `integer` | no |
@@ -2303,6 +2441,16 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
       ],
       "default": null,
       "title": "Reason"
+    },
+    "diagnostic": {
+      "default": "",
+      "title": "Diagnostic",
+      "type": "string"
+    },
+    "cost_known": {
+      "default": true,
+      "title": "Cost Known",
+      "type": "boolean"
     },
     "steps": {
       "title": "Steps",
@@ -2851,6 +2999,8 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
 | `cache_read_input_tokens` | `integer` | yes |
 | `cache_creation_input_tokens` | `integer` | yes |
 | `context_pct` | `number` | no |
+| `context_known` | `boolean` | no |
+| `cost_known` | `boolean` | no |
 | `ts` | `string` | yes |
 | `cost_usd` | `number` | no |
 
@@ -2887,6 +3037,16 @@ Events written to `runs/<run_id>/events.jsonl` and forwarded over IPC to subscri
       "default": 0.0,
       "title": "Context Pct",
       "type": "number"
+    },
+    "context_known": {
+      "default": true,
+      "title": "Context Known",
+      "type": "boolean"
+    },
+    "cost_known": {
+      "default": true,
+      "title": "Cost Known",
+      "type": "boolean"
     },
     "ts": {
       "title": "Ts",

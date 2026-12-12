@@ -9,7 +9,7 @@ build-backend = "hatchling.build" # 使用 Hatchling 作为构建后端
 [project]
 name = "shorekeeper"
 dynamic = ["version"]
-description = "ShoreKeeperCode: Local-first Coding & Personal AI Agent built with pure Python/asyncio (Daemon + Multiplexed IPC + 4-Layer Memory/RAG + Guarded Multi-Agent + Textual TUI)"
+description = "ShoreKeeperCode: Local-first coding agent with a Textual workbench, unified long-term memory, retrieval and guarded multi-agent tools"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "xushen666" }]

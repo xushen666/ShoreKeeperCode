@@ -73,9 +73,13 @@ class StdoutPrinter:
             status = str(event.get("status") or "")
             reason = event.get("reason")
             reason_suffix = f"  reason={reason}" if reason else ""
+            cost = f"estimated=${cost_usd:.4f}" if event.get("cost_known", True) else "cost=未知"
+            if reason == "llm_error":
+                print(event.get("diagnostic") or "模型调用失败。", file=sys.stderr)
+                print(f"sk trace {event.get('run_id')} --summary", file=sys.stderr)
             print(
                 f"[run] {status}  {event.get('steps')} steps  {elapsed:.1f}s  "
-                f"in={in_tok} out={out_tok} cost=${cost_usd:.4f}{reason_suffix}"
+                f"in={in_tok} out={out_tok} {cost}{reason_suffix}"
             )
 
 
