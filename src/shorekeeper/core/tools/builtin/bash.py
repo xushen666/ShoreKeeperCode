@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
+import psutil
 from pydantic import BaseModel, ConfigDict, Field
 
 from shorekeeper.core.retrieval.base import content_hash
@@ -63,9 +65,18 @@ class BashTool(BaseTool):
                 stdout_bytes, _ = await asyncio.wait_for(
                     proc.communicate(), timeout=timeout
                 )
-            except TimeoutError:
-                proc.kill()
+            except (TimeoutError, asyncio.CancelledError) as exc:
+                if proc.returncode is None:
+                    with suppress(psutil.Error):
+                        children = psutil.Process(proc.pid).children(recursive=True)
+                        for child in reversed(children):
+                            with suppress(psutil.Error):
+                                child.kill()
+                    with suppress(ProcessLookupError):
+                        proc.kill()
                 await proc.communicate()
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 return ToolResult(
                     content=f"[timeout after {timeout}s]",
                     is_error=True,

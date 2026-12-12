@@ -44,6 +44,11 @@ class WriteFileTool(BaseTool):
     def __init__(self, workspace_root: Path | None = None) -> None:
         self._workspace_root = workspace_root
 
+    # 获取当前工具实际绑定的项目，供审批时校验。
+    @property
+    def workspace_root(self) -> Path | None:
+        return self._workspace_root
+
     # 验证目标路径和内容大小并写入文件
     async def invoke(self, params: dict[str, object]) -> ToolResult:
         p = WriteFileParams.model_validate(params)

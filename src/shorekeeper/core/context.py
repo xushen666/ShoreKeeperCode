@@ -18,6 +18,7 @@ class ExecutionContext:
     step: int = 0
     status: str = "running"  # "running" | "success" | "failed"
     reason: str | None = None
+    diagnostic: str = ""
     result: str = ""
     # skill 或 subagent 角色可覆盖默认 system prompt
     system_prompt_override: str | None = None

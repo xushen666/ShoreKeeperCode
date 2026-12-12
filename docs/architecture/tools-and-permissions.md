@@ -39,6 +39,8 @@ flowchart TD
 
 在交互客户端确认 `allow_once` 后，等待本次请求的协程继续执行。`always_allow` 和 `always_deny` 会保存到策略文件。强制审批或目录范围不同的请求仍按完整规则重新判断。客户端断开时，Core 会处理挂起审批。细节见 [权限模型](../../src/shorekeeper/core/permissions/policy.py) 和 [IPC 与事件](ipc-and-events.md)。
 
+工作台会在 `session.send_message` 提交权限模式。后台按运行保存模式和文件快照。`permission.requested.grant_scope` 指明可选范围。普通项目文本可以按会话授权自动编辑。Shell 的授权只匹配同一会话内的完整命令，绑定新项目时清除。强制确认的请求只允许本次决定。文件写入在审批前生成差异，提交和撤销前重新比对原始字节。 [文件快照](../../src/shorekeeper/core/workbench.py)
+
 ## 看一遍审批
 
 在临时仓库目录运行，前提是已经配置可用模型、`bash` 可用、守护进程在该目录启动。

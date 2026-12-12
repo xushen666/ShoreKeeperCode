@@ -23,6 +23,7 @@ from shorekeeper.core.tools.guard import ToolRuntimeGuard
 from shorekeeper.core.tools.invocation import invoke_tool
 from shorekeeper.core.tools.registry import ToolRegistry
 from shorekeeper.core.trace.provider import TracingProvider
+from shorekeeper.core.workbench import current_turn
 
 if TYPE_CHECKING:
     from shorekeeper.core.compact.compactor import Compactor
@@ -36,6 +37,23 @@ log = logging.getLogger(__name__)
 # 返回当前 UTC 时间
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+# 仅按异常类型和状态码生成可向用户展示的提示，禁止回显请求。
+def model_diagnostic(exc: Exception) -> str:
+    status = getattr(exc, "status_code", None)
+    name = type(exc).__name__
+    if isinstance(exc, TimeoutError) or "Timeout" in name:
+        return "模型请求超时，请检查服务状态和超时设置。"
+    if name in {"APIConnectionError", "ConnectError"} or isinstance(exc, ConnectionError):
+        return "无法连接模型服务，请检查服务地址和进程。"
+    if status in (401, 403):
+        return "模型鉴权失败，请检查 API Key 和模型权限。"
+    if status == 429:
+        return "模型请求受限，请检查额度或稍后重试。"
+    if status in (400, 404, 422):
+        return "模型请求被拒绝，请检查地址、模型名称与输入长度。"
+    return "模型请求失败，请检查模型配置和服务状态。"
 
 
 class AgentLoop:
@@ -74,6 +92,9 @@ class AgentLoop:
         evidence = self._evidence
         standalone_ledger = EvidenceLedger() if evidence is None else None
         live = deepcopy(context)
+        turn = current_turn.get()
+        if turn and turn.run_id != context.run_id:
+            turn = None
         repair_used = False
         needs_follow_up = False
         received_evidence = False
@@ -84,6 +105,12 @@ class AgentLoop:
             no_progress = needs_follow_up and self._guard.loop_guard.should_converge()
             allow_tools = not no_progress and (not limit_reached or context.step == 1)
             closing_reason = None
+            if turn:
+                turn.accepting = not limit_reached and allow_tools
+                for instruction in turn.instructions:
+                    for target in (live, context):
+                        target.messages.append({"role": "user", "content": instruction})
+                turn.instructions.clear()
             if not allow_tools and needs_follow_up:
                 closing_reason = "exceeded_max_steps" if limit_reached else "no_progress"
             await self._bus.publish(
@@ -100,6 +127,8 @@ class AgentLoop:
                 system = context.system_prompt(
                     "You are a helpful AI assistant. "
                     "Use the available tools to complete the user's goal. "
+                    "For code changes, inspect relevant sources first, preserve unrelated edits, "
+                    "run relevant checks when authorized, and report files, results and gaps. "
                     "For simple single-step requests or quick local edits, answer or act directly. "
                     "For complex, multi-step, or cross-file tasks, break down steps first with "
                     "task_create and track progress with task_update; when independent planning, "
@@ -140,8 +169,11 @@ class AgentLoop:
             except EvidenceError as exc:
                 context.mark_failed(str(exc))
                 break
-            except Exception:
-                log.exception("LLM call failed run_id=%s step=%d", context.run_id, context.step)
+            except Exception as exc:
+                log.error(
+                    "LLM call failed run_id=%s category=%s", context.run_id, type(exc).__name__
+                )
+                context.diagnostic = model_diagnostic(exc)
                 context.mark_failed("llm_error")
                 break
 
@@ -170,6 +202,10 @@ class AgentLoop:
             # [act] execute each requested tool with runtime guard
             if stop_reason == "tool_use" and tool_calls:
                 for tc in tool_calls:
+                    if turn and turn.instructions:
+                        for target in (live, context):
+                            target.add_tool_result(tc.id, "用户已补充要求，请重新规划。", True)
+                        continue
                     result = await invoke_tool(
                         self._registry, tc, self._bus, context.run_id,
                         permission_manager=self._permission_manager,
@@ -201,7 +237,16 @@ class AgentLoop:
                     ))
 
             # Termination & citation verification with up to 1 bounded self-repair turn
+            if turn and turn.instructions and stop_reason == "end_turn":
+                if history_blocks:
+                    context.add_assistant_message(list(history_blocks))
+                await self._bus.publish(
+                    StepFinishedEvent(run_id=context.run_id, step=context.step, ts=_now())
+                )
+                continue
             if stop_reason == "end_turn":
+                if turn:
+                    turn.accepting = False
                 raw_answer = response.text or ""
                 answer = raw_answer
                 if evidence:

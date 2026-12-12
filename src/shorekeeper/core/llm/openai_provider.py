@@ -189,7 +189,13 @@ class OpenAICompatibleProvider:
         api_key: str = "",
         base_url: str = "",
         timeout_s: float = 90.0,
+        context_window: int | None = None,
+        pricing: str = "auto",
     ) -> None:
+        endpoint = base_url or os.getenv("SK_LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL") or ""
+        local = is_local_base_url(endpoint)
+        self._window = context_window or (None if local else _context_window(model))
+        self._pricing = "local" if pricing == "auto" and local else pricing
         if client is None:
             resolved_base = (
                 base_url
@@ -446,14 +452,17 @@ class OpenAICompatibleProvider:
         full_text = "".join(text_parts)
         in_tok = prompt_tokens if prompt_tokens is not None else estimate_messages_tokens(messages)
         out_tok = completion_tokens if completion_tokens is not None else estimate_tokens(full_text)
-        context_pct = in_tok / _context_window(self._model)
+        context_pct = in_tok / self._window if self._window else 0.0
         usage_stats = UsageStats(
             input_tokens=in_tok,
             output_tokens=out_tok,
             cache_read_input_tokens=cached_tokens,
             context_pct=context_pct,
         )
-        cost_usd = estimate_usage_cost_usd(self._model, usage_stats)
+        cost_usd = (
+            0.0 if self._pricing in ("local", "unknown")
+            else estimate_usage_cost_usd(self._model, usage_stats)
+        )
 
         await bus.publish(
             LlmUsageEvent(
@@ -463,6 +472,8 @@ class OpenAICompatibleProvider:
                 cache_read_input_tokens=cached_tokens,
                 cache_creation_input_tokens=0,
                 context_pct=context_pct,
+                context_known=self._window is not None,
+                cost_known=self._pricing != "unknown",
                 cost_usd=cost_usd,
                 ts=_now(),
             )

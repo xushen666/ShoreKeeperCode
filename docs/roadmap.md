@@ -21,6 +21,7 @@ ShoreKeeperCode 保留 TUI 和本机后台程序，逐步完成记忆体系、RA
 | [S15.1 · 首次运行与审查结果修复](./stages/s15.1.md) | S10、S13、S15 | 更新 DeepSeek 示例，统一版本来源，复用仍在启动的守护进程，校验审查结论。 | 比较安装包和 CLI 版本；延迟 MCP 握手，核对 PID；检查无效审查结果的终态。 |
 | [Memory Refactor · 长期记忆、Dreaming 与 TUI](./stages/memory-refactor/DESIGN.md) | S7.5、S8/S8.5/S8.6、S13.5 | 统一长期记忆、个人和项目自动授权、分级写入与撤销、历史数据迁移和三个管理页面。 | 在授权范围内自动保存明确陈述，核对另一项目隔离、变更撤销及旧引用。 |
 | [S16 · 工程稳定性建设](./stages/s16.md) | S12、S13、S13.5、S15.1 与 Memory Refactor | 核对记忆和运行时边界，补验本地 Embedding，修复自动审查及跨平台 CI。 | 核对真实模型收尾、终端续接、索引一致性和各平台 CI 结果。 |
+| [S17 · 终端工作台与编码任务](./stages/s17.md) | S16 | 从启动目录直接发起任务，查看审批和变更，继续会话。 | 用真实项目文件和 DeepSeek 核对修改、测试、撤销与草稿恢复。 |
 
 S16 的跨平台 CI、守护进程修复和 Agent Review 已进入 `main`。Memory Refactor 已通过五组 GitHub CI，个人偏好在真实模型下仍有一次进入待审，自动写入继续验收。 [S16 合并记录](./stages/s16.md#最终合并验收) · [记忆验收记录](./stages/memory-refactor/ACCEPTANCE.md#十最终集成验收)
 

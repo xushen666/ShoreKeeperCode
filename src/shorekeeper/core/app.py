@@ -42,6 +42,8 @@ from shorekeeper.core.bus.commands import (
     SessionCloseResult,
     SessionCompactCommand,
     SessionCompactResult,
+    SessionControlCommand,
+    SessionControlResult,
     SessionCreateCommand,
     SessionCreateResult,
     SessionGetHistoryCommand,
@@ -87,6 +89,7 @@ from shorekeeper.core.transport.socket_server import (
     get_connection_writer,
     writer_lock,
 )
+from shorekeeper.core.workbench import Turn, current_turn
 from shorekeeper.core.workspace import WorkspaceError, WorkspaceStore
 
 logger = logging.getLogger(__name__)
@@ -104,6 +107,7 @@ class CoreApp:
         self._trace: TraceWriter | None = None
         self._config: ShoreKeeperConfig | None = None
         self._running_runs: set[asyncio.Task[Any]] = set()
+        self._turns: dict[str, Turn] = {}
         self._run_tasks: dict[str, tuple[str, asyncio.Task[Any]]] = {}
         self._session_tasks: dict[str, tuple[str, asyncio.Task[Any]]] = {}
         self._writer_sessions: dict[asyncio.StreamWriter, set[str]] = {}
@@ -126,6 +130,9 @@ class CoreApp:
         client = params.get("client", "unknown")
         logger.debug("ping from %s", client)
         return PongResult(
+            model=self._config.llm.default_model if self._config else "",
+            model_configured=bool(self._config and has_llm_credentials(self._config.llm)),
+            workbench_version=1,
             server_version=shorekeeper.__version__,
             uptime_ms=int((time.monotonic() - self._start_time) * 1000),
             received_at=datetime.datetime.now(datetime.UTC).isoformat(),
@@ -321,9 +328,36 @@ class CoreApp:
         assert self._sessions is not None
         cmd = SessionBindWorkspaceCommand.model_validate(params)
         await self._sessions.bind_workspace(cmd.session_id, cmd.workspace_id)
+        if self._permission_manager is not None:
+            self._permission_manager.clear_command_grants(cmd.session_id)
         if self._knowledge is not None:
             self._knowledge.migrate_session_workspace(cmd.session_id, cmd.workspace_id)
         return SessionBindWorkspaceResult(session_id=cmd.session_id, workspace_id=cmd.workspace_id)
+
+    # 仅操作该会话的最新一轮，旧画面的请求不得改变后续运行。
+    async def _control_handler(self, params: dict[str, Any]) -> SessionControlResult:
+        cmd = SessionControlCommand.model_validate(params)
+        turn = self._turns.get(cmd.session_id)
+        if turn is None:
+            raise HandlerError(INVALID_PARAMS, "没有本轮记录，后台重启后快照会释放")
+        if cmd.action != "changes" and cmd.run_id != turn.run_id:
+            raise HandlerError(INVALID_PARAMS, "运行已切换，请刷新")
+        if cmd.action == "steer":
+            if not turn.accepting or not cmd.content.strip():
+                raise HandlerError(INVALID_PARAMS, "当前步骤无法接收补充，请作为下一条发送")
+            turn.instructions.append(cmd.content.strip())
+            return SessionControlResult(run_id=turn.run_id)
+        if cmd.action == "undo":
+            if cmd.session_id in self._session_tasks:
+                raise HandlerError(INVALID_PARAMS, "请在运行结束后撤销")
+            try:
+                turn.undo(cmd.path)
+            except (OSError, ValueError) as exc:
+                raise HandlerError(INVALID_PARAMS, str(exc)) from exc
+        return SessionControlResult(
+            run_id=turn.run_id,
+            changes={edit.name: edit.diff() for edit in turn.edits.values()},
+        )
 
     # 向 session 发送一条用户消息并等待对应 run 完成（纳入任务追踪，支持中途取消）
     async def _session_send_handler(self, params: dict[str, Any]) -> SessionSendMessageResult:
@@ -335,9 +369,24 @@ class CoreApp:
         writer = self._current_writer()
         if writer is not None:
             self._writer_sessions.setdefault(writer, set()).add(cmd.session_id)
-        task = asyncio.create_task(
-            self._sessions.send_message(cmd.session_id, cmd.content, run_id=run_id)
+        session = self._sessions.describe(cmd.session_id)
+        if cmd.approval_mode == "edit" and not session.workspace_id:
+            raise HandlerError(INVALID_PARAMS, "自动编辑需要绑定项目")
+        turn = (
+            Turn(cmd.session_id, run_id, cmd.approval_mode)
+            if "approval_mode" in cmd.model_fields_set else None
         )
+        token = current_turn.set(turn)
+        try:
+            task = asyncio.create_task(self._sessions.send_message(
+                cmd.session_id, cmd.content, run_id=run_id, approval_mode=cmd.approval_mode,
+            ))
+        finally:
+            current_turn.reset(token)
+        if turn:
+            self._turns[cmd.session_id] = turn
+        else:
+            self._turns.pop(cmd.session_id, None)
         self._register_run_task(cmd.session_id, run_id, task)
         try:
             result_run_id = await task
@@ -591,6 +640,7 @@ class CoreApp:
         server.register("session.list", self._session_list_handler)
         server.register("session.bind_workspace", self._session_bind_workspace_handler)
         server.register("session.send_message", self._session_send_handler)
+        server.register("session.control", self._control_handler, private=True)
         server.register("session.cancel", self._session_cancel_handler)
         server.register("session.get_history", self._session_history_handler, private=True)
         server.register("session.get_notes", self._session_notes_handler, private=True)

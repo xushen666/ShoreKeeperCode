@@ -96,6 +96,24 @@ Screen {
 #body.compact #side, #body.compact #aside {
     display: none;
 }
+#body.focus-mode #side, #body.focus-mode #aside {
+    display: none;
+}
+#body.focus-mode {
+    align-horizontal: center;
+}
+#body.focus-mode #main {
+    max-width: 120;
+}
+#body.focus-mode #compact-bar {
+    display: block;
+}
+#controls {
+    height: auto;
+    padding: 0 1;
+    background: $surface;
+    color: $primary;
+}
 #compact-bar {
     display: none;
     height: 1;

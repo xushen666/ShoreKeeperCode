@@ -29,7 +29,7 @@ if __name__ == "__main__":
 name = "labels"
 transport = "stdio"
 command = "uv"
-args = ["run", "--no-project", "--with", "mcp", "python", "mcp_label.py"]
+args = ["run", "--no-project", "--with", "mcp>=1,<2", "python", "mcp_label.py"]
 ```
 
 从此目录启动或重启对应守护进程。模型配置可用时，在工作台用新的项目会话要求调用 `labels__sample_label`。预期已启动的服务报告一个工具，实际工具调用返回「琥珀灯塔」。可以在事件或 Trace 中区分服务连接失败、工具未发现和模型没有调用这三种情况。

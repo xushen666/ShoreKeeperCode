@@ -23,6 +23,8 @@ class RunFinishedEvent(BaseModel):
     run_id: str
     status: str  # "success" | "failed"
     reason: str | None = None  # "exceeded_max_steps" | "cancelled" | "llm_error" | ...
+    diagnostic: str = ""
+    cost_known: bool = True
     steps: int
     ts: str
     input_tokens: int = 0
@@ -100,6 +102,8 @@ class LlmUsageEvent(BaseModel):
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
     context_pct: float = 0.0
+    context_known: bool = True
+    cost_known: bool = True
     ts: str
     cost_usd: float = 0.0
 
@@ -174,6 +178,7 @@ class PermissionRequestedEvent(BaseModel):
     session_id: str
     ts: str
     transient: bool = False
+    grant_scope: Literal["legacy", "once", "command", "edit"] = "legacy"
 
 
 class PermissionGrantedEvent(BaseModel):

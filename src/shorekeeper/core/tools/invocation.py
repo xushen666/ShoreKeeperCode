@@ -18,6 +18,7 @@ from shorekeeper.core.bus.events import (
 from shorekeeper.core.events.bus import EventBus
 from shorekeeper.core.llm.types import ToolCallBlock
 from shorekeeper.core.tools.base import ToolResult
+from shorekeeper.core.tools.builtin.write_file import WriteFileTool
 from shorekeeper.core.tools.errors import RateLimitedError
 from shorekeeper.core.tools.guard import (
     ToolRuntimeGuard,
@@ -25,6 +26,7 @@ from shorekeeper.core.tools.guard import (
     is_deterministic_error,
 )
 from shorekeeper.core.tools.registry import ToolRegistry
+from shorekeeper.core.workbench import Edit, current_turn
 
 if TYPE_CHECKING:
     from shorekeeper.core.permissions.manager import PermissionManager
@@ -131,6 +133,19 @@ async def invoke_tool(
             guard.after_call(tool_call.name, dict(tool_call.input), res)
             return res
 
+    turn = current_turn.get()
+    edit = None
+    if (
+        turn and isinstance(tool, WriteFileTool) and tool.workspace_root
+        and turn.mode != "read_only"
+    ):
+        try:
+            edit = Edit.prepare(
+                tool.workspace_root, str(tool_call.input["path"]), str(tool_call.input["content"]),
+            )
+        except (OSError, ValueError) as exc:
+            return await _fail(bus, run_id, tool_call, "deterministic_error", str(exc), elapsed())
+
     if permission_manager is not None:
         # 将审批管理器生成的请求发布到运行事件总线
         async def _emit_permission(raw: dict[str, Any]) -> None:
@@ -146,6 +161,7 @@ async def invoke_tool(
             private=private,
             hide_parameters=hide_parameters,
             force_ask=bool(getattr(tool, "requires_approval", False)),
+            edit=edit,
         )
         if allowed:
             if decision not in ("auto_allow",):
@@ -183,9 +199,18 @@ async def invoke_tool(
         error_message: str | None = None
 
         try:
-            result = await asyncio.wait_for(
-                tool.invoke(dict(tool_call.input)), timeout=timeout
-            )
+            if turn and edit:
+                try:
+                    turn.commit(edit)
+                except (OSError, ValueError) as exc:
+                    return await _fail(
+                        bus, run_id, tool_call, "deterministic_error", str(exc), elapsed(),
+                    )
+                result = ToolResult(content=f"wrote {len(edit.after)} bytes to {edit.name}")
+            else:
+                result = await asyncio.wait_for(
+                    tool.invoke(dict(tool_call.input)), timeout=timeout
+                )
             ms = elapsed()
 
             if result.is_error:
@@ -224,7 +249,7 @@ async def invoke_tool(
         except PermissionError as exc:
             error_class = "permission_denied"
             error_message = diagnostic_hint("permission_denied", str(exc))
-        except ValueError as exc:
+        except (ValueError, NotADirectoryError, IsADirectoryError) as exc:
             error_class = "deterministic_error"
             error_message = diagnostic_hint("deterministic_error", str(exc))
         except Exception as exc:
