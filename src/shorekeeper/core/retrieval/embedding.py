@@ -76,7 +76,9 @@ class HttpEmbeddingClient:
             resp.raise_for_status()
             body = resp.json()
             items = sorted(body["data"], key=lambda item: int(item["index"]))
-            vectors = np.asarray([item["embedding"] for item in items], dtype=np.float32)
+            vectors: NDArray[np.float32] = np.asarray(
+                [item["embedding"] for item in items], dtype=np.float32,
+            )
         except Exception as exc:
             raise IndexUnavailable(f"外部 Embedding API 调用失败（{type(exc).__name__}）") from exc
         if vectors.ndim != 2 or vectors.shape[0] != len(texts):
