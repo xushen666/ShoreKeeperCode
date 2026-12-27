@@ -8,9 +8,32 @@
 
 [官网](https://xushen666.github.io/ShoreKeeperCode/) · [快速开始](#快速开始) · [用户指南](docs/guide/README.md) · [架构](docs/architecture/README.md) · [扩展开发](docs/development/README.md)
 
-[![工作台中登记项目、导入资料并查看来源](docs/design/prototypes/s14/assets/runtime-still.png)](docs/design/prototypes/s14/assets/runtime.gif)
+![真实工作台中的文件差异和写入授权](docs/guide/assets/workbench.png)
 
-点击图像查看旧版工作台的资料导入实录。当前版本启动时会自动选择所在目录。
+工作台读出示例项目的 `value.txt`，展示把 `red` 改为 `green` 的差异，等待用户审批。完整的编辑、测试和撤销场景见 [工作台集成测试](tests/integration/test_s17_workbench.py)。
+
+## 从工作台跟到源码
+
+| 场景 | 阅读入口 | 可以观察什么 |
+| --- | --- | --- |
+| 追加指令、取消任务 | [TCP 通信](src/shorekeeper/core/transport/socket_server.py) · [执行循环](src/shorekeeper/core/loop.py) · [架构](docs/architecture/runtime.md) | 守护进程接收请求，模型和工具事件经 EventBus 回传。多工具回合按调用 ID 匹配结果。 |
+| 在新会话继续工作 | [压缩](src/shorekeeper/core/compact/compactor.py) · [检查点](src/shorekeeper/core/session/store.py) · [记忆](src/shorekeeper/core/memory/store.py) | 长对话从摘要和后续消息恢复，个人与项目记忆按授权范围读取。 |
+| 查找更新过的资料 | [检索](src/shorekeeper/core/retrieval/hybrid.py) · [失效引用验证](tests/unit/test_s85_rag.py) | FTS5 与 ChromaDB 召回后用 RRF 合并，重新核对活动版本、内容和作用域。 |
+| 审核写入、回退修改 | [权限](src/shorekeeper/core/permissions/manager.py) · [文件快照](src/shorekeeper/core/workbench.py) | 仅撤销最近一轮文件工具支持的文本修改，撤销前检查当前内容。Shell 的副作用不在范围内。 |
+
+## 验证记录
+
+在 Windows、Python 3.12 下，固定评测 28/28 通过，单元测试 420 项通过、5 项跳过。另选工作台、权限与工具用例复测，31 项通过，包含一次 DeepSeek 工作台集成测试。各组有重叠。
+
+[检索与摘要实验](scripts/check_retrieval.py)采用 8 份规则、16 个固定问题。以下结果按目标文本在前一条或前三条中出现的次数统计。向量使用 text-embedding-v4，未开启重排。
+
+| 方法 | 首条命中 | 前三条命中 |
+| --- | ---: | ---: |
+| SQLite FTS5 | 11/16 | 11/16 |
+| ChromaDB 向量检索 | 16/16 | 16/16 |
+| RRF 融合 | 14/16 | 16/16 |
+
+其中两次融合把首位正确结果移到第二位。这个小样本用于观察排序行为，不能推断线上收益。复现方法和历史导入耗时见 [S17](docs/stages/s17.md) 和 [S16](docs/stages/s16.md)。
 
 ## 快速开始
 
